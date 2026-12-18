@@ -7,7 +7,7 @@
 
 const LifeTypeInfo life_types[LIFE_TYPE_COUNT] = {
     {0,0,0,0,0}, {1,1,0,3,1}, {1,0,1,1,1}, {2,1,1,3,2},
-    {2,1,1,5,0}
+    {2,1,1,5,0}, {2,1,1,4,3}
 };
 static const unsigned dirs[4] = {LIFE_N,LIFE_E,LIFE_S,LIFE_W};
 static unsigned opposite(unsigned d) { return ((d << 2u) | (d >> 2u)) & 15u; }
@@ -21,6 +21,8 @@ static uint32_t event_mask_for(uint8_t type) {
     case LIFE_EVENT_EXCHANGE_IN: case LIFE_EVENT_EXCHANGE_OUT: return LIFE_EMASK_EXCHANGE;
     case LIFE_EVENT_GROUP_MOVE: return LIFE_EMASK_COLLECTIVE;
     case LIFE_EVENT_STRUCT_COPY: return LIFE_EMASK_STRUCT;
+    case LIFE_EVENT_BRANCH: case LIFE_EVENT_CHARGE:
+    case LIFE_EVENT_DISCHARGE: case LIFE_EVENT_RELAX: return LIFE_EMASK_EXTENDED;
     default: return 0;
     }
 }
@@ -52,7 +54,7 @@ static bool config_ok(const LifeConfig *c) {
         c->width <= LIFE_MAX_DIM && c->height <= LIFE_MAX_DIM &&
         c->density <= 1000 && c->mutation <= 1000 && c->heat <= 1000000 && c->flux <= 1000000 &&
         (c->substeps == 1 || c->substeps == 2 || c->substeps == 4) &&
-        !(c->phases & ~(unsigned)(LIFE_ALL | LIFE_COLLECTIVE | LIFE_STRUCT_COPY)) &&
+        !(c->phases & ~(unsigned)(LIFE_ALL | LIFE_COLLECTIVE | LIFE_STRUCT_COPY | LIFE_EXTENDED)) &&
         (c->mode == LIFE_DISPERSED || c->mode == LIFE_CONTROL) &&
         (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED);
 }
@@ -154,7 +156,10 @@ LifeTotals life_totals(const LifeWorld *w) {
         if (s.type >= LIFE_TYPE_COUNT) continue;
         LifeTypeInfo a = life_types[s.type];
         t.mass += a.mass; t.a += a.a; t.b += a.b;
-        t.heat += s.heat; t.energy += (uint64_t)s.heat + a.internal;
+        t.heat += s.heat; t.charge += s.charge;
+        ++t.type_count[s.type];
+        if (s.type == LIFE_D) ++t.d;
+        t.energy += (uint64_t)s.heat + a.internal + s.charge;
         /* East and south count each undirected edge once. */
         t.bonds += !!(s.bonds & LIFE_E) + !!(s.bonds & LIFE_S);
         t.replicators += s.type == LIFE_R;
@@ -168,11 +173,15 @@ bool life_try_bond(LifeWorld *w, size_t i, unsigned d) {
     LifeSite *a=&w->sites[i], *b=&w->sites[j];
     if (!a->type || !b->type || a->type >= LIFE_TYPE_COUNT || b->type >= LIFE_TYPE_COUNT ||
         (a->bonds & d) || degree(a->bonds) >= life_types[a->type].valence ||
-        degree(b->bonds) >= life_types[b->type].valence || !a->heat) return false;
-    --a->heat;
+        degree(b->bonds) >= life_types[b->type].valence) return false;
+    /* Extended chemistry can pay bond formation with usable charge (work)
+       instead of dispersed heat; legacy worlds always use heat. */
+    bool use_charge = (w->config.phases & LIFE_EXTENDED) && a->charge > 0;
+    if (!use_charge && !a->heat) return false;
+    if (use_charge) --a->charge; else --a->heat;
     a->bonds |= (uint8_t)d;
     b->bonds |= (uint8_t)opposite(d);
-    record_event(w, LIFE_EVENT_BOND_FORM, i, j, -1, 0, 1, (uint8_t)d);
+    record_event(w, LIFE_EVENT_BOND_FORM, i, j, use_charge ? 0 : -1, 0, 1, (uint8_t)d);
     return true;
 }
 bool life_break_bond(LifeWorld *w, size_t i, unsigned d) {
@@ -189,6 +198,13 @@ bool life_break_bond(LifeWorld *w, size_t i, unsigned d) {
     record_event(w, LIFE_EVENT_BOND_BREAK, i, j, 1, 0, 1, (uint8_t)d);
     return true;
 }
+static bool adjacent_to_bond(const LifeWorld *w, size_t i, size_t pair) {
+    for (unsigned k = 0; k < 4; ++k) {
+        size_t j;
+        if (life_neighbor(w, i, dirs[k], &j) && j != pair && w->sites[j].bonds) return true;
+    }
+    return false;
+}
 bool life_try_reaction(LifeWorld *w, size_t i, unsigned d) {
     size_t j;
     if (!life_neighbor(w,i,d,&j)) return false;
@@ -196,6 +212,16 @@ bool life_try_reaction(LifeWorld *w, size_t i, unsigned d) {
     if (a->bonds || b->bonds) return false;
     if ((a->type == LIFE_A && b->type == LIFE_B) ||
         (a->type == LIFE_B && b->type == LIFE_A)) {
+        /* Extended chemistry: next to an existing bond, A + B can form the
+           trivalent isomer D without releasing heat (A+B and D both have
+           internal energy 4). Otherwise the legacy exothermic C pathway. */
+        bool make_d = (w->config.phases & LIFE_EXTENDED) &&
+            (adjacent_to_bond(w, i, j) || adjacent_to_bond(w, j, i));
+        if (make_d) {
+            a->type = LIFE_D; b->type = LIFE_EMPTY;
+            record_event(w, LIFE_EVENT_BRANCH, i, j, 0, 0, 1, (uint8_t)d);
+            return true;
+        }
         if (a->heat == UINT32_MAX) return false;
         a->type = LIFE_C; b->type = LIFE_EMPTY; ++a->heat;
         record_event(w, LIFE_EVENT_REACTION_FORWARD, i, j, 1, 0, 1, (uint8_t)d);
@@ -321,6 +347,49 @@ static size_t visit_index(size_t start, size_t k, size_t n, bool reverse) {
     if (reverse) return k <= start ? start-k : n-(k-start);
     return k < n-start ? start+k : k-(n-start);
 }
+/* Extended chemistry (phase 8, optional; only consumes RNG when enabled).
+   A + B next to an existing bond can form trivalent D without releasing
+   heat (handled in life_try_reaction). D with degree <= 2 can relax to C,
+   storing one unit of usable charge if there is room (or releasing heat
+   if the store is full). Charge is usable work: it pays bond formation,
+   structural copying or active group movement and can dissipate to heat.
+   C cannot become D directly, so dispersed heat is never converted into
+   charge: usable charge comes only from D's chemical internal energy.
+   Total energy (internal + bonds + heat + charge) is conserved. */
+static void extended_visit(LifeWorld *w, size_t i) {
+    LifeSite *s = &w->sites[i];
+    if (s->type == LIFE_D && degree(s->bonds) <= 2) {
+        if (life_rng_bounded(&w->rng, 24) == 0) {
+            if (s->charge < LIFE_CHARGE_MAX) {
+                s->type = LIFE_C;
+                ++s->charge;
+                record_event(w, LIFE_EVENT_CHARGE, i, i, 0, 0, 1, 0);
+            } else if (s->heat < UINT32_MAX) {
+                s->type = LIFE_C;
+                ++s->heat;
+                record_event(w, LIFE_EVENT_RELAX, i, i, 1, 0, 1, 0);
+            }
+            return;
+        }
+    }
+    if (s->charge > 0 && s->heat < UINT32_MAX &&
+        life_rng_bounded(&w->rng, 64) == 0) {
+        --s->charge;
+        ++s->heat;
+        record_event(w, LIFE_EVENT_DISCHARGE, i, i, 1, 0, 1, 0);
+    }
+}
+static void extended_phase(LifeWorld *w) {
+    size_t n = w->count;
+    if (!n) return;
+    size_t start = life_rng_bounded(&w->rng, (uint32_t)n);
+    bool reverse = life_rng_bounded(&w->rng, 2) != 0;
+    for (size_t k = 0; k < n; ++k) {
+        size_t i = visit_index(start, k, n, reverse);
+        if (w->config.substeps > 1 && life_rng_bounded(&w->rng, w->config.substeps)) continue;
+        extended_visit(w, i);
+    }
+}
 static int compare_u32(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
     return (x > y) - (x < y);
@@ -373,6 +442,10 @@ static void collective_phase(LifeWorld *w) {
                 if (!life_neighbor(w, a, d, &b)) { can = false; break; }
                 /* Target must be empty or part of this same group. */
                 if (w->sites[b].type && w->visited[b] != 2) can = false;
+                /* Extended chemistry: active movement is paid with usable
+                   charge at each source site, converted to heat on work. */
+                if ((w->config.phases & LIFE_EXTENDED) &&
+                    (!w->sites[a].charge || w->sites[a].heat == UINT32_MAX)) can = false;
             }
             if (can) {
                 qsort(w->queue, tail, sizeof *w->queue, compare_u32);
@@ -382,6 +455,7 @@ static void collective_phase(LifeWorld *w) {
                 size_t anchor_t = anchor_idx;
                 if (life_neighbor(w, anchor_idx, d, &anchor_t)) { }
                 uint32_t anchor_target = (uint32_t)anchor_t;
+                bool paid = (w->config.phases & LIFE_EXTENDED) != 0;
                 for (size_t step = 0; step < tail; ++step) {
                     size_t idx = descending ? tail - 1 - step : step;
                     size_t a = w->queue[idx];
@@ -394,9 +468,13 @@ static void collective_phase(LifeWorld *w) {
                     w->sites[a].type = LIFE_EMPTY;
                     w->sites[a].bonds = 0;
                     w->sites[a].gene = 0;
+                    if (paid) {
+                        --w->sites[a].charge;
+                        ++w->sites[a].heat;
+                    }
                 }
                 record_event(w, LIFE_EVENT_GROUP_MOVE, anchor_idx, anchor_target,
-                             0, 0, (uint32_t)tail, (uint8_t)d);
+                             paid ? (int64_t)tail : 0, 0, (uint32_t)tail, (uint8_t)d);
                 /* Mark both old and new positions as processed for this phase. */
                 for (size_t m = 0; m < tail; ++m) {
                     w->visited[w->queue[m]] = 1;
@@ -475,11 +553,12 @@ static void structural_copy_phase(LifeWorld *w) {
                 if (w->visited[ti] || ts.bonds || ts.type != tpl.type ||
                     ts.type < LIFE_A || ts.type >= LIFE_R) { can = false; break; }
                 unsigned outgoing = !!(tpl.bonds & LIFE_E) + !!(tpl.bonds & LIFE_S);
-                if (ts.heat < outgoing) { can = false; break; }
+                if ((uint64_t)ts.heat + ts.charge < outgoing) { can = false; break; }
             }
             if (can) {
                 qsort(w->queue, tail, sizeof *w->queue, compare_u32);
-                unsigned formed = 0;
+                bool ext = (w->config.phases & LIFE_EXTENDED) != 0;
+                unsigned formed = 0, heat_spent = 0;
                 for (size_t m = 0; m < tail; ++m) {
                     size_t a = w->queue[m];
                     LifeSite tpl = w->sites[a];
@@ -490,8 +569,10 @@ static void structural_copy_phase(LifeWorld *w) {
                         if (w->config.mutation &&
                             life_rng_bounded(&w->rng, 1000) < w->config.mutation) continue;
                         size_t tb = ta + (q == 0 ? 1u : ww);
-                        if (!w->sites[ta].heat) continue;
-                        --w->sites[ta].heat;
+                        bool use_charge = ext && w->sites[ta].charge > 0;
+                        if (!use_charge && !w->sites[ta].heat) continue;
+                        if (use_charge) --w->sites[ta].charge;
+                        else { --w->sites[ta].heat; ++heat_spent; }
                         w->sites[ta].bonds |= (uint8_t)bd;
                         w->sites[tb].bonds |= (uint8_t)opposite(bd);
                         w->visited[ta] = 4;
@@ -511,7 +592,7 @@ static void structural_copy_phase(LifeWorld *w) {
                         }
                     }
                     record_event(w, LIFE_EVENT_STRUCT_COPY, w->queue[0], copy_anchor,
-                                 -(int64_t)formed, 0, copied, (uint8_t)dir);
+                                 -(int64_t)heat_spent, 0, copied, (uint8_t)dir);
                 }
             }
         }
@@ -560,6 +641,7 @@ bool life_step(LifeWorld *w, LifeProfile *profile) {
             t=end;
         }
     }
+    if (w->config.phases & LIFE_EXTENDED) extended_phase(w);
     if (w->config.phases & LIFE_COLLECTIVE) collective_phase(w);
     if (w->config.phases & LIFE_STRUCT_COPY) structural_copy_phase(w);
     if (w->config.flux) {
@@ -599,12 +681,15 @@ bool life_validate(const LifeWorld *w) {
             w->history.deaths > w->history.births+1) return false;
     } else if (w->history.next_id != 1 || w->history.births ||
                w->history.deaths || w->history.mutations) return false;
+    const bool extended = (w->config.phases & LIFE_EXTENDED) != 0;
     for (size_t i=0;i<w->count;++i) {
         LifeSite s=w->sites[i];
         replicators+=s.type == LIFE_R;
-        if (s.type >= LIFE_TYPE_COUNT || s.reserved || (s.bonds & ~15u) ||
+        if (s.type >= LIFE_TYPE_COUNT || (s.bonds & ~15u) ||
             degree(s.bonds)>life_types[s.type].valence ||
             (s.type != LIFE_R && s.gene) || (s.type == LIFE_R && (!control || s.gene > 3))) return false;
+        if (s.type == LIFE_D && !extended) return false;
+        if (s.charge > (extended ? LIFE_CHARGE_MAX : 0u)) return false;
         if (control) {
             if (s.type == LIFE_R) {
                 if (!w->lineage[i] || w->lineage[i] >= w->history.next_id ||
@@ -682,12 +767,16 @@ bool life_groups(LifeWorld *w, LifeGroups *g) {
     if (!w->visited || !w->queue) return false;
     memset(w->visited,0,w->count);
     *g=(LifeGroups){0};
+    uint64_t bond_ends=0;
     for (size_t i=0;i<w->count;++i) {
         if (!w->sites[i].bonds || w->visited[i]) continue;
         size_t head=0, tail=0;
         w->queue[tail++]=(uint32_t)i; w->visited[i]=1;
         while (head<tail) {
             size_t a=w->queue[head++];
+            unsigned dg=degree(w->sites[a].bonds);
+            bond_ends+=dg;
+            if (dg>=3) ++g->branched;
             for (unsigned k=0;k<4;++k) if (w->sites[a].bonds & dirs[k]) {
                 size_t b;
                 if (life_neighbor(w,a,dirs[k],&b) && !w->visited[b]) {
@@ -698,5 +787,8 @@ bool life_groups(LifeWorld *w, LifeGroups *g) {
         ++g->groups; g->bonded_sites+=tail;
         if (tail>g->largest) g->largest=tail;
     }
+    uint64_t bonds=bond_ends/2u;
+    if (g->groups && bonds+g->groups>g->bonded_sites)
+        g->cycles=bonds+g->groups-g->bonded_sites;
     return true;
 }

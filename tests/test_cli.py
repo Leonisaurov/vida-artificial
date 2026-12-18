@@ -45,6 +45,23 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--headless", "--width", 24, "--height", 24, "--density", 450, "--seed", 3,
         "--structural-copy", "--steps", 60, "--check", "--save", root / "struct.life")
     run("--headless", "--load", root / "struct.life", "--steps", 20, "--check")
+    ext_csv = root / "extended.csv"
+    run("--headless", "--width", 24, "--height", 24, "--density", 450, "--seed", 3,
+        "--extended", "--steps", 80, "--check", "--csv", ext_csv, "--every", 20,
+        "--save", root / "extended.life")
+    run("--headless", "--load", root / "extended.life", "--steps", 20, "--check")
+    with ext_csv.open(newline="") as f:
+        reader = csv.DictReader(f)
+        assert {"d_sites", "charge", "cycles", "branched"} <= set(reader.fieldnames)
+        ext_rows = list(reader)
+    assert len(ext_rows) == 5 and all("None" not in r for r in ext_rows)
+    assert all(int(r["energy"]) == int(ext_rows[0]["energy"]) + int(r["energy_in"]) - int(r["energy_out"])
+               for r in ext_rows)
+    run("--headless", "--scenario", "ramificacion", "--steps", 80, "--check")
+    run("--headless", "--scenario", "carga", "--steps", 80, "--check")
+    run("--headless", "--scenario", "experimental-base", "--steps", 20, "--check")
+    run("--headless", "--scenario", "experimental-extendido", "--steps", 20, "--check")
+    run("--headless", "--load", state, "--extended", ok=False)
     run("--headless", "--load", state, "--seed", 1, ok=False)
     run("--headless", "--width", 2, ok=False)
     run("--headless", "--substeps", 3, ok=False)

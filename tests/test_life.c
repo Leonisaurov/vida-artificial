@@ -178,7 +178,7 @@ static void test_events(void) {
         size_t n = poll_all(&a, &seq, ev, 64);
         for (size_t i = 0; i < n; ++i) {
             CHECK(ev[i].tick <= a.history.tick);
-            CHECK(ev[i].type >= LIFE_EVENT_MOVE && ev[i].type <= LIFE_EVENT_STRUCT_COPY);
+            CHECK(ev[i].type >= LIFE_EVENT_MOVE && ev[i].type <= LIFE_EVENT_RELAX);
         }
     }
     CHECK(life_events_total(&a) > 100);
@@ -602,9 +602,280 @@ static void test_structural_copy(void) {
     CHECK(partial);
 }
 
+static bool step_collect(LifeWorld *w, uint64_t *seq, LifeEvent *out, size_t *count,
+                         size_t cap, int want_type) {
+    LifeEvent events[128];
+    if (*count >= cap) return false;
+    if (!life_step(w, NULL) || !life_validate(w) || !life_balanced(w)) {
+        fprintf(stderr, "extended step invalid at tick %" PRIu64 "\n", w->history.tick);
+        exit(1);
+    }
+    size_t n = poll_all(w, seq, events, 128);
+    bool found = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (events[i].type == want_type && !found) { out[(*count)++] = events[i]; found = true; }
+    }
+    return found;
+}
+static void test_extended(void) {
+    /* Legacy rules reject D and charge, and keep charge absent. */
+    LifeConfig lc = small(); lc.density = 0; lc.heat = 0; lc.width = 8; lc.height = 8;
+    lc.boundary = LIFE_CLOSED;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &lc, 1));
+    CHECK(w.sites[0].charge == 0);
+    w.sites[0].type = LIFE_D;
+    CHECK(!life_validate(&w));
+    w.sites[0].type = LIFE_A; w.sites[0].charge = 1;
+    CHECK(!life_validate(&w));
+    life_world_destroy(&w);
+
+    /* Next to an existing bond, A + B forms trivalent D without heat;
+       away from bonds (or without extended chemistry) it forms C + heat. */
+    lc.phases = LIFE_EXTENDED | LIFE_REACTIONS; lc.heat = 0;
+    CHECK(life_world_create(&w, &lc, 3));
+    {
+        size_t cat_a = (size_t)2 * 8 + 2, cat_b = cat_a + 1;
+        w.sites[cat_a] = (LifeSite){.heat = 2, .type = LIFE_A};
+        w.sites[cat_b] = (LifeSite){.type = LIFE_B};
+        CHECK(life_try_bond(&w, cat_a, LIFE_E));
+        size_t a = (size_t)3 * 8 + 2, b = a + 1;
+        w.sites[a] = (LifeSite){.heat = 6, .type = LIFE_A};
+        w.sites[b] = (LifeSite){.heat = 2, .type = LIFE_B};
+    }
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    LifeTotals before = life_totals(&w);
+    CHECK(life_try_reaction(&w, 3 * 8 + 2, LIFE_E));
+    CHECK(w.sites[3 * 8 + 2].type == LIFE_D && w.sites[3 * 8 + 3].type == LIFE_EMPTY);
+    CHECK(life_totals(&w).energy == before.energy && life_totals(&w).heat == before.heat &&
+          life_validate(&w) && life_balanced(&w));
+    {
+        LifeEvent ev = {0};
+        CHECK(life_events_recent(&w, &ev, 1) == 1);
+        CHECK(ev.type == LIFE_EVENT_BRANCH && ev.heat_delta == 0 && ev.energy_delta == 0);
+    }
+    /* D is trivalent: it can form three bonds (paying with heat here). */
+    {
+        size_t d = 3 * 8 + 2;
+        w.sites[d - 1] = (LifeSite){.type = LIFE_C, .heat = 2};
+        w.sites[d + 8] = (LifeSite){.type = LIFE_A, .heat = 2};
+        w.sites[d + 1] = (LifeSite){.type = LIFE_B, .heat = 2};
+        reset_totals(&w);
+        CHECK(life_try_bond(&w, d, LIFE_W));
+        CHECK(life_try_bond(&w, d, LIFE_S));
+        CHECK(life_try_bond(&w, d, LIFE_E));
+        CHECK(w.sites[d].type == LIFE_D && w.sites[d].bonds == (LIFE_W | LIFE_E | LIFE_S));
+        CHECK(w.sites[d].heat == 3);
+        CHECK(life_totals(&w).bonds == 4 && life_validate(&w) && life_balanced(&w));
+    }
+    life_world_destroy(&w);
+
+    /* Negative controls: without a bonded neighbour, or without the extended
+       phase, the same A + B pair becomes C and releases 1 heat. */
+    for (int ext = 1; ext >= 0; --ext) {
+        lc.phases = LIFE_REACTIONS | (ext ? LIFE_EXTENDED : 0);
+        CHECK(life_world_create(&w, &lc, 3));
+        w.sites[0] = (LifeSite){.heat = 2, .type = LIFE_A};
+        w.sites[1] = (LifeSite){.type = LIFE_B};
+        CHECK(life_try_bond(&w, 0, LIFE_E));
+        size_t a = (size_t)4 * 8 + 4, b = a + 1;
+        w.sites[a] = (LifeSite){.heat = 6, .type = LIFE_A};
+        w.sites[b] = (LifeSite){.heat = 2, .type = LIFE_B};
+        reset_totals(&w);
+        LifeTotals t0 = life_totals(&w);
+        CHECK(life_try_reaction(&w, a, LIFE_E));
+        CHECK(w.sites[a].type == LIFE_C && w.sites[b].type == LIFE_EMPTY &&
+              w.sites[a].heat == 7);
+        CHECK(life_totals(&w).energy == t0.energy &&
+              life_totals(&w).heat == t0.heat + 1 && life_validate(&w) && life_balanced(&w));
+        if (ext) {
+            /* Adjacent bonded pair does trigger D, confirming the condition. */
+            size_t c = (size_t)1 * 8 + 1, e = c + 1;
+            w.sites[c] = (LifeSite){.heat = 4, .type = LIFE_A};
+            w.sites[e] = (LifeSite){.heat = 1, .type = LIFE_B};
+            CHECK(life_try_reaction(&w, c, LIFE_E));
+            CHECK(w.sites[c].type == LIFE_D && w.sites[e].type == LIFE_EMPTY);
+        }
+        life_world_destroy(&w);
+    }
+
+    uint64_t seq = 0;
+    LifeEvent got[8];
+    size_t ngot = 0;
+    /* D relaxes to C storing usable charge; charge dissipates to heat. */
+    lc.phases = LIFE_EXTENDED;
+    CHECK(life_world_create(&w, &lc, 5));
+    size_t d = (size_t)3 * 8 + 3;
+    w.sites[d] = (LifeSite){.heat = 0, .type = LIFE_D};
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    seq = 0; ngot = 0;
+    bool charged = false;
+    LifeTotals t0 = life_totals(&w);
+    for (unsigned k = 0; k < 600 && !charged; ++k)
+        charged = step_collect(&w, &seq, got, &ngot, 8, LIFE_EVENT_CHARGE);
+    CHECK(charged);
+    CHECK(w.sites[d].type == LIFE_C && w.sites[d].charge >= 1);
+    CHECK(life_totals(&w).energy == t0.energy);
+    bool discharged = false;
+    ngot = 0;
+    for (unsigned k = 0; k < 800 && !discharged; ++k)
+        discharged = step_collect(&w, &seq, got, &ngot, 8, LIFE_EVENT_DISCHARGE);
+    CHECK(discharged);
+    CHECK(life_totals(&w).energy == t0.energy);
+    CHECK(life_totals(&w).heat > 0 && life_totals(&w).charge < LIFE_CHARGE_MAX);
+    life_world_destroy(&w);
+
+    /* Charge pays for bond formation instead of heat in extended mode. */
+    lc.phases = LIFE_EXTENDED;
+    CHECK(life_world_create(&w, &lc, 7));
+    size_t a = (size_t)2 * 8 + 2, b = a + 1;
+    w.sites[a] = (LifeSite){.type = LIFE_A, .heat = 0, .charge = 2};
+    w.sites[b] = (LifeSite){.type = LIFE_B, .heat = 0};
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    LifeTotals e0 = life_totals(&w);
+    CHECK(life_try_bond(&w, a, LIFE_E));
+    CHECK(w.sites[a].charge == 1 && w.sites[a].heat == 0);
+    CHECK(life_totals(&w).energy == e0.energy && life_totals(&w).bonds == 1 &&
+          life_totals(&w).charge == 1 && life_validate(&w) && life_balanced(&w));
+    LifeEvent be = {0};
+    CHECK(life_events_recent(&w, &be, 1) == 1 && be.type == LIFE_EVENT_BOND_FORM &&
+          be.heat_delta == 0);
+    life_world_destroy(&w);
+
+    /* Extended collective movement spends one charge per moved site and
+       cannot move a group without charge. */
+    lc.phases = LIFE_COLLECTIVE | LIFE_EXTENDED; lc.boundary = LIFE_CLOSED;
+    bool found_move = false;
+    for (uint64_t seed = 11; seed < 80 && !found_move; ++seed) {
+        CHECK(life_world_create(&w, &lc, seed));
+        size_t p = (size_t)3 * 8 + 3, q = p + 1;
+        w.sites[p] = (LifeSite){.type = LIFE_A, .heat = 2};
+        w.sites[q] = (LifeSite){.type = LIFE_B, .heat = 2};
+        CHECK(life_try_bond(&w, p, LIFE_E));
+        w.sites[p].charge = 1;
+        w.sites[q].charge = 1;
+        reset_totals(&w);
+        CHECK(life_validate(&w) && life_balanced(&w));
+        CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+        seq = 0;
+        bool bad = false;
+        for (unsigned k = 0; k < 60 && !bad; ++k) {
+            LifeTotals pre = life_totals(&w);
+            LifeEvent all[64];
+            CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+            size_t n = poll_all(&w, &seq, all, 64);
+            bool move = false, other = false;
+            LifeEvent mv = {0};
+            for (size_t i = 0; i < n; ++i) {
+                if (all[i].type == LIFE_EVENT_GROUP_MOVE) { move = true; mv = all[i]; }
+                else other = true;
+            }
+            if (move) {
+                if (other) { bad = true; break; } /* decay interfered this step */
+                LifeTotals post = life_totals(&w);
+                CHECK(mv.amount == 2 && mv.heat_delta == 2 && mv.energy_delta == 0);
+                CHECK(post.energy == pre.energy);
+                CHECK(post.heat == pre.heat + 2 && post.charge == pre.charge - 2);
+                CHECK(post.charge == 0 && post.heat == 5 && post.energy == 10);
+                found_move = true;
+                break;
+            }
+            if (life_totals(&w).charge == 0) { bad = true; break; }
+        }
+        if (found_move) {
+            /* Once the group sits on sites without charge it cannot move again. */
+            for (unsigned k = 0; k < 80; ++k) {
+                CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+                LifeEvent all[64];
+                size_t n = poll_all(&w, &seq, all, 64);
+                for (size_t i = 0; i < n; ++i)
+                    CHECK(all[i].type != LIFE_EVENT_GROUP_MOVE);
+            }
+        }
+        life_world_destroy(&w);
+    }
+    CHECK(found_move);
+    lc.phases = LIFE_COLLECTIVE | LIFE_EXTENDED;
+    CHECK(life_world_create(&w, &lc, 13));
+    size_t p = (size_t)3 * 8 + 3, q = p + 1;
+    w.sites[p] = (LifeSite){.type = LIFE_A, .heat = 2};
+    w.sites[q] = (LifeSite){.type = LIFE_B, .heat = 2};
+    CHECK(life_try_bond(&w, p, LIFE_E));
+    reset_totals(&w);
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    seq = 0;
+    bool moved_without_charge = false;
+    for (unsigned k = 0; k < 200; ++k) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        LifeEvent all[64];
+        uint64_t next = seq;
+        size_t n = poll_all(&w, &next, all, 64);
+        for (size_t i = 0; i < n; ++i)
+            if (all[i].type == LIFE_EVENT_GROUP_MOVE) moved_without_charge = true;
+        seq = next;
+    }
+    CHECK(!moved_without_charge);
+    life_world_destroy(&w);
+
+    /* Save format v2 carries the charge field; hash and reload are exact. */
+    lc.phases = LIFE_ALL | LIFE_EXTENDED; lc.boundary = LIFE_PERIODIC;
+    lc.width = 16; lc.height = 16; lc.density = 0; lc.heat = 0;
+    CHECK(life_world_create(&w, &lc, 17));
+    {
+        size_t mid = (size_t)5 * 16 + 5;
+        w.sites[mid - 1] = (LifeSite){.type = LIFE_A, .heat = 2};
+        w.sites[mid] = (LifeSite){.type = LIFE_C, .heat = 4};
+        w.sites[mid + 1] = (LifeSite){.type = LIFE_B, .heat = 2};
+        CHECK(life_try_bond(&w, mid, LIFE_W));
+        CHECK(life_try_bond(&w, mid, LIFE_E));
+        size_t d = (size_t)8 * 16 + 8;
+        w.sites[d] = (LifeSite){.type = LIFE_D, .heat = 3, .charge = 2};
+    }
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_totals(&w).charge == 2 && life_totals(&w).d == 1);
+    CHECK(life_save(&w, "test-extended.life"));
+    LifeWorld loaded = {0};
+    CHECK(life_load(&loaded, "test-extended.life"));
+    CHECK(life_hash(&loaded) == life_hash(&w));
+    CHECK((loaded.config.phases & LIFE_EXTENDED) != 0);
+    CHECK(memcmp(loaded.sites, w.sites, w.count * sizeof *w.sites) == 0);
+    CHECK(life_totals(&loaded).energy == life_totals(&w).energy);
+    /* A v2 file cannot claim legacy rules without the extended phase. */
+    loaded.config.phases &= ~LIFE_EXTENDED;
+    CHECK(!life_validate(&loaded));
+    life_world_destroy(&loaded);
+    CHECK(remove("test-extended.life") == 0);
+    life_world_destroy(&w);
+
+    /* Structural inspection counts cycles and branch points. */
+    lc.phases = LIFE_BONDS; lc.boundary = LIFE_CLOSED; lc.density = 0; lc.heat = 0;
+    lc.width = 8; lc.height = 8;
+    CHECK(life_world_create(&w, &lc, 19));
+    size_t s00 = (size_t)2 * 8 + 2;
+    for (size_t dy = 0; dy < 2; ++dy) for (size_t dx = 0; dx < 2; ++dx)
+        w.sites[s00 + dy * 8 + dx] = (LifeSite){.type = LIFE_C, .heat = 4};
+    CHECK(life_try_bond(&w, s00, LIFE_E));
+    CHECK(life_try_bond(&w, s00 + 8, LIFE_E));
+    CHECK(life_try_bond(&w, s00, LIFE_S));
+    CHECK(life_try_bond(&w, s00 + 1, LIFE_S));
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeGroups g = {0};
+    CHECK(life_groups(&w, &g) && g.groups == 1 && g.bonded_sites == 4 &&
+          g.cycles == 1 && g.branched == 0 && g.largest == 4);
+    life_world_destroy(&w);
+}
+
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
-    test_events(); test_scenarios(); test_collective(); test_structural_copy();
+    test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
     puts("All life tests passed");
     return 0;
 }

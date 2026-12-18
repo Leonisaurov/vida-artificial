@@ -3,7 +3,8 @@
 #include "life.h"
 
 /* Presentation only. No SDL dependency or simulation mutations. */
-typedef enum { LIFE_VIEW_MATTER, LIFE_VIEW_HEAT, LIFE_VIEW_ENERGY, LIFE_VIEW_STRUCTURE } LifeView;
+typedef enum { LIFE_VIEW_MATTER, LIFE_VIEW_HEAT, LIFE_VIEW_ENERGY,
+               LIFE_VIEW_STRUCTURE, LIFE_VIEW_CHARGE } LifeView;
 #define LIFE_PALETTE_MAX 4096u
 typedef struct {
     LifeView view;

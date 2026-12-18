@@ -25,12 +25,24 @@ Los grupos se definen por enlaces conectados. Su duración aparente depende del 
 
 El control inicial siembra R y programa la reproducción. La descendencia observada en ese modo permite estudiar un mecanismo heredable diseñado. La función de los genes y sus costes son decisiones del modelo. Las corridas disponibles tienen pocas réplicas para extraer conclusiones generales de adaptación.
 
-## Trabajo pendiente
+## Energía y termodinámica (química extendida)
 
-- Instalar Weston en local y validar Wayland aislado y HiDPI multipantalla; la CI ya define el smoke test headless.
-- Completar la accesibilidad con lector de pantalla y auditoría automática de foco/contraste en todas las vistas.
-- Ampliar semillas y tamaños antes de interpretar selección adaptativa o recuperación funcional como conclusiones generales; los lotes actuales son exploratorios.
-- Evaluar regiones activas y paralelismo después de medir sus costes y verificar balances.
+La conservación discreta de energía (interna + enlaces + calor + carga) es una contabilidad exacta por construcción, no un equilibrio termodinámico. En el modelo base el calor local es la única fuente de trabajo químico (formar enlaces) y la copia programada exige un gradiente local; la energía interna de los componentes libres viaja con ellos al transportarse. No hay una fuente de calor externa en universos cerrados y el flujo externo se contabiliza como entradas/salidas.
+
+La química extendida añade un depósito explícito de **energía aprovechable** (`charge`, 0..15 por sitio) para separar trabajo de calor disperso. Se consideraron dos alternativas: (a) permitir que C absorbiera calor para volverse D y luego D→C cargara el sitio; se descartó porque crea un ciclo C→D→C que convierte calor disperso en carga sin límite y sin gradiente; (b) formar D desde A+B junto a un enlace preexistente sin liberar calor, de modo que la carga procede únicamente de la diferencia de energía interna D(4)→C(3). Se adoptó (b). Consecuencias:
+
+- No existe una ruta calor→carga; la carga solo se gasta en enlaces, copia estructural y movimiento colectivo, y se disipa a calor al usarse o por decaimiento (probabilidad 1/64 por visita).
+- La carga es local y no se difunde ni acompaña al componente cuando se mueve; el transporte de energía química entre sitios ocurre solo a través de componentes libres que se desplazan con su energía interna.
+- La formación de D depende de un entorno enlazado (catalizador abstracto, cualquier enlace vecino), no de un tipo de catalizador ni de una dirección privilegiada.
+- D con grado 3 es un punto de ramificación estable mientras conserve sus tres enlaces; al perder enlaces (grado ≤ 2) se relaja a C y almacena carga o libera calor si el depósito está lleno.
+- El modelo no incluye entropía, temperatura, cinética física ni tasas calibradas; las probabilidades son reglas estocásticas por visita. Es una química artificial abstracta y comprobable por balances, no una simulación molecular.
+
+## Trabajo pendiente actualizado
+
+- Validar HiDPI multipantalla real (el smoke test headless a escalas 1 y 2 está cubierto).
+- Completar la accesibilidad con lector de pantalla y auditoría automática amplia.
+- Ampliar semillas, tamaños y horizontes de los experimentos de química extendida, selección adaptativa y recuperación funcional; los lotes actuales son exploratorios.
+- Evaluar regiones activas, paralelismo o SIMD después de medir sus costes y verificar balances; la ruta actual es un hilo determinista.
 
 ## Referencias de partida
 
@@ -63,11 +75,25 @@ La conversión de sitios a píxeles utiliza una paleta de calor reutilizable. La
 | Caché de texto | 1024 entradas con reemplazo circular al llenarse | Evita vaciar toda la caché de glifos en un fotograma |
 | Errores de control | `experiments/emergence.py` no calcula candidatos en el control programado; `summary.json` y `summary.csv` coinciden | Evita contar el control como replicación espontánea |
 | LSan X11 | `tests/lsan.supp` suprime solo la fuga externa de `libX11` (`_Xutf8TextListToTextProperty`) | Permite ejecutar X11 con LeakSanitizer y detectar fugas propias |
-| Accesibilidad automática | `tests/test_accessibility.py` verifica contraste de la paleta y presencia de foco de teclado | Evita regresiones de contraste/foco sin depender de revisión manual |
+| Accesibilidad automática | `tests/test_accessibility.py` verifica contraste de la paleta (incluido D) y presencia de foco de teclado, pestañas y gráficas | Evita regresiones de contraste/foco sin depender de revisión manual |
+| Química extendida | Bit opcional 64 en `phases` (`--extended`); isómero D trivalente formado por A+B junto a un enlace, carga útil local (0..15) y disipación a calor | Añade ramificación y trabajo sin crear una clase por comportamiento; no toca mundos ni hashes predeterminados |
+| Termodinámica de la carga | D solo se forma desde A+B (sin calor) y la carga solo desde la energía interna de D; el calor nunca se convierte en carga | Evita un ciclo ilimitado calor→trabajo; conserva energía y hace explícita la irreversibilidad carga→calor |
+| Guardado v2 | Solo los mundos con fase extendida usan versión 2 con `charge` por sitio; v1 permanece byte a byte | Compatibilidad con guardados y hashes existentes; rechaza mezclas incoherentes |
+| UI del selector | Pestañas Aprendizaje guiado / Universo experimental con previsualización real de cada escenario y laboratorio de condiciones iniciales | Separa escenarios diseñados de materia dispersa y permite crear mundos comparables |
+| UI de análisis | Vista Carga (tecla 5), inspector con carga/D, pestaña Serie con curvas normalizadas de población, organización y energía | Hace visible el nuevo depósito de energía y la evolución temporal sin saturar el mapa |
 
 ### Límites de la interfaz
 
 - El texto de SDL es respaldo si falta SDL3_ttf; no incluye escalado fino como la ruta TTF.
-- La interfaz incluye foco de teclado visible y contraste corregido para texto atenuado (`COL_DIM` ≥ 4.5:1 sobre paneles), pero no es un lector de pantalla ni una aplicación accesible completa para tecnologías de asistencia.
-- Las capturas y validación local se hicieron en X11 bajo Xvfb aislado con renderizador software y OpenGL; también se ejecutó un smoke test Wayland real no aislado sobre la sesión GNOME Wayland del host con GPU AMD Radeon. Wayland headless está definido en CI con Weston y SDL3_ttf; en local falta instalar `weston` (`sudo pacman -S --needed weston`). HiDPI multipantalla real queda pendiente de hardware.
+- La interfaz incluye foco de teclado visible y contraste corregido (`COL_DIM` ≥ 4.5:1 sobre paneles), pestañas de escenario navegables con flechas y botones de laboratorio con foco, pero no es un lector de pantalla ni una aplicación accesible completa para tecnologías de asistencia.
+- Las capturas y validación local se hicieron en X11 bajo Xvfb aislado con renderizador software y en Wayland real no aislado sobre la sesión GNOME Wayland del host con GPU AMD Radeon; además Weston headless aislado a escalas 1 y 2. HiDPI multipantalla real queda pendiente de hardware.
 - El experimento de emergencia no demuestra replicación estructural espontánea con las reglas predeterminadas: los criterios y resultados negativos están en [experimentos.md](experimentos.md). La fase opcional `--structural-copy` es un mecanismo diseñado de copia por plantilla, con controles negativos separados.
+- La química extendida es un mecanismo diseñado y opcional; el experimento de 120 corridas con la misma composición inicial muestra más enlaces y aparición de D/carga en todas las corridas, pero menos grupos y ciclos raros; no se interpreta como ventaja evolutiva. Las gráficas de la pestaña Serie normalizan cada curva a su propio máximo (el resumen numérico da los valores actuales) y solo conservan hasta 240 muestras.
+
+## Trabajo pendiente
+
+- Validar HiDPI multipantalla/escala fraccional real; el smoke test headless a escalas 1 y 2 ya está cubierto.
+- Completar la accesibilidad con lector de pantalla y auditoría automática de foco/contraste en todas las vistas y tamaños.
+- Ampliar semillas, tamaños y condiciones de borde antes de interpretar selección adaptativa o recuperación funcional como conclusiones generales; los lotes actuales son exploratorios.
+- Estudiar la química extendida con más horizontes, densidades y combinaciones de fases (copia estructural + carga, colectivo + carga) antes de extraer conclusiones; también su coste frente a las reglas base.
+- Evaluar regiones activas y paralelismo después de medir sus costes y verificar balances; la ruta actual sigue siendo un hilo determinista.

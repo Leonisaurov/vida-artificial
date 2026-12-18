@@ -38,6 +38,8 @@ required = [
     ("COL_ACCENT", "COL_PANEL", 4.5), ("COL_ACCENT", "COL_PANEL2", 4.5),
     ("COL_WARN", "COL_PANEL", 4.5), ("COL_OK", "COL_PANEL", 4.5),
     ("COL_DARKTEXT", "COL_ACCENT", 4.5),
+    ("COL_DARKTEXT", "LIFE_A", 4.5), ("COL_DARKTEXT", "LIFE_B", 4.5),
+    ("COL_DARKTEXT", "LIFE_C", 4.5), ("COL_DARKTEXT", "LIFE_D", 4.5),
 ]
 missing = [f"{fg}/{bg}" for fg, bg, _ in required if fg not in colors or bg not in colors]
 if missing:
@@ -51,9 +53,12 @@ if failures:
     raise SystemExit("contrast failures: " + "; ".join(failures))
 
 # Keyboard focus must exist in the event loop and button/picker drawing.
-for token in ("focus_cycle_buttons", "SDLK_TAB", "focus_keyboard", "focus_card"):
+for token in ("focus_cycle_buttons", "SDLK_TAB", "focus_keyboard", "focus_card",
+              "focus_picker_buttons", "BTN_PICKER_GUIDED", "BTN_PICKER_LAB",
+              "BTN_LAB_CREATE", "LIFE_VIEW_CHARGE", "draw_history_graph",
+              "SDLK_5"):
     if token not in source:
-        raise SystemExit(f"missing keyboard accessibility token: {token}")
+        raise SystemExit(f"missing UI token: {token}")
 if "outline_rect(app, ring, COL_TEXT" not in source:
     raise SystemExit("missing visible focus ring")
 print("Accessibility contrast and focus checks passed")

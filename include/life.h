@@ -9,7 +9,9 @@
 #define LIFE_MAX_HEAT UINT32_MAX
 #define LIFE_RULE_VERSION 1u
 
-typedef enum { LIFE_EMPTY, LIFE_A, LIFE_B, LIFE_C, LIFE_R, LIFE_TYPE_COUNT } LifeType;
+typedef enum { LIFE_EMPTY, LIFE_A, LIFE_B, LIFE_C, LIFE_R, LIFE_D, LIFE_TYPE_COUNT } LifeType;
+/* Maximum usable energy (charge) stored at one site in extended chemistry. */
+#define LIFE_CHARGE_MAX 15u
 typedef enum { LIFE_DISPERSED, LIFE_CONTROL } LifeMode;
 typedef enum { LIFE_PERIODIC, LIFE_CLOSED } LifeBoundary;
 enum { LIFE_N = 1, LIFE_E = 2, LIFE_S = 4, LIFE_W = 8 };
@@ -20,7 +22,10 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
        LIFE_COLLECTIVE = 16,
        /* Experimental optional phase: template-directed structural copying of
           bonded groups from free components, with bond-loss mutation. */
-       LIFE_STRUCT_COPY = 32 };
+       LIFE_STRUCT_COPY = 32,
+       /* Optional extended chemistry (phase 8): trivalent branching component
+          D and an explicit usable-energy store (charge) at each site. */
+       LIFE_EXTENDED = 64 };
 
 /* Instrumentation only: event log is never saved, hashed or used by rules. */
 #define LIFE_EVENT_CAPACITY 2048u
@@ -36,15 +41,20 @@ typedef enum {
     LIFE_EVENT_EXCHANGE_IN,          /* amount heat entered at index */
     LIFE_EVENT_EXCHANGE_OUT,         /* amount heat left at index */
     LIFE_EVENT_GROUP_MOVE,           /* index = origin, other = destination; amount = sites */
-    LIFE_EVENT_STRUCT_COPY           /* index = template anchor, other = copy anchor;
+    LIFE_EVENT_STRUCT_COPY,          /* index = template anchor, other = copy anchor;
                                         amount = copied sites, aux = direction */
+    LIFE_EVENT_BRANCH,               /* extended: C(deg 2) -> D; heat -1 (endothermic) */
+    LIFE_EVENT_CHARGE,               /* extended: D -> C; charge +1 (usable energy) */
+    LIFE_EVENT_DISCHARGE,            /* extended: charge -1 -> heat +1 (dissipation) */
+    LIFE_EVENT_RELAX                 /* extended: D -> C with heat +1 (charge full) */
 } LifeEventType;
 enum {
     LIFE_EMASK_MOVE = 1u << 0, LIFE_EMASK_REACTION = 1u << 1,
     LIFE_EMASK_BOND = 1u << 2, LIFE_EMASK_CONTROL = 1u << 3,
     LIFE_EMASK_DIFFUSION = 1u << 4, LIFE_EMASK_EXCHANGE = 1u << 5,
     LIFE_EMASK_COLLECTIVE = 1u << 6, LIFE_EMASK_STRUCT = 1u << 7,
-    LIFE_EMASK_ALL = 0xFFu
+    LIFE_EMASK_EXTENDED = 1u << 8,
+    LIFE_EMASK_ALL = 0x1FFu
 };
 typedef struct {
     uint64_t seq, tick;
@@ -63,7 +73,7 @@ extern const LifeTypeInfo life_types[LIFE_TYPE_COUNT];
 
 typedef struct {
     uint32_t heat;
-    uint8_t type, bonds, gene, reserved;
+    uint8_t type, bonds, gene, charge; /* charge: usable energy (extended only) */
 } LifeSite;
 
 typedef struct {
@@ -73,7 +83,8 @@ typedef struct {
 } LifeConfig;
 
 typedef struct { uint64_t state, inc; } LifeRng;
-typedef struct { uint64_t mass, a, b, energy, heat, bonds, replicators; } LifeTotals;
+typedef struct { uint64_t mass, a, b, energy, heat, bonds, replicators, charge, d;
+                 uint64_t type_count[LIFE_TYPE_COUNT]; } LifeTotals;
 typedef struct {
     uint64_t tick, births, mutations, deaths, next_id;
     uint64_t initial_energy, initial_mass, initial_a, initial_b;
@@ -104,6 +115,8 @@ typedef struct {
 
 typedef struct {
     uint64_t groups, largest, bonded_sites;
+    uint64_t cycles;    /* graph cycle rank: bonds - bonded sites + groups */
+    uint64_t branched;  /* bonded sites with degree >= 3 */
 } LifeGroups;
 
 uint32_t life_rng_next(LifeRng *rng);

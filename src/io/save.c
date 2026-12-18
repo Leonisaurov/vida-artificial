@@ -20,7 +20,8 @@ static void put_num(Writer *s, uint64_t v, unsigned bytes) {
 }
 static void payload(Writer *s, const LifeWorld *w) {
     for (unsigned i=0;i<sizeof magic;++i) put_byte(s,magic[i]);
-    put_num(s,1,4); put_num(s,LIFE_RULE_VERSION,4);
+    bool extended=(w->config.phases & LIFE_EXTENDED)!=0;
+    put_num(s,extended?2:1,4); put_num(s,LIFE_RULE_VERSION,4);
     const LifeConfig *c=&w->config;
     put_num(s,c->width,4); put_num(s,c->height,4); put_num(s,c->density,4);
     put_num(s,c->heat,4); put_num(s,c->mutation,4); put_num(s,c->phases,4); put_num(s,c->flux,4); put_num(s,c->substeps,4);
@@ -38,6 +39,7 @@ static void payload(Writer *s, const LifeWorld *w) {
         const LifeSite *p=&w->sites[i];
         put_num(s,p->type,1); put_num(s,p->bonds,1); put_num(s,p->gene,1);
         put_num(s,p->heat,4);
+        if (extended) put_num(s,p->charge,1);
         if (c->mode == LIFE_CONTROL) {
             put_num(s,w->lineage[i],8); put_num(s,w->parent[i],8); put_num(s,w->born[i],8);
         }
@@ -109,13 +111,15 @@ bool life_load(LifeWorld *w, const char *path) {
     Reader s={f,UINT64_C(14695981039346656037),true};
     bool ok=true;
     for (unsigned i=0;i<sizeof magic;++i) if (get_num(&s,1)!=magic[i]) ok=false;
-    if (get_num(&s,4)!=1 || get_num(&s,4)!=LIFE_RULE_VERSION) ok=false;
+    uint64_t version=get_num(&s,4);
+    if ((version!=1 && version!=2) || get_num(&s,4)!=LIFE_RULE_VERSION) ok=false;
     LifeConfig c={0};
     c.width=(uint32_t)get_num(&s,4); c.height=(uint32_t)get_num(&s,4);
     c.density=(uint32_t)get_num(&s,4); c.heat=(uint32_t)get_num(&s,4);
     c.mutation=(uint32_t)get_num(&s,4); c.phases=(uint32_t)get_num(&s,4); c.flux=(uint32_t)get_num(&s,4); c.substeps=(uint32_t)get_num(&s,4);
     uint64_t mode=get_num(&s,4), boundary=get_num(&s,4);
     if (mode > LIFE_CONTROL || boundary > LIFE_CLOSED) ok=false;
+    if ((version==2) != ((c.phases & LIFE_EXTENDED)!=0)) ok=false;
     c.mode=(LifeMode)mode; c.boundary=(LifeBoundary)boundary;
     LifeWorld tmp={0};
     if (!ok || !s.ok || !life_allocate(&tmp,&c)) { fclose(f); return false; }
@@ -132,6 +136,7 @@ bool life_load(LifeWorld *w, const char *path) {
         LifeSite *p=&tmp.sites[i];
         p->type=(uint8_t)get_num(&s,1); p->bonds=(uint8_t)get_num(&s,1);
         p->gene=(uint8_t)get_num(&s,1); p->heat=(uint32_t)get_num(&s,4);
+        p->charge=version==2?(uint8_t)get_num(&s,1):0;
         if (c.mode == LIFE_CONTROL) {
             tmp.lineage[i]=get_num(&s,8); tmp.parent[i]=get_num(&s,8);
             tmp.born[i]=get_num(&s,8);

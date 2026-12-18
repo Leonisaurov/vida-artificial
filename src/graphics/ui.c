@@ -22,15 +22,19 @@
 #define UI_EVENT_BUFFER 32
 #define UI_POLL_BATCH 256
 #define UI_MAX_EVENTS_SHOWN 24
+#define UI_MAX_PICKER_CARDS 10
+#define UI_HISTORY_SAMPLES 240
 #define UI_PI 3.14159265358979323846
 
 typedef enum {
     BTN_PLAY = 1, BTN_STEP, BTN_RESTART, BTN_SLOW, BTN_FAST,
     BTN_SCENARIOS, BTN_HELP, BTN_PANEL, BTN_SAVE,
-    BTN_VIEW0, BTN_VIEW1, BTN_VIEW2, BTN_VIEW3,
-    BTN_TAB_ACT, BTN_TAB_DET,
+    BTN_VIEW0, BTN_VIEW1, BTN_VIEW2, BTN_VIEW3, BTN_VIEW4,
+    BTN_TAB_ACT, BTN_TAB_DET, BTN_TAB_GRAPH,
     BTN_GROUP_SELECT, BTN_GROUP_CLEAR,
-    BTN_PICKER_CLOSE, BTN_HELP_CLOSE, BTN_GUIDE_HIDE, BTN_GUIDE_SHOW
+    BTN_PICKER_CLOSE, BTN_HELP_CLOSE, BTN_GUIDE_HIDE, BTN_GUIDE_SHOW,
+    BTN_PICKER_GUIDED, BTN_PICKER_LAB, BTN_LAB_DENSITY, BTN_LAB_HEAT,
+    BTN_LAB_CHEM, BTN_LAB_SEED_MINUS, BTN_LAB_SEED_PLUS, BTN_LAB_CREATE
 } ButtonId;
 
 typedef struct {
@@ -47,11 +51,15 @@ typedef struct {
 typedef struct {
     SDL_FRect topbar, map, panel, status;
     SDL_FRect btn_play, btn_step, btn_restart, btn_slow, btn_fast, speed_pill;
-    SDL_FRect view_btns[4];
+    SDL_FRect view_btns[5];
     SDL_FRect picker_panel, help_panel, picker_close, help_close;
-    SDL_FRect picker_cards[8];
+    SDL_FRect picker_tabs[2];
+    SDL_FRect picker_cards[UI_MAX_PICKER_CARDS];
+    int picker_scenario[UI_MAX_PICKER_CARDS];
     int picker_card_count;
-    SDL_FRect tab_act, tab_det;
+    SDL_FRect lab_panel, lab_density, lab_heat, lab_chem;
+    SDL_FRect lab_seed_minus, lab_seed_plus, lab_seed_display, lab_create;
+    SDL_FRect tab_act, tab_det, tab_graph;
     SDL_FRect events_area, details_area;
     SDL_FRect group_btn, group_clear_btn;
     SDL_FRect guide_card, guide_hide, guide_show;
@@ -67,6 +75,12 @@ typedef struct {
     double born;
     double ttl;
 } VisualEffect;
+
+typedef struct {
+    uint64_t tick;
+    uint64_t energy, heat, charge, bonds, groups, cycles;
+    uint64_t count[LIFE_TYPE_COUNT];
+} UiSample;
 
 static double now_seconds(void) {
     return (double)SDL_GetTicksNS() / 1e9;
@@ -123,13 +137,31 @@ static const char *speed_name(int speed) {
     if (speed > 6) speed = 6;
     return names[speed];
 }
+static const char *lab_density_label(int i) {
+    static const char *names[] = {"Densidad: Baja (200)", "Densidad: Media (450)",
+                                  "Densidad: Alta (700)"};
+    return names[i < 0 ? 0 : i > 2 ? 2 : i];
+}
+static const char *lab_heat_label(int i) {
+    static const char *names[] = {"Calor inicial: 0", "Calor inicial: 12", "Calor inicial: 40"};
+    return names[i < 0 ? 0 : i > 2 ? 2 : i];
+}
+static const char *lab_chem_label(bool extended) {
+    return extended ? "Química: Extendida" : "Química: Base";
+}
+static unsigned lab_density_value(int i) { return i <= 0 ? 200u : i == 1 ? 450u : 700u; }
+static unsigned lab_heat_value(int i) { return i <= 0 ? 0u : i == 1 ? 12u : 40u; }
+static uint64_t lab_seed_value(int offset) {
+    return (uint64_t)(20260000 + offset);
+}
 static const char *type_short(unsigned t) {
-    static const char *names[] = {"Vacío", "A", "B", "C", "R"};
+    static const char *names[] = {"Vacío", "A", "B", "C", "R", "D"};
     return t < LIFE_TYPE_COUNT ? names[t] : "?";
 }
 static const char *type_name(unsigned t) {
     static const char *names[] = {"Vacío", "Componente A", "Componente B",
-                                  "Componente C", "Replicante R"};
+                                  "Componente C", "Replicante R",
+                                  "Componente D (trivalente)"};
     return t < LIFE_TYPE_COUNT ? names[t] : "Desconocido";
 }
 static const char *type_desc(unsigned t) {
@@ -139,6 +171,7 @@ static const char *type_desc(unsigned t) {
     case LIFE_B: return "Componente libre: se mueve si no está enlazado y reacciona con A.";
     case LIFE_C: return "Producto de A + B. Puede romperse en A + B consumiendo calor.";
     case LIFE_R: return "Replicante de control: solo existe con copia programada.";
+    case LIFE_D: return "Isómero trivalente: A + B lo forman junto a un enlace; puede cerrar 3 enlaces y se relaja a C cargando energía.";
     default: return "";
     }
 }
@@ -148,6 +181,7 @@ static SDL_Color type_color(unsigned t) {
     case LIFE_B: return rgba(255, 183, 77, 255);
     case LIFE_C: return rgba(129, 199, 132, 255);
     case LIFE_R: return rgba(229, 115, 204, 255);
+    case LIFE_D: return rgba(179, 136, 255, 255);
     default: return rgba(24, 36, 52, 255);
     }
 }
@@ -161,8 +195,8 @@ static const char *direction_name(unsigned d) {
     }
 }
 static const char *scenario_view_name(unsigned v) {
-    static const char *names[] = {"Materia", "Calor", "Energía", "Estructuras"};
-    return v < 4 ? names[v] : "Materia";
+    static const char *names[] = {"Materia", "Calor", "Energía", "Estructuras", "Carga"};
+    return v < 5 ? names[v] : "Materia";
 }
 
 /* ==========================================================================
@@ -206,7 +240,7 @@ typedef struct {
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     int tex_w, tex_h;
-    SDL_Texture *sprites[6]; /* circle, square, diamond, hex ring, ring, dot */
+    SDL_Texture *sprites[7]; /* circle, square, diamond, hex ring, ring, dot, triangle */
     SDL_Cursor *cursor_default, *cursor_pointer, *cursor_cross, *cursor_move;
     int cursor_kind;
     Fonts fonts;
@@ -229,8 +263,17 @@ typedef struct {
     bool panel_open;
     bool guide_open;
     bool show_picker, picker_can_close;
+    int picker_tab; /* 0 guided learning, 1 experimental universe */
+    SDL_Texture *previews[UI_MAX_PICKER_CARDS];
+    int lab_density, lab_heat; /* preset indices */
+    bool lab_extended;
+    int lab_seed_offset;
     bool show_help;
-    bool details_open; /* sidebar tab: 0 activity, 1 details */
+    int sidebar_tab; /* 0 activity, 1 details, 2 graphs */
+    UiSample history[UI_HISTORY_SAMPLES];
+    int history_count, history_head;
+    uint64_t history_last_tick;
+    double history_last_time;
     double accumulator;
     uint64_t frame_count;
     /* Origin for restart */
@@ -616,9 +659,23 @@ static SDL_Texture *make_sprite(App *app, int kind) {
                 float co = clampf((0.94f - d) / px + 0.5f, 0.0f, 1.0f);
                 float ci = clampf((0.70f - d) / px + 0.5f, 0.0f, 1.0f);
                 cover = co * (1.0f - ci);
-            } else { /* dot */
+            } else if (kind == 5) { /* dot */
                 float d = 0.32f - sqrtf(nx * nx + ny * ny);
                 cover = clampf(d / px + 0.5f, 0.0f, 1.0f);
+            } else { /* upward triangle for D, signed-distance antialiased */
+                static const float vx[3] = {0.0f, -0.80f, 0.80f};
+                static const float vy[3] = {-0.82f, 0.62f, 0.62f};
+                float min_sd = 1e9f;
+                for (int e = 0; e < 3; ++e) {
+                    int f = (e + 1) % 3;
+                    float ex = vx[f] - vx[e], ey = vy[f] - vy[e];
+                    float len = sqrtf(ex * ex + ey * ey);
+                    float side = (nx - vx[e]) * ey - (ny - vy[e]) * ex;
+                    float centre = (0.0f - vx[e]) * ey - (0.0f - vy[e]) * ex;
+                    float sd = side * (centre > 0.0f ? 1.0f : -1.0f) / (len > 0.0f ? len : 1.0f);
+                    if (sd < min_sd) min_sd = sd;
+                }
+                cover = clampf(min_sd / px + 0.5f, 0.0f, 1.0f);
             }
             Uint8 a = (Uint8)lroundf(cover * 255.0f);
             pixels[y * pitch + x] = SDL_MapSurfaceRGBA(surf, 255, 255, 255, a);
@@ -632,7 +689,7 @@ static SDL_Texture *make_sprite(App *app, int kind) {
 }
 static void draw_sprite(App *app, int kind, float cx, float cy, float size,
                         SDL_Color c, unsigned alpha) {
-    if (kind < 0 || kind >= 6 || !app->sprites[kind] || size <= 0) return;
+    if (kind < 0 || kind >= 7 || !app->sprites[kind] || size <= 0) return;
     SDL_Texture *t = app->sprites[kind];
     unsigned a = (unsigned)c.a * alpha / 255u;
     if (a > 255) a = 255;
@@ -647,6 +704,7 @@ static int type_shape(unsigned t) {
     case LIFE_B: return 1;
     case LIFE_C: return 2;
     case LIFE_R: return 3;
+    case LIFE_D: return 6;
     default: return 5;
     }
 }
@@ -755,9 +813,14 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
     case LIFE_EVENT_REACTION_REVERSE:
         snprintf(buf, cap, "C → A + B · consumió 1 de calor");
         break;
-    case LIFE_EVENT_BOND_FORM:
-        snprintf(buf, cap, "Se formó un enlace con (%u, %u) · calor −1", ox, oy);
+    case LIFE_EVENT_BOND_FORM: {
+        uint32_t x, y;
+        site_xy(w, e->index, &x, &y);
+        (void)x; (void)y;
+        snprintf(buf, cap, "Se formó un enlace con (%u, %u) · %s",
+                 ox, oy, e->heat_delta == 0 ? "carga −1" : "calor −1");
         break;
+    }
     case LIFE_EVENT_BOND_BREAK:
         snprintf(buf, cap, "Se rompió un enlace con (%u, %u) · calor +1", ox, oy);
         break;
@@ -781,11 +844,31 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
         snprintf(buf, cap, "Salió energía: −%u de calor", e->amount);
         break;
     case LIFE_EVENT_GROUP_MOVE:
-        snprintf(buf, cap, "Grupo de %u sitios se desplazó a (%u, %u)", e->amount, ox, oy);
+        if (e->heat_delta > 0)
+            snprintf(buf, cap, "Grupo de %u sitios se desplazó a (%u, %u) · carga −%u, calor +%u",
+                     e->amount, ox, oy, e->amount, e->amount);
+        else
+            snprintf(buf, cap, "Grupo de %u sitios se desplazó a (%u, %u)", e->amount, ox, oy);
         break;
     case LIFE_EVENT_STRUCT_COPY:
-        snprintf(buf, cap, "Copia estructural: %u sitios enlazados hacia (%u, %u)",
-                 e->amount, ox, oy);
+        if (e->heat_delta == 0)
+            snprintf(buf, cap, "Copia estructural: %u sitios enlazados hacia (%u, %u)",
+                     e->amount, ox, oy);
+        else
+            snprintf(buf, cap, "Copia estructural: %u sitios enlazados hacia (%u, %u) · calor %lld",
+                     e->amount, ox, oy, (long long)e->heat_delta);
+        break;
+    case LIFE_EVENT_BRANCH:
+        snprintf(buf, cap, "Ramificación: A + B → D · sin liberar calor (trivalente)");
+        break;
+    case LIFE_EVENT_CHARGE:
+        snprintf(buf, cap, "D → C · cargó 1 de energía aprovechable (carga +1)");
+        break;
+    case LIFE_EVENT_DISCHARGE:
+        snprintf(buf, cap, "Carga útil → calor · 1 unidad disipada");
+        break;
+    case LIFE_EVENT_RELAX:
+        snprintf(buf, cap, "D → C · carga llena, liberó 1 de calor");
         break;
     default:
         snprintf(buf, cap, "Suceso del motor");
@@ -795,6 +878,14 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
 static void event_balance(const LifeEvent *e, char *buf, size_t cap) {
     if (e->energy_delta > 0) snprintf(buf, cap, "ΔE = +%lld · entra energía", (long long)e->energy_delta);
     else if (e->energy_delta < 0) snprintf(buf, cap, "ΔE = %lld · sale energía", (long long)e->energy_delta);
+    else if (e->type == LIFE_EVENT_BOND_FORM && e->heat_delta == 0)
+        snprintf(buf, cap, "Carga −1 → enlace +1 · energía conservada");
+    else if (e->type == LIFE_EVENT_BRANCH)
+        snprintf(buf, cap, "A + B → D · energía conservada (sin calor)");
+    else if (e->type == LIFE_EVENT_CHARGE)
+        snprintf(buf, cap, "Energía interna −1 → carga +1 · conservada");
+    else if (e->type == LIFE_EVENT_DISCHARGE || e->type == LIFE_EVENT_RELAX)
+        snprintf(buf, cap, "Carga/util interna → calor +1 · conservada");
     else if (e->heat_delta > 0) snprintf(buf, cap, "Calor %+lld · energía total conservada", (long long)e->heat_delta);
     else if (e->heat_delta < 0) snprintf(buf, cap, "Calor %lld · energía total conservada", (long long)e->heat_delta);
     else if (e->type == LIFE_EVENT_DIFFUSION) snprintf(buf, cap, "Transferencia interna · calor conservado");
@@ -813,6 +904,10 @@ static SDL_Color event_color(const LifeEvent *e) {
     case LIFE_EVENT_EXCHANGE_OUT: return COL_ACCENT;
     case LIFE_EVENT_GROUP_MOVE: return COL_PINK;
     case LIFE_EVENT_STRUCT_COPY: return COL_OK;
+    case LIFE_EVENT_BRANCH: return rgba(179, 136, 255, 255);
+    case LIFE_EVENT_CHARGE: return rgba(94, 234, 212, 255);
+    case LIFE_EVENT_DISCHARGE: return COL_ORANGE;
+    case LIFE_EVENT_RELAX: return COL_WARN;
     case LIFE_EVENT_MOVE: return type_color(e->aux);
     default: return COL_TEXT;
     }
@@ -823,6 +918,8 @@ static double event_ttl(const LifeEvent *e) {
     case LIFE_EVENT_DIFFUSION: return 0.9;
     case LIFE_EVENT_BIRTH: return 2.1;
     case LIFE_EVENT_STRUCT_COPY: return 2.2;
+    case LIFE_EVENT_BRANCH: case LIFE_EVENT_CHARGE:
+    case LIFE_EVENT_DISCHARGE: case LIFE_EVENT_RELAX: return 1.9;
     case LIFE_EVENT_REACTION_FORWARD:
     case LIFE_EVENT_REACTION_REVERSE: return 1.9;
     default: return 1.5;
@@ -1017,7 +1114,10 @@ static void refresh_selection_state(App *app, bool stepped) {
                 snprintf(msg, sizeof msg, "Se creó un componente B en este sitio por reacción inversa.");
             break;
         case LIFE_EVENT_BOND_FORM:
-            snprintf(msg, sizeof msg, "Se formó un enlace con (%u, %u) (calor −1).", ox, oy);
+            if (e->heat_delta == 0)
+                snprintf(msg, sizeof msg, "Se formó un enlace con (%u, %u) usando 1 de carga útil.", ox, oy);
+            else
+                snprintf(msg, sizeof msg, "Se formó un enlace con (%u, %u) (calor −1).", ox, oy);
             break;
         case LIFE_EVENT_BOND_BREAK:
             snprintf(msg, sizeof msg, "Se rompió un enlace con (%u, %u) (calor +1).", ox, oy);
@@ -1047,11 +1147,26 @@ static void refresh_selection_state(App *app, bool stepped) {
             snprintf(msg, sizeof msg, "Salió energía: −%u de calor.", e->amount);
             break;
         case LIFE_EVENT_GROUP_MOVE:
-            snprintf(msg, sizeof msg, "Un grupo enlazado se desplazó cerca de este sitio.");
+            if (e->heat_delta > 0)
+                snprintf(msg, sizeof msg, "Un grupo enlazado se desplazó gastando %u de carga útil (→ calor).", e->amount);
+            else
+                snprintf(msg, sizeof msg, "Un grupo enlazado se desplazó cerca de este sitio.");
             break;
         case LIFE_EVENT_STRUCT_COPY:
             snprintf(msg, sizeof msg, "Copia estructural: se formó un grupo de %u sitios a partir de una plantilla.",
                      e->amount);
+            break;
+        case LIFE_EVENT_BRANCH:
+            snprintf(msg, sizeof msg, "Ramificación aceptada: A + B → D junto a un enlace (sin liberar calor; D es trivalente).");
+            break;
+        case LIFE_EVENT_CHARGE:
+            snprintf(msg, sizeof msg, "D → C: el sitio almacenó 1 unidad de carga útil.");
+            break;
+        case LIFE_EVENT_DISCHARGE:
+            snprintf(msg, sizeof msg, "La carga útil del sitio se disipó como calor (+1).");
+            break;
+        case LIFE_EVENT_RELAX:
+            snprintf(msg, sizeof msg, "D → C con la carga llena: liberó 1 unidad de calor.");
             break;
         default: break;
         }
@@ -1123,13 +1238,13 @@ static float inspector_button_y(App *app, Layout *L, float iy, float inner_w) {
     if (app->group_mode) {
         y += 2.0f * 16.0f * s + 6.0f * s; /* group description */
         if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
-        y += 5.0f * 19.0f * s + 8.0f * s;
+        y += 6.0f * 19.0f * s + 8.0f * s;
         return y;
     }
     unsigned t = app->sel_index < w->count ? w->sites[app->sel_index].type : 0;
     y += (float)site_desc_lines(app, inner_w, t) * 16.0f * s + 6.0f * s;
     if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
-    y += 6.0f * 19.0f * s + 8.0f * s;
+    y += 7.0f * 19.0f * s + 8.0f * s;
     if (t == LIFE_R) y += 3.0f * 16.0f * s + 6.0f * s;
     return y;
 }
@@ -1142,14 +1257,14 @@ static float inspector_needed_height(App *app, float inner_w) {
     if (app->group_mode) {
         y += 2.0f * 16.0f * s + 6.0f * s;
         if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
-        y += 5.0f * 19.0f * s + 8.0f * s + 26.0f * s + 8.0f * s;
+        y += 6.0f * 19.0f * s + 8.0f * s + 26.0f * s + 8.0f * s;
         y += 2.0f * 13.5f * s + 4.0f * s;
         return y + 4.0f * s;
     }
     unsigned t = w->sites[app->sel_index].type;
     y += (float)site_desc_lines(app, inner_w, t) * 16.0f * s + 6.0f * s;
     if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
-    y += 6.0f * 19.0f * s + 8.0f * s;
+    y += 7.0f * 19.0f * s + 8.0f * s;
     if (t == LIFE_R) y += 3.0f * 16.0f * s + 6.0f * s;
     if (w->sites[app->sel_index].bonds) y += 26.0f * s + 8.0f * s;
     y += 2.0f * 13.5f * s + 4.0f * s;
@@ -1252,24 +1367,25 @@ static void compute_layout(App *app, Layout *L) {
         SDL_FRect r = {sx, y2, w, btn_h};
         layout_button(app, L, BTN_SAVE, r, save, "Guardar el estado actual en world.life",
                       "F5", false, false, false);
-        const char *views[4] = {"Materia", "Calor", "Energía", "Estructuras"};
-        const char *vtips[4] = {
-            "Vista de materia: componentes A, B, C, R y enlaces",
+        const char *views[5] = {"Materia", "Calor", "Energía", "Estructuras", "Carga"};
+        const char *vtips[5] = {
+            "Vista de materia: componentes A, B, C, D, R y enlaces",
             "Vista de calor: mapa térmico y escala de unidades",
-            "Vista de energía: calor más energía interna y enlaces",
-            "Vista de estructuras: enlaces y grupos conectados"
+            "Vista de energía: calor más energía interna, enlaces y carga",
+            "Vista de estructuras: enlaces y grupos conectados",
+            "Vista de carga útil: depósito local de energía aprovechable (0–15)"
         };
-        float vpad = 8.0f * s, vgap = 3.0f * s;
-        float vw[4], total = 0;
-        for (int i = 0; i < 4; ++i) {
+        float vpad = (compact ? 5.5f : 8.0f) * s, vgap = (compact ? 2.0f : 3.0f) * s;
+        float vw[5], total = 0;
+        for (int i = 0; i < 5; ++i) {
             vw[i] = button_text_width(app, views[i]) + 2.0f * vpad;
             total += vw[i] + (i ? vgap : 0.0f);
         }
         float vx = sx - 12.0f * s - total;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             SDL_FRect vr = {vx, y2, vw[i], btn_h};
             L->view_btns[i] = vr;
-            const char *keys[4] = {"1", "2", "3", "4"};
+            const char *keys[5] = {"1", "2", "3", "4", "5"};
             layout_button(app, L, BTN_VIEW0 + i, vr, views[i], vtips[i], keys[i],
                           (int)app->view == i, false, true);
             vx += vw[i] + vgap;
@@ -1295,13 +1411,17 @@ static void compute_layout(App *app, Layout *L) {
         float tabs_y = iy + L->inspector_h + 8.0f * s;
         L->tabs_y = tabs_y;
         float tab_h = 28.0f * s;
-        L->tab_act = (SDL_FRect){xpad, tabs_y, inner_w * 0.5f - 2.0f * s, tab_h};
-        L->tab_det = (SDL_FRect){xpad + inner_w * 0.5f + 2.0f * s, tabs_y,
-                                 inner_w * 0.5f - 2.0f * s, tab_h};
+        float tgap = 3.0f * s;
+        float tab_w = (inner_w - 2.0f * tgap) / 3.0f;
+        L->tab_act = (SDL_FRect){xpad, tabs_y, tab_w, tab_h};
+        L->tab_det = (SDL_FRect){xpad + tab_w + tgap, tabs_y, tab_w, tab_h};
+        L->tab_graph = (SDL_FRect){xpad + 2.0f * (tab_w + tgap), tabs_y, tab_w, tab_h};
         layout_button(app, L, BTN_TAB_ACT, L->tab_act, "Actividad",
-                      "Historial reciente de sucesos aceptados por el motor", "", !app->details_open, false, true);
+                      "Historial reciente de sucesos aceptados por el motor", "", app->sidebar_tab == 0, false, true);
         layout_button(app, L, BTN_TAB_DET, L->tab_det, "Detalles",
-                      "Valores técnicos del estado simulado", "", app->details_open, false, true);
+                      "Valores técnicos del estado simulado", "", app->sidebar_tab == 1, false, true);
+        layout_button(app, L, BTN_TAB_GRAPH, L->tab_graph, "Serie",
+                      "Gráficas de poblaciones, organización y energía a lo largo del tiempo", "", app->sidebar_tab == 2, false, true);
         float cy = tabs_y + tab_h + 8.0f * s;
         float ch = L->panel.y + L->panel.h - L->pad - cy;
         if (ch < 10.0f * s) ch = 10.0f * s;
@@ -1353,25 +1473,115 @@ static void compute_layout(App *app, Layout *L) {
         float ph = minf(H - 20.0f * s, 820.0f * s);
         L->picker_panel = (SDL_FRect){(W - pw) * 0.5f, (H - ph) * 0.5f, pw, ph};
         float pad = 18.0f * s;
-        float top = L->picker_panel.y + pad + 58.0f * s;
-        float bottom = L->picker_panel.y + L->picker_panel.h - pad - 18.0f * s;
+        float pleft = L->picker_panel.x + pad;
+        float pright = L->picker_panel.x + L->picker_panel.w - pad;
+        float ptop = L->picker_panel.y + pad;
+        float pbottom = L->picker_panel.y + L->picker_panel.h - pad;
+        /* Category tabs in the header, right aligned. */
+        float tab_h = 27.0f * s;
+        float tab_pad = 9.0f * s;
+        const char *tab_labels[2] = {"Aprendizaje guiado", "Universo experimental"};
+        const char *tab_tips[2] = {
+            "Escenarios pequeños para observar una regla concreta paso a paso",
+            "Mundos libres de materia dispersa y creación de condiciones iniciales"
+        };
+        float tw[2];
+        tw[0] = button_text_width(app, tab_labels[0]) + 2.0f * tab_pad;
+        tw[1] = button_text_width(app, tab_labels[1]) + 2.0f * tab_pad;
+        float tab_total = tw[0] + tw[1] + 3.0f * s;
+        float tab_x = pright - tab_total;
+        L->picker_tabs[0] = (SDL_FRect){tab_x, ptop - 2.0f * s, tw[0], tab_h};
+        L->picker_tabs[1] = (SDL_FRect){tab_x + tw[0] + 3.0f * s, ptop - 2.0f * s, tw[1], tab_h};
+        if (tab_x < pleft + 150.0f * s) {
+            /* Narrow windows: place tabs on their own row under the description. */
+            L->picker_tabs[0].x = pleft;
+            L->picker_tabs[1].x = pleft + tw[0] + 3.0f * s;
+            L->picker_tabs[0].y = ptop + 62.0f * s;
+            L->picker_tabs[1].y = ptop + 62.0f * s;
+        }
+        bool tabs_below = L->picker_tabs[0].y > ptop + 10.0f * s;
+        layout_button(app, L, BTN_PICKER_GUIDED, L->picker_tabs[0], tab_labels[0],
+                      tab_tips[0], "", app->picker_tab == 0, false, true);
+        layout_button(app, L, BTN_PICKER_LAB, L->picker_tabs[1], tab_labels[1],
+                      tab_tips[1], "", app->picker_tab == 1, false, true);
+        float top = ptop + 68.0f * s + (tabs_below ? 34.0f * s : 0.0f);
+        float bottom = pbottom - (app->picker_can_close ? 34.0f * s : 18.0f * s);
         float gap = 9.0f * s;
         float cw = (L->picker_panel.w - 2.0f * pad - gap) * 0.5f;
-        float ch = (bottom - top - 2.0f * gap) / 3.0f;
-        L->picker_card_count = life_scenario_count();
-        if (L->picker_card_count > 8) L->picker_card_count = 8;
-        for (int i = 0; i < L->picker_card_count; ++i) {
-            int col = i % 2, row = i / 2;
-            L->picker_cards[i] = (SDL_FRect){
-                L->picker_panel.x + pad + (float)col * (cw + gap),
-                top + (float)row * (ch + gap), cw, ch
-            };
+        int n = 0;
+        if (app->picker_tab == 0) {
+            for (int i = 0; i < life_scenario_count() && n < UI_MAX_PICKER_CARDS; ++i) {
+                const LifeScenarioInfo *info = life_scenario_info(i);
+                if (info && info->category == LIFE_SCENARIO_GUIDED) L->picker_scenario[n++] = i;
+            }
+            L->picker_card_count = n;
+            int rows = (n + 1) / 2;
+            if (rows < 1) rows = 1;
+            float ch = (bottom - top - (float)(rows - 1) * gap) / (float)rows;
+            for (int i = 0; i < n; ++i) {
+                int col = i % 2, row = i / 2;
+                L->picker_cards[i] = (SDL_FRect){
+                    pleft + (float)col * (cw + gap),
+                    top + (float)row * (ch + gap), cw, ch
+                };
+            }
+        } else {
+            for (int i = 0; i < life_scenario_count() && n < UI_MAX_PICKER_CARDS; ++i) {
+                const LifeScenarioInfo *info = life_scenario_info(i);
+                if (info && info->category == LIFE_SCENARIO_EXPERIMENTAL) L->picker_scenario[n++] = i;
+            }
+            L->picker_card_count = n;
+            float ch = minf(260.0f * s, (bottom - top) * 0.46f);
+            if (ch < 96.0f * s) ch = 96.0f * s;
+            for (int i = 0; i < n; ++i) {
+                L->picker_cards[i] = (SDL_FRect){
+                    pleft + (float)i * (cw + gap), top, cw, ch
+                };
+            }
+            float ly = top + ch + 12.0f * s;
+            float lh = minf(162.0f * s, bottom - ly);
+            if (lh < 92.0f * s) lh = 92.0f * s;
+            L->lab_panel = (SDL_FRect){pleft, ly, L->picker_panel.w - 2.0f * pad, lh};
+            float lp = 14.0f * s;
+            float lx = L->lab_panel.x + lp;
+            float lw = L->lab_panel.w - 2.0f * lp;
+            float ly0 = L->lab_panel.y + lp + 24.0f * s;
+            float bh = 28.0f * s;
+            float bgap = 6.0f * s;
+            float bw = (lw - 2.0f * bgap) / 3.0f;
+            L->lab_density = (SDL_FRect){lx, ly0, bw, bh};
+            L->lab_heat = (SDL_FRect){lx + bw + bgap, ly0, bw, bh};
+            L->lab_chem = (SDL_FRect){lx + 2.0f * (bw + bgap), ly0, bw, bh};
+            layout_button(app, L, BTN_LAB_DENSITY, L->lab_density, lab_density_label(app->lab_density),
+                          "Cambiar la densidad inicial de materia (200, 450 o 700 por mil)",
+                          "", false, false, false);
+            layout_button(app, L, BTN_LAB_HEAT, L->lab_heat, lab_heat_label(app->lab_heat),
+                          "Cambiar el calor inicial máximo por sitio (0, 12 o 40)",
+                          "", false, false, false);
+            layout_button(app, L, BTN_LAB_CHEM, L->lab_chem, lab_chem_label(app->lab_extended),
+                          "Alternar entre química base (A, B, C) y química extendida (añade D y carga útil)",
+                          "", app->lab_extended, false, false);
+            float row2 = ly0 + bh + 10.0f * s;
+            float create_w = minf(lw * 0.36f, button_text_width(app, "Crear universo") + 2.0f * 12.0f * s);
+            float sw = 30.0f * s;
+            L->lab_seed_minus = (SDL_FRect){lx, row2, sw, bh};
+            L->lab_seed_display = (SDL_FRect){lx + sw + 4.0f * s, row2,
+                                              maxf(120.0f * s, lw - create_w - 2.0f * sw - 20.0f * s), bh};
+            L->lab_seed_plus = (SDL_FRect){L->lab_seed_display.x + L->lab_seed_display.w + 4.0f * s,
+                                           row2, sw, bh};
+            L->lab_create = (SDL_FRect){lx + lw - create_w, row2, create_w, bh};
+            layout_button(app, L, BTN_LAB_SEED_MINUS, L->lab_seed_minus, "−",
+                          "Semilla anterior para el nuevo universo", "", false, false, false);
+            layout_button(app, L, BTN_LAB_SEED_PLUS, L->lab_seed_plus, "+",
+                          "Semilla siguiente para el nuevo universo", "", false, false, false);
+            layout_button(app, L, BTN_LAB_CREATE, L->lab_create, "Crear universo",
+                          "Crear un mundo disperso 64×64 con estas condiciones iniciales",
+                          "", false, false, false);
         }
         if (app->picker_can_close) {
             float bw = button_text_width(app, "Volver") + 2.0f * 10.0f * s;
             L->picker_close = (SDL_FRect){
-                L->picker_panel.x + L->picker_panel.w - pad - bw,
-                L->picker_panel.y + pad - 2.0f * s, bw, 26.0f * s
+                pright - bw, pbottom - 26.0f * s, bw, 26.0f * s
             };
             layout_button(app, L, BTN_PICKER_CLOSE, L->picker_close, "Volver",
                           "Cerrar el selector y volver al mundo actual", "Esc", false, false, false);
@@ -1407,11 +1617,13 @@ static void toast(App *app, const char *msg) {
 static void update_event_mask(App *app) {
     uint32_t mask = LIFE_EMASK_MOVE | LIFE_EMASK_REACTION | LIFE_EMASK_BOND |
                     LIFE_EMASK_CONTROL | LIFE_EMASK_EXCHANGE | LIFE_EMASK_COLLECTIVE |
-                    LIFE_EMASK_STRUCT;
+                    LIFE_EMASK_STRUCT | LIFE_EMASK_EXTENDED;
     if (app->view == LIFE_VIEW_HEAT || app->view == LIFE_VIEW_ENERGY)
         mask |= LIFE_EMASK_DIFFUSION;
     life_events_set_mask(app->world, mask);
 }
+static void update_event_mask(App *app);
+static void history_record(App *app);
 static void reset_after_world_change(App *app, bool fit) {
     app->selected = false;
     app->group_mode = false;
@@ -1439,11 +1651,18 @@ static void reset_after_world_change(App *app, bool fit) {
     app->focus_keyboard = false;
     app->focus_id = 0;
     app->focus_card = -1;
+    app->sidebar_tab = 0;
+    app->history_count = 0;
+    app->history_head = 0;
+    app->history_last_tick = UINT64_MAX;
+    app->details_scroll = 0;
     if (app->world && app->world->sites) {
         (void)life_events_enable(app->world, LIFE_EMASK_ALL);
         app->events_ready = true;
         app->last_seq = 0;
         update_event_mask(app);
+        app->history_last_tick = UINT64_MAX;
+        history_record(app);
     }
     if (fit) app->fit_pending = true;
 }
@@ -1465,12 +1684,47 @@ static bool choose_scenario(App *app, int idx) {
     app->view = (LifeView)info->suggested_view;
     app->paused = info->start_paused;
     app->guide_open = true;
-    app->details_open = false;
+    app->sidebar_tab = 0;
     app->show_picker = false;
     app->show_help = false;
     reset_after_world_change(app, true);
     char msg[160];
     snprintf(msg, sizeof msg, "Escenario abierto: %s", info->name);
+    toast(app, msg);
+    return true;
+}
+static bool create_lab_world(App *app) {
+    LifeConfig c = life_default_config();
+    c.width = 64; c.height = 64;
+    c.density = lab_density_value(app->lab_density);
+    c.heat = lab_heat_value(app->lab_heat);
+    c.mutation = 25; c.substeps = 1; c.flux = 0;
+    c.phases = LIFE_ALL | (app->lab_extended ? LIFE_EXTENDED : 0u);
+    c.boundary = LIFE_PERIODIC; c.mode = LIFE_DISPERSED;
+    uint64_t seed = lab_seed_value(app->lab_seed_offset);
+    LifeWorld nw = {0};
+    if (!life_world_create(&nw, &c, seed)) return false;
+    life_world_destroy(app->world);
+    *app->world = nw;
+    app->origin_scenario = -1;
+    app->origin_config = app->world->config;
+    app->origin_seed = seed;
+    app->origin_load_path[0] = 0;
+    if (app->origin_world_valid) {
+        life_world_destroy(&app->origin_world);
+        app->origin_world_valid = false;
+    }
+    app->view = LIFE_VIEW_MATTER;
+    app->paused = true;
+    app->guide_open = false;
+    app->sidebar_tab = 0;
+    app->show_picker = false;
+    app->show_help = false;
+    reset_after_world_change(app, true);
+    char msg[220];
+    snprintf(msg, sizeof msg,
+             "Universo experimental creado: 64×64, densidad %u, calor %u, %s, semilla %" PRIu64,
+             c.density, c.heat, app->lab_extended ? "química extendida" : "química base", seed);
     toast(app, msg);
     return true;
 }
@@ -1537,7 +1791,7 @@ static void expire_effects(App *app, double now) {
     app->effect_count = w;
 }
 static bool set_view(App *app, LifeView view) {
-    if (view < LIFE_VIEW_MATTER || view > LIFE_VIEW_STRUCTURE) return false;
+    if (view < LIFE_VIEW_MATTER || view > LIFE_VIEW_CHARGE) return false;
     if (app->view != view) {
         app->view = view;
         app->texture_dirty = true;
@@ -1555,6 +1809,7 @@ static void step_single(App *app) {
     }
     poll_events(app, true);
     refresh_selection_state(app, true);
+    history_record(app);
     app->texture_dirty = true;
 }
 static void run_steps(App *app, unsigned *done) {
@@ -1596,6 +1851,123 @@ static void refresh_recent(App *app) {
     app->recent_count = (int)life_events_recent(app->world, app->recent, UI_MAX_EVENTS_SHOWN * 2);
     app->recent_total = total;
     app->recent_tick = tick;
+}
+static void history_record(App *app) {
+    if (!app->world) return;
+    refresh_stats(app);
+    uint64_t tick = app->world->history.tick;
+    if (app->history_count > 0 && app->history_last_tick == tick) return;
+    UiSample *sm = &app->history[app->history_head];
+    memset(sm, 0, sizeof *sm);
+    sm->tick = tick;
+    sm->energy = app->totals.energy;
+    sm->heat = app->totals.heat;
+    sm->charge = app->totals.charge;
+    sm->bonds = app->totals.bonds;
+    sm->groups = app->groups.groups;
+    sm->cycles = app->groups.cycles;
+    for (unsigned t = 0; t < LIFE_TYPE_COUNT; ++t) sm->count[t] = app->totals.type_count[t];
+    app->history_head = (app->history_head + 1) % UI_HISTORY_SAMPLES;
+    if (app->history_count < UI_HISTORY_SAMPLES) ++app->history_count;
+    app->history_last_tick = tick;
+}
+static const UiSample *history_at(const App *app, int k) {
+    int idx = (app->history_head - app->history_count + k) % UI_HISTORY_SAMPLES;
+    if (idx < 0) idx += UI_HISTORY_SAMPLES;
+    return &app->history[idx];
+}
+static double sample_field(const UiSample *sm, int field) {
+    switch (field) {
+    case 0: return (double)sm->count[LIFE_A];
+    case 1: return (double)sm->count[LIFE_B];
+    case 2: return (double)sm->count[LIFE_C];
+    case 3: return (double)sm->count[LIFE_D];
+    case 4: return (double)sm->count[LIFE_R];
+    case 5: return (double)sm->bonds;
+    case 6: return (double)sm->groups;
+    case 7: return (double)sm->cycles;
+    case 8: return (double)sm->heat;
+    case 9: return (double)sm->charge;
+    default: return 0.0;
+    }
+}
+static void graph_panel(App *app, SDL_FRect r, const char *title, const char *summary,
+                        const int *fields, const SDL_Color *colors, int nseries, float s) {
+    panel_rect(app, r, 6.0f * s, rgba(17, 26, 38, 255), rgba(33, 48, 66, 255));
+    float lh = 15.0f * s;
+    draw_text(app, F_SMALL, COL_MUTED, r.x + 7.0f * s, r.y + 4.0f * s, title);
+    if (summary && *summary) {
+        float sw = (float)text_width(app, F_SMALL, summary);
+        float sx = r.x + r.w - 7.0f * s - sw;
+        if (sx > r.x + 7.0f * s + (float)text_width(app, F_SMALL, title) + 8.0f * s)
+            draw_text(app, F_SMALL, COL_ACCENT, sx, r.y + 4.0f * s, summary);
+    }
+    SDL_FRect plot = {r.x + 7.0f * s, r.y + lh + 5.0f * s,
+                      r.w - 14.0f * s, r.h - lh - 12.0f * s};
+    if (plot.w < 8.0f || plot.h < 6.0f) return;
+    fill_rect(app, plot.x, plot.y, plot.w, plot.h, rgba(11, 18, 27, 255));
+    fill_rect(app, plot.x, plot.y + plot.h - 1.0f, plot.w, 1.0f, with_alpha(COL_BORDER, 140));
+    int n = app->history_count;
+    if (n < 1) return;
+    int start = n > 200 ? n - 200 : 0;
+    int m = n - start;
+    for (int si = 0; si < nseries; ++si) {
+        double maxv = 0.0;
+        for (int k = start; k < n; ++k) {
+            double v = sample_field(history_at(app, k), fields[si]);
+            if (v > maxv) maxv = v;
+        }
+        if (maxv <= 0.0) continue;
+        SDL_Color c = colors[si];
+        set_color(app, c);
+        int px = 0, py = 0;
+        bool have = false;
+        for (int j = 0; j < m; ++j) {
+            double v = sample_field(history_at(app, start + j), fields[si]);
+            float x = m > 1 ? plot.x + (float)j * plot.w / (float)(m - 1) : plot.x + plot.w * 0.5f;
+            float y = plot.y + plot.h - 1.0f - (float)(v / maxv) * (plot.h - 2.0f);
+            int ix = (int)lroundf(x), iy = (int)lroundf(y);
+            if (have) SDL_RenderLine(app->renderer, (float)px, (float)py, (float)ix, (float)iy);
+            px = ix; py = iy; have = true;
+        }
+    }
+}
+static void draw_history_graph(App *app, Layout *L) {
+    float s = L->scale;
+    SDL_FRect area = L->events_area;
+    if (area.h < 30.0f * s) return;
+    history_record(app);
+    if (app->history_count == 0) return;
+    const UiSample *last = history_at(app, app->history_count - 1);
+    const UiSample *first = history_at(app, 0);
+    char sm[160];
+    float gap = 6.0f * s;
+    float ph = (area.h - 2.0f * gap) / 3.0f;
+    float y = area.y;
+    snprintf(sm, sizeof sm, "A %llu · B %llu · C %llu · D %llu",
+             (unsigned long long)last->count[LIFE_A], (unsigned long long)last->count[LIFE_B],
+             (unsigned long long)last->count[LIFE_C], (unsigned long long)last->count[LIFE_D]);
+    int f1[4] = {0, 1, 2, 3};
+    SDL_Color c1[4] = {type_color(LIFE_A), type_color(LIFE_B), type_color(LIFE_C), type_color(LIFE_D)};
+    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph}, "Población (curvas normalizadas)", sm, f1, c1, 4, s);
+    y += ph + gap;
+    snprintf(sm, sizeof sm, "enlaces %llu · grupos %llu · ciclos %llu",
+             (unsigned long long)last->bonds, (unsigned long long)last->groups,
+             (unsigned long long)last->cycles);
+    int f2[3] = {5, 6, 7};
+    SDL_Color c2[3] = {COL_ACCENT, COL_OK, rgba(179, 136, 255, 255)};
+    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph}, "Organización", sm, f2, c2, 3, s);
+    y += ph + gap;
+    snprintf(sm, sizeof sm, "calor %llu · carga %llu",
+             (unsigned long long)last->heat, (unsigned long long)last->charge);
+    int f3[2] = {8, 9};
+    SDL_Color c3[2] = {COL_WARN, rgba(94, 234, 212, 255)};
+    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph}, "Energía", sm, f3, c3, 2, s);
+    char foot[128];
+    if (app->history_count == 1) snprintf(foot, sizeof foot, "t=%" PRIu64 " · 1 muestra", first->tick);
+    else snprintf(foot, sizeof foot, "t=%" PRIu64 " → %" PRIu64 " · %d muestras",
+                  first->tick, last->tick, app->history_count);
+    draw_text(app, F_SMALL, COL_DIM, area.x + 2.0f * s, area.y + area.h - 12.0f * s, foot);
 }
 
 /* ==========================================================================
@@ -2052,6 +2424,32 @@ static void draw_event_effect(App *app, Layout *L, const LifeEvent *ev,
                     (unsigned)(alpha * 235.0f));
         show_tag = focused || (allow_tag && side >= 10.0f);
         break;
+    case LIFE_EVENT_BRANCH:
+        draw_event_connector(app, ev->index, ev->other, col, lw * 0.7f, false, 0);
+        draw_sprite(app, 4, x1, y1, side * (focused ? 1.75f : 1.60f), col,
+                    (unsigned)(alpha * 225.0f));
+        draw_sprite(app, 6, x1, y1, side * (focused ? 1.15f : 1.02f), col,
+                    (unsigned)(alpha * 245.0f));
+        draw_sprite(app, 4, x2, y2, side * 1.15f, col, (unsigned)(alpha * 160.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_CHARGE:
+        draw_sprite(app, 4, x1, y1, side * (focused ? 1.70f : 1.55f), col,
+                    (unsigned)(alpha * 235.0f));
+        draw_sprite(app, 5, x1, y1, side * 0.58f, col, (unsigned)(alpha * 255.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_DISCHARGE:
+        draw_sprite(app, 4, x1, y1, side * 1.45f, col, (unsigned)(alpha * 220.0f));
+        draw_arrow(app, x1, y1 - side * 0.2f, x1, y1 - side * 1.15f, col, lw,
+                   maxf(5.0f, side * 0.28f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_RELAX:
+        draw_sprite(app, 4, x1, y1, side * 1.50f, col, (unsigned)(alpha * 225.0f));
+        draw_sprite(app, 6, x1, y1, side * 0.95f, col, (unsigned)(alpha * 210.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
     default:
         draw_sprite(app, 4, x1, y1, side * 1.3f, col, (unsigned)(alpha * 220.0f));
         show_tag = focused;
@@ -2273,6 +2671,8 @@ static void draw_statusbar(App *app, Layout *L) {
         legend_shape(app, &x, yc, LIFE_A, "A", s, limit);
         legend_shape(app, &x, yc, LIFE_B, "B", s, limit);
         legend_shape(app, &x, yc, LIFE_C, "C", s, limit);
+        if (app->world->config.phases & LIFE_EXTENDED)
+            legend_shape(app, &x, yc, LIFE_D, "D (extendida)", s, limit);
         legend_shape(app, &x, yc, LIFE_R, "R (control)", s, limit);
         const char *link = "Enlace";
         float need = 22.0f * s + (float)text_width(app, F_BODY, link) + 12.0f * s;
@@ -2285,14 +2685,17 @@ static void draw_statusbar(App *app, Layout *L) {
             x += need;
         }
     } else if (app->view == LIFE_VIEW_STRUCTURE) {
-        float need = 4.0f * 16.0f * s + 6.0f * s + (float)text_width(app, F_BODY, "Tipo") + 12.0f * s;
+        unsigned types[5] = {LIFE_A, LIFE_B, LIFE_C, LIFE_R, LIFE_D};
+        int ntypes = (app->world->config.phases & LIFE_EXTENDED) ? 5 : 4;
+        if ((app->world->config.phases & LIFE_EXTENDED)) types[3] = LIFE_D, types[4] = LIFE_R;
+        float need = (float)ntypes * 16.0f * s + 6.0f * s + (float)text_width(app, F_BODY, "Tipo") + 12.0f * s;
         if (x + need <= limit) {
-            unsigned types[4] = {LIFE_A, LIFE_B, LIFE_C, LIFE_R};
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < ntypes; ++i)
                 draw_sprite(app, type_shape(types[i]), x + (8.0f + 16.0f * (float)i) * s,
                             yc, 14.0f * s, type_color(types[i]), 255);
             int th = 0; text_measure(app, F_BODY, "Tipo", NULL, &th);
-            draw_text(app, F_BODY, COL_TEXT, x + 70.0f * s, yc - (float)th * 0.5f, "Tipo");
+            draw_text(app, F_BODY, COL_TEXT, x + (float)ntypes * 16.0f * s + 6.0f * s,
+                      yc - (float)th * 0.5f, "Tipo");
             x += need;
         }
         const char *lbl = "Enlace";
@@ -2313,7 +2716,9 @@ static void draw_statusbar(App *app, Layout *L) {
         }
     } else {
         bool energy = app->view == LIFE_VIEW_ENERGY;
-        const char *title = energy ? "Energía por sitio" : "Calor por sitio";
+        bool charge = app->view == LIFE_VIEW_CHARGE;
+        const char *title = charge ? "Carga útil por sitio" :
+                            energy ? "Energía por sitio" : "Calor por sitio";
         int tw = text_width(app, F_BODY, title);
         float need = (float)tw + 8.0f * s;
         int th = 0; text_measure(app, F_BODY, title, NULL, &th);
@@ -2322,10 +2727,14 @@ static void draw_statusbar(App *app, Layout *L) {
             x += need;
         }
         uint32_t scale_max = app->palette_valid ? app->palette.scale : (uint32_t)app->world->config.heat;
-        if (scale_max < 12) scale_max = 12;
-        if (energy) scale_max += 7;
+        if (charge) scale_max = LIFE_CHARGE_MAX;
+        else {
+            if (scale_max < 12) scale_max = 12;
+            if (energy) scale_max += 7;
+        }
         char vmax[32];
-        snprintf(vmax, sizeof vmax, "≥ %u", scale_max);
+        if (charge) snprintf(vmax, sizeof vmax, "%u máx", scale_max);
+        else snprintf(vmax, sizeof vmax, "≥ %u", scale_max);
         const char *zero = "0";
         int zw0 = text_width(app, F_SMALL, zero);
         int vw = text_width(app, F_SMALL, vmax);
@@ -2351,7 +2760,9 @@ static void draw_statusbar(App *app, Layout *L) {
             draw_text(app, F_SMALL, COL_MUTED, x, yc - 8.0f * s, vmax);
             x += (float)vw + 10.0f * s;
         }
-        const char *note = energy ? "calor + interna + enlace (E/S)" : "unidades enteras por sitio";
+        const char *note = charge ? "depósito local · se disipa a calor" :
+                           energy ? "calor + interna + enlace (E/S) + carga" :
+                                    "unidades enteras por sitio";
         int nw = text_width(app, F_SMALL, note);
         if (x + (float)nw <= limit) {
             draw_text(app, F_SMALL, COL_DIM, x, yc - 8.0f * s, note);
@@ -2486,14 +2897,15 @@ static void draw_sidebar(App *app, Layout *L) {
                 y += notice_box_height(app, inner) + 6.0f * s;
             }
             unsigned counts[LIFE_TYPE_COUNT] = {0};
-            uint64_t heat = 0, energy = 0, links = 0;
+            uint64_t heat = 0, energy = 0, links = 0, charge = 0;
             if (app->bfs_mark) {
                 for (size_t i = 0; i < w->count; ++i) {
                     if (app->bfs_mark[i] != app->sel_group_stamp) continue;
                     LifeSite site = w->sites[i];
                     if (site.type < LIFE_TYPE_COUNT) counts[site.type]++;
                     heat += site.heat;
-                    energy += (uint64_t)site.heat + life_types[site.type].internal;
+                    charge += site.charge;
+                    energy += (uint64_t)site.heat + life_types[site.type].internal + site.charge;
                     links += !!(site.bonds & LIFE_E) + !!(site.bonds & LIFE_S);
                 }
             }
@@ -2501,11 +2913,13 @@ static void draw_sidebar(App *app, Layout *L) {
             char val[160];
             snprintf(val, sizeof val, "%zu", app->sel_group_count);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Sitios enlazados", val); y += 19.0f * s;
-            snprintf(val, sizeof val, "A %u · B %u · C %u · R %u",
-                     counts[LIFE_A], counts[LIFE_B], counts[LIFE_C], counts[LIFE_R]);
+            snprintf(val, sizeof val, "A %u · B %u · C %u · D %u · R %u",
+                     counts[LIFE_A], counts[LIFE_B], counts[LIFE_C], counts[LIFE_D], counts[LIFE_R]);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Composición", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%" PRIu64 " u.", heat);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Calor total", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64 " u.", charge);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Carga útil", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%" PRIu64 " u.", energy);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Energía total", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%" PRIu64, links);
@@ -2553,8 +2967,10 @@ static void draw_sidebar(App *app, Layout *L) {
             draw_stat_row(app, x, y, inner, 19.0f * s, "Composición", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%u u.", site.heat);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Calor", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%u / %u u.", site.charge, LIFE_CHARGE_MAX);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Carga útil", val); y += 19.0f * s;
             unsigned links_local = !!(site.bonds & LIFE_E) + !!(site.bonds & LIFE_S);
-            uint64_t site_energy = (uint64_t)site.heat + ti->internal + links_local;
+            uint64_t site_energy = (uint64_t)site.heat + ti->internal + links_local + site.charge;
             snprintf(val, sizeof val, "%" PRIu64 " u.", site_energy);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Energía (sitio)", val); y += 19.0f * s;
             if (site.bonds) {
@@ -2603,7 +3019,7 @@ static void draw_sidebar(App *app, Layout *L) {
     if (area.h > 4.0f * s) {
         SDL_Rect clip = {(int)area.x, (int)area.y, (int)area.w, (int)area.h};
         SDL_SetRenderClipRect(app->renderer, &clip);
-        if (!app->details_open) {
+        if (app->sidebar_tab == 0) {
             refresh_recent(app);
             if (app->recent_count == 0) {
                 draw_wrapped(app, F_SMALL, COL_MUTED, area.x, area.y + 4.0f * s, area.w, 16.0f * s,
@@ -2663,7 +3079,7 @@ static void draw_sidebar(App *app, Layout *L) {
                                     1.0f * s, with_alpha(COL_ACCENT, 190));
                 }
             }
-        } else {
+        } else if (app->sidebar_tab == 1) {
             refresh_stats(app);
             const LifeWorld *w = app->world;
             const LifeHistory *h = &w->history;
@@ -2687,7 +3103,8 @@ static void draw_sidebar(App *app, Layout *L) {
                 const struct { unsigned bit; const char *name; } names[] = {
                     {LIFE_TRANSPORT, "transporte"}, {LIFE_DIFFUSION, "difusión"},
                     {LIFE_REACTIONS, "reacciones"}, {LIFE_BONDS, "enlaces"},
-                    {LIFE_COLLECTIVE, "colectivo"}, {LIFE_STRUCT_COPY, "copia estructural"}
+                    {LIFE_COLLECTIVE, "colectivo"}, {LIFE_STRUCT_COPY, "copia estructural"},
+                    {LIFE_EXTENDED, "química extendida"}
                 };
                 for (size_t pi = 0; pi < sizeof names / sizeof *names; ++pi) {
                     if (!(w->config.phases & names[pi].bit)) continue;
@@ -2702,9 +3119,13 @@ static void draw_sidebar(App *app, Layout *L) {
             snprintf(rows[nr].label, 32, "Masa total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.mass); nr++;
             snprintf(rows[nr].label, 32, "Energía total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.energy); nr++;
             snprintf(rows[nr].label, 32, "Calor total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.heat); nr++;
+            snprintf(rows[nr].label, 32, "Carga útil total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.charge); nr++;
             snprintf(rows[nr].label, 32, "Enlaces"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.bonds); nr++;
             snprintf(rows[nr].label, 32, "Grupos enlazados"); snprintf(rows[nr].value, 200, "%" PRIu64 " (mayor %" PRIu64 ")",
                      app->groups.groups, app->groups.largest); nr++;
+            snprintf(rows[nr].label, 32, "Ciclos / ramas"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64,
+                     app->groups.cycles, app->groups.branched); nr++;
+            snprintf(rows[nr].label, 32, "Componente D"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.d); nr++;
             snprintf(rows[nr].label, 32, "Réplicas R"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.replicators); nr++;
             snprintf(rows[nr].label, 32, "Energía inicial"); snprintf(rows[nr].value, 200, "%" PRIu64, h->initial_energy); nr++;
             snprintf(rows[nr].label, 32, "Entradas / salidas"); snprintf(rows[nr].value, 200, "+%" PRIu64 " / −%" PRIu64,
@@ -2743,6 +3164,8 @@ static void draw_sidebar(App *app, Layout *L) {
                 fill_round_rect(app, (SDL_FRect){tr_x, tr_y + (tr_h - th) * tpos, 2.5f * s, th},
                                 1.0f * s, with_alpha(COL_ACCENT, 190));
             }
+        } else {
+            draw_history_graph(app, L);
         }
         SDL_SetRenderClipRect(app->renderer, NULL);
     }
@@ -2752,6 +3175,34 @@ static void draw_sidebar(App *app, Layout *L) {
  * Modals, hover tooltips and toasts
  * ========================================================================== */
 
+static SDL_Texture *picker_preview(App *app, int scenario) {
+    if (scenario < 0 || scenario >= UI_MAX_PICKER_CARDS) return NULL;
+    if (app->previews[scenario]) return app->previews[scenario];
+    const LifeScenarioInfo *info = life_scenario_info(scenario);
+    if (!info) return NULL;
+    LifeWorld w = {0};
+    if (!life_scenario_create(&w, scenario)) return NULL;
+    SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_RGBA8888,
+                                         SDL_TEXTUREACCESS_STREAMING,
+                                         (int)w.config.width, (int)w.config.height);
+    if (tex) {
+        LifePalette pal;
+        life_palette_init(&pal, (LifeView)info->suggested_view, w.config.heat);
+        void *px = NULL;
+        int pitch = 0;
+        if (SDL_LockTexture(tex, NULL, &px, &pitch)) {
+            bool ok = pitch > 0 && life_view_write(&pal, &w, px, (size_t)pitch,
+                                                   (size_t)pitch * w.config.height);
+            SDL_UnlockTexture(tex);
+            if (ok) SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+            else { SDL_DestroyTexture(tex); tex = NULL; }
+        } else { SDL_DestroyTexture(tex); tex = NULL; }
+    }
+    life_world_destroy(&w);
+    if (tex) app->previews[scenario] = tex;
+    return tex;
+}
+
 static void draw_picker(App *app, Layout *L) {
     float s = L->scale;
     fill_rect(app, 0, 0, (float)app->win_w, (float)app->win_h, rgba(4, 8, 13, 208));
@@ -2759,13 +3210,21 @@ static void draw_picker(App *app, Layout *L) {
     panel_rect(app, p, 14.0f * s, COL_PANEL, COL_BORDER);
     float pad = 18.0f * s;
     draw_text(app, F_TITLE, COL_TEXT, p.x + pad, p.y + pad - 4.0f * s, "Elige un escenario");
-    draw_wrapped(app, F_SMALL, COL_MUTED, p.x + pad, p.y + pad + 28.0f * s,
-                 p.w - 2.0f * pad - 90.0f * s, 15.0f * s,
-                 "Configuraciones reproducibles con semilla fija para observar reglas concretas. Sirven para enseñar el modelo; no son organismos vivos ni evidencia de replicación espontánea.",
-                 2, true, true, NULL);
+    bool tabs_below = L->picker_tabs[0].y > p.y + pad + 10.0f * s;
+    float desc_w = p.w - 2.0f * pad;
+    if (!tabs_below) {
+        desc_w = L->picker_tabs[0].x - (p.x + pad) - 12.0f * s;
+        if (desc_w < 160.0f * s) desc_w = p.w - 2.0f * pad;
+    }
+    const char *desc = app->picker_tab == 0
+        ? "Escenarios pequeños con semilla fija para observar una regla cada paso. No son organismos ni evidencia de replicación espontánea."
+        : "Universos de materia dispersa sin estructuras diseñadas. Elige condiciones iniciales y crea tu propio mundo para explorar, comparar y guardar.";
+    draw_wrapped(app, F_SMALL, COL_MUTED, p.x + pad, p.y + pad + 28.0f * s, desc_w,
+                 15.0f * s, desc, 2, true, true, NULL);
     app->picker_hover_card = -1;
     for (int i = 0; i < L->picker_card_count; ++i) {
-        const LifeScenarioInfo *info = life_scenario_info(i);
+        int sc = L->picker_scenario[i];
+        const LifeScenarioInfo *info = life_scenario_info(sc);
         if (!info) continue;
         SDL_FRect c = L->picker_cards[i];
         bool hovered = rect_contains(c, (float)app->mouse_x, (float)app->mouse_y);
@@ -2774,70 +3233,180 @@ static void draw_picker(App *app, Layout *L) {
         SDL_Color border = (hovered || focused) ? COL_ACCENT : COL_BORDER;
         SDL_Color fill = hovered ? mix_color(COL_PANEL2, COL_PANEL3, 0.55f) : COL_PANEL2;
         panel_rect(app, c, 10.0f * s, fill, border);
-        if (hovered) {
-            SDL_FRect inner = {c.x + 1.0f, c.y + 1.0f, c.w - 2.0f, c.h - 2.0f};
-            outline_rect(app, inner, with_alpha(COL_ACCENT, 130), 1.0f);
-        }
         if (focused) {
             SDL_FRect ring = {c.x - 2.0f * s, c.y - 2.0f * s,
                               c.w + 4.0f * s, c.h + 4.0f * s};
             outline_rect(app, ring, COL_TEXT, 2.0f * s);
         }
-        float cpad = 10.0f * s;
-        float x = c.x + cpad, y = c.y + cpad;
-        float bw = 22.0f * s, bh = 20.0f * s;
-        panel_rect(app, (SDL_FRect){x, y + 1.0f * s, bw, bh}, 5.0f * s,
-                   COL_ACCENT_DARK, COL_ACCENT);
+        float cpad = minf(10.0f * s, c.h * 0.08f);
+        if (cpad < 5.0f * s) cpad = 5.0f * s;
+        /* Miniature of the real initial state rendered by the actual palette. */
+        float psize = minf(c.h - 2.0f * cpad, minf(132.0f * s, c.w * 0.30f));
+        if (psize < 24.0f * s) psize = maxf(16.0f * s, c.h - 2.0f * cpad);
+        SDL_FRect pv = {c.x + cpad, c.y + cpad, psize, psize};
+        SDL_Texture *tex = picker_preview(app, sc);
+        SDL_Color pbg = rgba(11, 18, 27, 255);
+        fill_round_rect(app, pv, 5.0f * s, pbg);
+        if (tex) {
+            SDL_Rect clip = {(int)pv.x, (int)pv.y, (int)pv.w, (int)pv.h};
+            SDL_SetRenderClipRect(app->renderer, &clip);
+            /* Preserve the world aspect ratio inside the preview box. */
+            float tw2 = 0.0f, th2 = 0.0f;
+            SDL_FRect dst = pv;
+            if (SDL_GetTextureSize(tex, &tw2, &th2) && tw2 > 0 && th2 > 0) {
+                float ar = tw2 / th2;
+                if (ar >= 1.0f) {
+                    dst.h = pv.w / ar;
+                    dst.y = pv.y + (pv.h - dst.h) * 0.5f;
+                } else {
+                    dst.w = pv.h * ar;
+                    dst.x = pv.x + (pv.w - dst.w) * 0.5f;
+                }
+            }
+            SDL_RenderTexture(app->renderer, tex, NULL, &dst);
+            SDL_SetRenderClipRect(app->renderer, NULL);
+        }
+        outline_rect(app, pv, with_alpha(COL_BORDER, 220), 1.0f);
         char num[16];
         snprintf(num, sizeof num, "%d", i + 1);
-        int nw = text_width(app, F_SMALL, num), nh = 0;
-        text_measure(app, F_SMALL, num, NULL, &nh);
-        draw_text(app, F_SMALL, COL_ACCENT, x + (bw - (float)nw) * 0.5f,
-                  y + 1.0f * s + (bh - (float)nh) * 0.5f, num);
-        float tx = x + bw + 8.0f * s;
-        float tw = c.w - cpad - (tx - c.x);
+        float nw = (float)text_width(app, F_SMALL, num) + 8.0f * s;
+        SDL_FRect nb = {pv.x + 3.0f * s, pv.y + 3.0f * s, nw, 16.0f * s};
+        fill_round_rect(app, nb, 4.0f * s, with_alpha(COL_ACCENT_DARK, 235));
+        draw_text(app, F_SMALL, COL_ACCENT, nb.x + 4.0f * s, nb.y + 1.0f * s, num);
+        float tx = pv.x + pv.w + 10.0f * s;
+        float tw = c.x + c.w - cpad - tx;
+        if (tw < 40.0f * s) tw = 40.0f * s;
+        float y = c.y + cpad;
         int tl = 0;
         float th = text_block_height(app, F_BOLD, tw, 16.0f * s, info->name, 2, &tl);
+        SDL_Rect card_clip = {(int)c.x, (int)c.y, (int)c.w, (int)c.h};
+        SDL_SetRenderClipRect(app->renderer, &card_clip);
         draw_wrapped(app, F_BOLD, COL_TEXT, tx, y, tw, 16.0f * s, info->name, 2, true, true, NULL);
-        y += th + 4.0f * s;
-        float meta_y = c.y + c.h - cpad - 15.0f * s;
+        y += th + 3.0f * s;
+        float meta_y = c.y + c.h - cpad - 14.0f * s;
         char meta[160];
         snprintf(meta, sizeof meta, "Semilla %" PRIu64 " · Vista: %s · En pausa",
                  info->seed, scenario_view_name(info->suggested_view));
-        int mw = text_width(app, F_SMALL, meta);
-        float meta_avail = c.w - 2.0f * cpad - 54.0f * s;
-        if ((float)mw > meta_avail) {
+        if ((float)text_width(app, F_SMALL, meta) > tw - 48.0f * s) {
             snprintf(meta, sizeof meta, "Semilla %" PRIu64 " · %s", info->seed,
                      scenario_view_name(info->suggested_view));
         }
-        draw_text(app, F_SMALL, COL_ACCENT, x, meta_y, meta);
+        draw_text(app, F_SMALL, COL_ACCENT, tx, meta_y, meta);
         const char *open = "Abrir →";
         int ow = text_width(app, F_SMALL, open);
-        draw_text(app, F_SMALL, hovered ? COL_TEXT : COL_MUTED,
-                  c.x + c.w - cpad - (float)ow, meta_y, open);
+        if (tw > (float)ow + 60.0f * s)
+            draw_text(app, F_SMALL, hovered ? COL_TEXT : COL_MUTED,
+                      tx + tw - (float)ow, meta_y, open);
         char obj[512];
         snprintf(obj, sizeof obj, "Objetivo: %s", info->objective);
         float line_h = 13.5f * s;
-        int obj_lines = 0;
-        float obj_h = text_block_height(app, F_SMALL, c.w - 2.0f * cpad, line_h,
-                                        obj, 2, &obj_lines);
+        float obj_h = text_block_height(app, F_SMALL, tw, line_h, obj, 2, NULL);
         float obj_y = meta_y - 4.0f * s - obj_h;
         float sum_avail = obj_y - 4.0f * s - y;
         int sum_lines = (int)(sum_avail / line_h);
         if (sum_lines < 1) sum_lines = 1;
         if (sum_lines > 4) sum_lines = 4;
-        SDL_Rect clip = {(int)c.x, (int)c.y, (int)c.w, (int)c.h};
-        SDL_SetRenderClipRect(app->renderer, &clip);
-        draw_wrapped(app, F_SMALL, COL_MUTED, x, y, c.w - 2.0f * cpad, line_h,
-                     info->summary, sum_lines, true, true, NULL);
-        draw_wrapped(app, F_SMALL, rgba(205, 218, 233, 255), x, obj_y,
-                     c.w - 2.0f * cpad, line_h, obj, 2, true, true, NULL);
+        if (obj_y > y) {
+            draw_wrapped(app, F_SMALL, COL_MUTED, tx, y, tw, line_h,
+                         info->summary, sum_lines, true, true, NULL);
+            draw_wrapped(app, F_SMALL, rgba(205, 218, 233, 255), tx, obj_y,
+                         tw, line_h, obj, 2, true, true, NULL);
+        }
         SDL_SetRenderClipRect(app->renderer, NULL);
     }
-    const char *foot = "Cada escenario parte de una semilla fija y puede avanzarse paso a paso o reiniciarse exactamente. Tab y Enter también permiten abrir una tarjeta.";
-    draw_wrapped(app, F_SMALL, COL_DIM, p.x + pad, p.y + p.h - pad - 14.0f * s,
-                 p.w - 2.0f * pad, 14.0f * s, foot, 1, true, true, NULL);
+    if (app->picker_tab == 1) {
+        /* Initial-condition lab for the experimental universe. */
+        SDL_FRect lp = L->lab_panel;
+        float lpad = 14.0f * s;
+        panel_rect(app, lp, 9.0f * s, rgba(17, 26, 38, 255), COL_BORDER);
+        draw_text(app, F_BOLD, COL_TEXT, lp.x + lpad, lp.y + lpad - 3.0f * s,
+                  "Condiciones iniciales de un universo nuevo");
+        float note_y = L->lab_seed_display.y + L->lab_seed_display.h + 8.0f * s;
+        const char *note =
+            "Mundo 64×64, borde periódico, 25‰ de mutación y semilla fija. La química extendida añade el componente D trivalente y la carga útil local; la química base usa solo A, B, C y calor.";
+        if (note_y < lp.y + lp.h - 8.0f * s)
+            draw_wrapped(app, F_SMALL, COL_MUTED, lp.x + lpad, note_y,
+                         lp.w - 2.0f * lpad, 13.5f * s, note, 3, true, true, NULL);
+        /* Guide to use the experimental universe, filling the remaining panel space. */
+        float pbottom = p.y + p.h - pad - (app->picker_can_close ? 34.0f * s : 18.0f * s);
+        float ty = lp.y + lp.h + 10.0f * s;
+        if (pbottom - ty > 54.0f * s) {
+            SDL_FRect tips = {lp.x, ty, lp.w, pbottom - ty};
+            panel_rect(app, tips, 9.0f * s, rgba(17, 26, 38, 255), COL_BORDER);
+            float tpad = 14.0f * s;
+            draw_text(app, F_BOLD, COL_TEXT, tips.x + tpad, tips.y + tpad - 3.0f * s,
+                      "Cómo explorar y comparar");
+            static const char *lines[] = {
+                "1. Compara: usa la misma semilla y condiciones para contrastar química base y extendida.",
+                "2. Inspecciona: haz clic en un sitio o grupo para ver composición, carga útil, enlaces y avisos.",
+                "3. Serie: la tercera pestaña del panel dibuja poblaciones, organización y energía a lo largo del tiempo.",
+                "4. Repite y guarda: F5 escribe world.life; la CLI admite --csv, --check y experimentos reproducibles."
+            };
+            float ly2 = tips.y + tpad + 20.0f * s;
+            float lh2 = 14.0f * s;
+            float colw = tips.w - 2.0f * tpad;
+            for (size_t i = 0; i < sizeof lines / sizeof *lines; ++i) {
+                if (ly2 + lh2 > tips.y + tips.h - 4.0f * s) break;
+                draw_wrapped(app, F_SMALL, i == 0 ? COL_MUTED : rgba(190, 205, 222, 255),
+                             tips.x + tpad, ly2, colw, lh2,
+                             lines[i], 1, true, true, NULL);
+                ly2 += lh2 + 2.0f * s;
+            }
+            /* Quick visual keys for the extended chemistry, bottom aligned. */
+            float keyy = tips.y + tips.h - 24.0f * s;
+            if (keyy > ly2 + 6.0f * s) {
+                fill_rect(app, tips.x + tpad, keyy - 12.0f * s, colw, 1.0f,
+                          with_alpha(COL_BORDER, 110));
+                float lx2 = tips.x + tpad;
+                float lim = tips.x + tips.w - tpad - 190.0f * s;
+                legend_shape(app, &lx2, keyy, LIFE_A, "A", s, lim);
+                legend_shape(app, &lx2, keyy, LIFE_B, "B", s, lim);
+                legend_shape(app, &lx2, keyy, LIFE_C, "C", s, lim);
+                legend_shape(app, &lx2, keyy, LIFE_D, "D trivalente", s, lim);
+                legend_shape(app, &lx2, keyy, LIFE_R, "R (control)", s, lim);
+                if (lx2 + 150.0f * s < tips.x + tips.w - tpad) {
+                    draw_text(app, F_SMALL, COL_MUTED, lx2 + 2.0f * s, keyy - 7.0f * s, "Carga útil 0");
+                    float bx = lx2 + 78.0f * s, bw = 52.0f * s;
+                    for (int k = 0; k < 16; ++k) {
+                        double f = sqrt((double)k / (double)LIFE_CHARGE_MAX);
+                        SDL_Color c = rgba((unsigned)(12 + 208 * f),
+                                           (unsigned)(35 + 210 * f),
+                                           (unsigned)(50 + 205 * f), 255);
+                        fill_rect(app, bx + bw * (float)k / 16.0f, keyy - 6.0f * s,
+                                  bw / 16.0f + 0.5f, 11.0f * s, c);
+                    }
+                    draw_text(app, F_SMALL, COL_MUTED, bx + bw + 4.0f * s, keyy - 7.0f * s, "15");
+                }
+            }
+        }
+        SDL_FRect sd = L->lab_seed_display;
+        panel_rect(app, sd, 6.0f * s, COL_PANEL, COL_BORDER);
+        char seedtxt[64];
+        snprintf(seedtxt, sizeof seedtxt, "Semilla: %" PRIu64, lab_seed_value(app->lab_seed_offset));
+        int sw = 0, sh = 0;
+        text_measure(app, F_BOLD, seedtxt, &sw, &sh);
+        draw_text(app, F_BOLD, COL_TEXT, sd.x + (sd.w - (float)sw) * 0.5f,
+                  sd.y + (sd.h - (float)sh) * 0.5f, seedtxt);
+        const char *labfoot = "Elige una tarjeta o crea un mundo propio; puedes reiniciarlo con la misma semilla.";
+        draw_wrapped(app, F_SMALL, COL_DIM, p.x + pad,
+                     p.y + p.h - pad - 14.0f * s,
+                     p.w - 2.0f * pad - 80.0f * s, 14.0f * s, labfoot, 1, true, true, NULL);
+    }
+    if (app->picker_can_close) {
+        const char *foot = app->picker_tab == 0
+            ? "Cada escenario parte de una semilla fija y puede avanzarse paso a paso. Tab y Enter abren una tarjeta."
+            : "Los universos experimentales parten de materia dispersa y no contienen estructuras preparadas.";
+        float cw = L->picker_close.w;
+        draw_wrapped(app, F_SMALL, COL_DIM, p.x + pad,
+                     p.y + p.h - pad - 20.0f * s,
+                     p.w - 2.0f * pad - cw - 12.0f * s, 14.0f * s, foot, 1, true, true, NULL);
+    } else if (app->picker_tab == 0) {
+        const char *foot = "Cada escenario parte de una semilla fija y puede avanzarse paso a paso o reiniciarse exactamente. Tab y Enter también permiten abrir una tarjeta.";
+        draw_wrapped(app, F_SMALL, COL_DIM, p.x + pad, p.y + p.h - pad - 14.0f * s,
+                     p.w - 2.0f * pad, 14.0f * s, foot, 1, true, true, NULL);
+    }
 }
+
 static void help_section(App *app, const char *title, const char *body,
                          float x, float *y, float w, float bottom) {
     float s = (float)app->scale;
@@ -2874,19 +3443,19 @@ static void draw_help(App *app, Layout *L) {
         float y1 = top, y2 = top;
         float x1 = p.x + pad, x2 = p.x + pad + col_w + gap;
         help_section(app, "Qué representa el mundo",
-            "Cuadrícula 2D de materia y energía abstractas. Cada sitio guarda como máximo un componente (A, B, C o R), una cantidad entera de calor y enlaces ortogonales. Las unidades son ficticias: no es un modelo físico calibrado.",
+            "Cuadrícula 2D de materia y energía abstractas. Cada sitio guarda como máximo un componente (A, B, C, D o R), una cantidad entera de calor, una carga útil local (0–15) y enlaces ortogonales. Las unidades son ficticias: no es un modelo físico calibrado.",
             x1, &y1, col_w, bottom);
         help_section(app, "Lenguaje visual",
-            "Vacío: fondo oscuro.\nA: círculo azul · B: cuadrado ámbar.\nC: rombo verde · R: anillo hexagonal magenta.\nEnlaces: líneas entre centros. En Estructuras, el color de cada grupo conectado distingue agrupaciones. Las formas y letras permiten reconocer componentes sin depender solo del color.",
+            "Vacío: fondo oscuro.\nA: círculo azul · B: cuadrado ámbar.\nC: rombo verde · R: anillo hexagonal magenta.\nD: triángulo violeta (trivalente, química extendida).\nEnlaces: líneas entre centros. En Estructuras, el color de cada grupo conectado distingue agrupaciones. Las formas y letras permiten reconocer componentes sin depender solo del color.",
             x1, &y1, col_w, bottom);
-        help_section(app, "Vistas (teclas 1–4)",
-            "1 Materia: componentes y enlaces.\n2 Calor: mapa térmico y escala de unidades.\n3 Energía: calor + energía interna + enlace contado en su origen E/S.\n4 Estructuras: enlaces y grupos conectados.",
+        help_section(app, "Vistas (teclas 1–5)",
+            "1 Materia: componentes y enlaces.\n2 Calor: mapa térmico y escala de unidades.\n3 Energía: calor + energía interna + enlaces (E/S) + carga.\n4 Estructuras: enlaces y grupos conectados.\n5 Carga: depósito local de energía aprovechable (0–15); no se difunde y se degrada a calor.",
             x1, &y1, col_w, bottom);
         help_section(app, "Límites del modelo",
-            "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia; la copia estructural (--structural-copy) es una fase experimental opcional, desactivada por defecto. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
+            "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia. La química extendida (--extended) y las fases colectiva y de copia estructural son mecanismos diseñados y opcionales. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
             x1, &y1, col_w, bottom);
         help_section(app, "Controles",
-            "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–4: cambiar de vista.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
+            "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–5: cambiar de vista.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
             x2, &y2, col_w, bottom);
         help_section(app, "Selección e inspector",
             "El clic selecciona una posición fija del mundo, no una entidad móvil. El inspector muestra tipo, masa, composición, calor, energía, enlaces y linaje cuando corresponde. Si el componente se mueve, cambia o desaparece, aparece un aviso. En un sitio enlazado puedes seleccionar todo su grupo conectado.",
@@ -2894,16 +3463,16 @@ static void draw_help(App *app, Layout *L) {
         help_section(app, "Sucesos e historial",
             "Cada operación aceptada por el motor (desplazamiento, reacción, enlace, nacimiento, difusión, intercambio) se registra en el historial reciente con tiempo, posición y balance. El mapa la resalta brevemente. Haz clic en una fila del historial para pausar y fijar el suceso en el mapa. Los efectos no inventan interacciones.",
             x2, &y2, col_w, bottom);
-        help_section(app, "Escenarios",
-            "Los escenarios son configuraciones preparadas con semilla fija para observar reglas concretas. Empiezan en pausa; puedes avanzar con Paso, continuar o reiniciar exactamente. No fabrican organismos ni replicación espontánea.",
+        help_section(app, "Escenarios y series",
+            "El selector separa el Aprendizaje guiado (escenarios pequeños con semilla fija) del Universo experimental (materia dispersa 64×64, sin estructuras preparadas). En la pestaña experimental puedes ajustar densidad, calor, semilla y química base o extendida antes de crear un mundo. La pestaña Serie del panel dibuja la evolución de poblaciones, organización y energía; en pausa o tras un paso puedes inspeccionar cada sitio y los intercambios registrados.",
             x2, &y2, col_w, bottom);
     } else {
         float y1 = top;
         help_section(app, "Controles",
-            "Espacio: pausar o continuar · →: avanzar un paso · 1–4: vistas · +/-: velocidad · Rueda: zoom · Arrastrar: desplazar · Clic: seleccionar · F: encuadrar · F5: guardar · F1: ayuda · Tab: recorrer controles · Enter/Espacio: activar · Esc: cerrar o soltar foco.",
+            "Espacio: pausar o continuar · →: avanzar un paso · 1–5: vistas · +/-: velocidad · Rueda: zoom · Arrastrar: desplazar · Clic: seleccionar · F: encuadrar · F5: guardar · F1: ayuda · Tab: recorrer controles · Enter/Espacio: activar · Esc: cerrar o soltar foco.",
             p.x + pad, &y1, inner_w, bottom);
         help_section(app, "Modelo y límites",
-            "Materia y energía abstractas. A círculo azul, B cuadrado ámbar, C rombo verde, R anillo magenta. Los grupos enlazados no son organismos; R solo existe en el control programado. La selección sigue una posición fija y avisa si el componente cambia o se mueve.",
+            "Materia y energía abstractas. A círculo azul, B cuadrado ámbar, C rombo verde, D triángulo violeta (química extendida), R anillo magenta. Los grupos enlazados no son organismos; R solo existe en el control programado. El selector separa aprendizaje guiado y universo experimental. La selección sigue una posición fija y avisa si el componente cambia o se mueve.",
             p.x + pad, &y1, inner_w, bottom);
     }
     draw_wrapped(app, F_SMALL, COL_DIM, p.x + pad, p.y + p.h - pad - 11.0f * s,
@@ -2926,11 +3495,15 @@ static void draw_world_hover_tooltip(App *app, Layout *L) {
     switch (s.type) {
     case LIFE_A: brief = "Libre: se mueve y reacciona con B"; break;
     case LIFE_B: brief = "Libre: se mueve y reacciona con A"; break;
-    case LIFE_C: brief = "Producto de A + B"; break;
+    case LIFE_C: brief = "Producto de A + B; reacciona con calor para volver a A + B"; break;
     case LIFE_R: brief = "Replicante de control (copia programada)"; break;
+    case LIFE_D: brief = "Isómero trivalente (A + B junto a un enlace): hasta 3 enlaces; se relaja a C con carga"; break;
     default: break;
     }
-    if (s.bonds) snprintf(l2, sizeof l2, "%s · enlazado", brief);
+    if (s.charge) {
+        if (s.bonds) snprintf(l2, sizeof l2, "%s · enlazado · carga %u", brief, s.charge);
+        else snprintf(l2, sizeof l2, "%s · carga %u", brief, s.charge);
+    } else if (s.bonds) snprintf(l2, sizeof l2, "%s · enlazado", brief);
     else snprintf(l2, sizeof l2, "%s", brief);
     float sc = (float)app->scale;
     float pad = 8.0f * sc;
@@ -3019,13 +3592,24 @@ static void draw_toast(App *app, Layout *L, double now) {
  * Input handling, hover and main loop
  * ========================================================================== */
 
+static bool is_picker_button_id(int id) {
+    switch (id) {
+    case BTN_PICKER_CLOSE: case BTN_PICKER_GUIDED: case BTN_PICKER_LAB:
+    case BTN_LAB_DENSITY: case BTN_LAB_HEAT: case BTN_LAB_CHEM:
+    case BTN_LAB_SEED_MINUS: case BTN_LAB_SEED_PLUS: case BTN_LAB_CREATE:
+        return true;
+    default:
+        return false;
+    }
+}
 static const UiButton *hit_button_filtered(const Layout *L, float x, float y, int mode) {
     for (int i = L->nbuttons - 1; i >= 0; --i) {
         const UiButton *b = &L->buttons[i];
-        bool modal_btn = b->id == BTN_PICKER_CLOSE || b->id == BTN_HELP_CLOSE;
-        if (mode == 0 && modal_btn) continue;
-        if (mode == 1 && b->id != BTN_PICKER_CLOSE) continue;
-        if (mode == 2 && b->id != BTN_HELP_CLOSE) continue;
+        bool picker_btn = is_picker_button_id(b->id);
+        bool help_btn = b->id == BTN_HELP_CLOSE;
+        if (mode == 0 && (picker_btn || help_btn)) continue;
+        if (mode == 1 && !picker_btn) continue;
+        if (mode == 2 && !help_btn) continue;
         if (rect_contains(b->r, x, y)) return b;
     }
     return NULL;
@@ -3091,7 +3675,7 @@ static void update_hover(App *app, Layout *L, double now) {
     apply_cursor(app, cursor);
 }
 static void click_event_row(App *app, Layout *L, float x, float y, bool *clock_reset) {
-    if (!app->panel_open || app->details_open) return;
+    if (!app->panel_open || app->sidebar_tab != 0) return;
     if (!rect_contains(L->events_area, x, y)) return;
     float s = L->scale;
     float row_h = 46.0f * s;
@@ -3167,14 +3751,50 @@ static void activate_button(App *app, int id, double now, bool *clock_reset) {
         if (life_save(app->world, "world.life")) toast(app, "Guardado en world.life");
         else toast(app, "No se pudo guardar world.life");
         break;
-    case BTN_VIEW0: case BTN_VIEW1: case BTN_VIEW2: case BTN_VIEW3:
+    case BTN_VIEW0: case BTN_VIEW1: case BTN_VIEW2: case BTN_VIEW3: case BTN_VIEW4:
         set_view(app, (LifeView)(id - BTN_VIEW0));
         break;
     case BTN_TAB_ACT:
-        app->details_open = false;
+        app->sidebar_tab = 0;
+        app->event_scroll = 0;
         break;
     case BTN_TAB_DET:
-        app->details_open = true;
+        app->sidebar_tab = 1;
+        app->details_scroll = 0;
+        break;
+    case BTN_TAB_GRAPH:
+        app->sidebar_tab = 2;
+        history_record(app);
+        break;
+    case BTN_PICKER_GUIDED:
+        app->picker_tab = 0;
+        app->focus_keyboard = false;
+        app->focus_card = -1;
+        app->focus_id = 0;
+        break;
+    case BTN_PICKER_LAB:
+        app->picker_tab = 1;
+        app->focus_keyboard = false;
+        app->focus_card = -1;
+        app->focus_id = 0;
+        break;
+    case BTN_LAB_DENSITY:
+        app->lab_density = (app->lab_density + 1) % 3;
+        break;
+    case BTN_LAB_HEAT:
+        app->lab_heat = (app->lab_heat + 1) % 3;
+        break;
+    case BTN_LAB_CHEM:
+        app->lab_extended = !app->lab_extended;
+        break;
+    case BTN_LAB_SEED_MINUS:
+        if (app->lab_seed_offset > 0) --app->lab_seed_offset;
+        break;
+    case BTN_LAB_SEED_PLUS:
+        if (app->lab_seed_offset < 9999) ++app->lab_seed_offset;
+        break;
+    case BTN_LAB_CREATE:
+        if (!create_lab_world(app)) toast(app, "No se pudo crear el universo experimental");
         break;
     case BTN_GROUP_SELECT:
         enter_group_selection(app);
@@ -3250,6 +3870,37 @@ static void focus_cycle_buttons(App *app, const Layout *L, int delta) {
     app->focus_id = ids[next];
     app->focus_card = -1;
 }
+static void focus_picker_buttons(App *app, const Layout *L, int delta) {
+    int ids[UI_MAX_BUTTONS];
+    float xs[UI_MAX_BUTTONS], ys[UI_MAX_BUTTONS];
+    int n = 0;
+    for (int i = 0; i < L->nbuttons; ++i) {
+        const UiButton *b = &L->buttons[i];
+        if (!is_picker_button_id(b->id) || b->disabled || b->r.w <= 0) continue;
+        bool duplicate = false;
+        for (int j = 0; j < n; ++j) if (ids[j] == b->id) { duplicate = true; break; }
+        if (duplicate) continue;
+        ids[n] = b->id; xs[n] = b->r.x; ys[n] = b->r.y; ++n;
+    }
+    for (int i = 1; i < n; ++i) {
+        int id = ids[i]; float x = xs[i], y = ys[i]; int j = i - 1;
+        while (j >= 0 && (ys[j] > y + 0.5f || (fabsf(ys[j] - y) <= 0.5f && xs[j] > x))) {
+            ids[j + 1] = ids[j]; xs[j + 1] = xs[j]; ys[j + 1] = ys[j]; --j;
+        }
+        ids[j + 1] = id; xs[j + 1] = x; ys[j + 1] = y;
+    }
+    if (n == 0) { app->focus_keyboard = false; app->focus_id = 0; return; }
+    int current = -1;
+    if (app->focus_keyboard) {
+        for (int i = 0; i < n; ++i) if (ids[i] == app->focus_id) { current = i; break; }
+    }
+    int next;
+    if (current < 0) next = delta > 0 ? 0 : n - 1;
+    else next = (current + (delta > 0 ? 1 : -1) + n) % n;
+    app->focus_keyboard = true;
+    app->focus_id = ids[next];
+    app->focus_card = -1;
+}
 static void process_event(App *app, Layout *L, SDL_Event *e, double now,
                           bool *clock_reset, bool *running) {
     float s = L->scale;
@@ -3267,14 +3918,18 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
         bool shift = (e->key.mod & SDL_KMOD_SHIFT) != 0;
         if (key == SDLK_TAB) {
             if (app->show_picker) {
-                int count = L->picker_card_count;
-                if (count > 0) {
-                    int cur = app->focus_keyboard ? app->focus_card : -1;
-                    if (shift) cur = cur <= 0 ? count - 1 : cur - 1;
-                    else cur = cur < 0 || cur + 1 >= count ? 0 : cur + 1;
-                    app->focus_keyboard = true;
-                    app->focus_card = cur;
-                    app->focus_id = 0;
+                if (app->picker_tab == 0) {
+                    int count = L->picker_card_count;
+                    if (count > 0) {
+                        int cur = app->focus_keyboard ? app->focus_card : -1;
+                        if (shift) cur = cur <= 0 ? count - 1 : cur - 1;
+                        else cur = cur < 0 || cur + 1 >= count ? 0 : cur + 1;
+                        app->focus_keyboard = true;
+                        app->focus_card = cur;
+                        app->focus_id = 0;
+                    }
+                } else {
+                    focus_picker_buttons(app, L, shift ? -1 : 1);
                 }
             } else if (app->show_help) {
                 app->focus_keyboard = true;
@@ -3291,13 +3946,31 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
                     app->show_picker = false;
                     app->focus_keyboard = false;
                     app->focus_card = -1;
+                    app->focus_id = 0;
                 } else {
                     *running = false;
                 }
             } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
                 if (app->focus_keyboard && app->focus_card >= 0 &&
-                    app->focus_card < L->picker_card_count)
-                    choose_scenario(app, app->focus_card);
+                    app->focus_card < L->picker_card_count) {
+                    choose_scenario(app, L->picker_scenario[app->focus_card]);
+                } else if (app->focus_keyboard && app->focus_id) {
+                    for (int i = 0; i < L->nbuttons; ++i) {
+                        const UiButton *b = &L->buttons[i];
+                        if (b->id == app->focus_id && is_picker_button_id(b->id) && !b->disabled) {
+                            activate_button(app, b->id, now, clock_reset);
+                            break;
+                        }
+                    }
+                }
+            } else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
+                int want = key == SDLK_RIGHT ? 1 : 0;
+                if (app->picker_tab != want) {
+                    app->picker_tab = want;
+                    app->focus_keyboard = false;
+                    app->focus_card = -1;
+                    app->focus_id = 0;
+                }
             } else if (key >= SDLK_1 && key <= SDLK_9) {
                 int idx = (int)(key - SDLK_1);
                 if (idx < life_scenario_count()) choose_scenario(app, idx);
@@ -3354,6 +4027,7 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
         case SDLK_2: set_view(app, LIFE_VIEW_HEAT); break;
         case SDLK_3: set_view(app, LIFE_VIEW_ENERGY); break;
         case SDLK_4: set_view(app, LIFE_VIEW_STRUCTURE); break;
+        case SDLK_5: set_view(app, LIFE_VIEW_CHARGE); break;
         case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS:
             if (app->speed < 6) app->speed++;
             break;
@@ -3413,10 +4087,10 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
         app->mouse_x = mx; app->mouse_y = my;
         if (app->show_picker || app->show_help) return;
         if (app->panel_open && rect_contains(L->events_area, mx, my)) {
-            if (app->details_open) {
+            if (app->sidebar_tab == 1) {
                 app->details_scroll += e->wheel.y > 0 ? -2 : 2;
                 if (app->details_scroll < 0) app->details_scroll = 0;
-            } else {
+            } else if (app->sidebar_tab == 0) {
                 app->event_scroll += e->wheel.y > 0 ? -1 : 1;
                 if (app->event_scroll < 0) app->event_scroll = 0;
             }
@@ -3447,7 +4121,7 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
         if (mode == 1) {
             for (int i = 0; i < L->picker_card_count; ++i) {
                 if (rect_contains(L->picker_cards[i], mx, my)) {
-                    choose_scenario(app, i);
+                    choose_scenario(app, L->picker_scenario[i]);
                     return;
                 }
             }
@@ -3460,7 +4134,7 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
             return;
         }
         if (e->button.button == SDL_BUTTON_LEFT && app->panel_open &&
-            !app->details_open && rect_contains(L->events_area, mx, my)) {
+            app->sidebar_tab == 0 && rect_contains(L->events_area, mx, my)) {
             click_event_row(app, L, mx, my, clock_reset);
             return;
         }
@@ -3529,11 +4203,13 @@ static void app_cleanup(App *app) {
     fonts_close(&app->fonts);
     if (TTF_WasInit()) TTF_Quit();
 #endif
-    for (int i = 0; i < 6; ++i) if (app->sprites[i]) SDL_DestroyTexture(app->sprites[i]);
+    for (int i = 0; i < 7; ++i) if (app->sprites[i]) SDL_DestroyTexture(app->sprites[i]);
     SDL_Cursor *cursors[4] = {app->cursor_default, app->cursor_pointer,
                               app->cursor_cross, app->cursor_move};
     for (int i = 0; i < 4; ++i) if (cursors[i]) SDL_DestroyCursor(cursors[i]);
     if (app->texture) SDL_DestroyTexture(app->texture);
+    for (int i = 0; i < UI_MAX_PICKER_CARDS; ++i)
+        if (app->previews[i]) SDL_DestroyTexture(app->previews[i]);
     if (app->origin_world_valid) life_world_destroy(&app->origin_world);
     free(app->group_label);
     free(app->bfs_mark);
@@ -3580,7 +4256,7 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
     if (!fonts_open(&app.fonts, app.scale, &app.cache)) {
         fprintf(stderr, "SDL_ttf: no se pudo cargar Liberation Sans; se usará texto básico\n");
     }
-    for (int i = 0; i < 6; ++i) app.sprites[i] = make_sprite(&app, i);
+    for (int i = 0; i < 7; ++i) app.sprites[i] = make_sprite(&app, i);
     app.cursor_default = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
     app.cursor_pointer = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
     app.cursor_cross = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
@@ -3594,7 +4270,14 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
     app.origin_seed = w->history.seed;
     app.view = LIFE_VIEW_MATTER;
     app.paused = false;
-    app.details_open = false;
+    app.sidebar_tab = 0;
+    app.picker_tab = 0;
+    app.lab_density = 1;
+    app.lab_heat = 1;
+    app.lab_extended = false;
+    app.lab_seed_offset = 0;
+    app.history_last_tick = UINT64_MAX;
+    app.history_last_time = 0.0;
     app.details_scroll = 0;
     if (options->load_path && *options->load_path) {
         snprintf(app.origin_load_path, sizeof app.origin_load_path, "%s", options->load_path);
@@ -3650,15 +4333,18 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
             if (SDL_WaitEventTimeout(&e, wait_ms)) {
                 saw_event = true;
                 process_event(&app, &L, &e, now, &clock_reset, &running);
+                compute_layout(&app, &L);
                 while (SDL_PollEvent(&e)) {
                     saw_event = true;
                     process_event(&app, &L, &e, now, &clock_reset, &running);
+                    compute_layout(&app, &L);
                 }
             }
         } else {
             while (SDL_PollEvent(&e)) {
                 saw_event = true;
                 process_event(&app, &L, &e, now, &clock_reset, &running);
+                compute_layout(&app, &L);
             }
         }
         if (!running) break;
@@ -3699,6 +4385,10 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
             unsigned done = 0;
             run_steps(&app, &done);
             if (done) saw_event = true;
+            if (done && now - app.history_last_time >= 0.2 && w->history.tick != app.history_last_tick) {
+                app.history_last_time = now;
+                history_record(&app);
+            }
         }
         expire_effects(&app, now);
         if (app.toast[0] && now >= app.toast_until) {
@@ -3727,8 +4417,7 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
         int mode = app.show_picker ? 1 : app.show_help ? 2 : 0;
         for (int i = 0; i < L.nbuttons; ++i) {
             const UiButton *b = &L.buttons[i];
-            bool modal_btn = b->id == BTN_PICKER_CLOSE || b->id == BTN_HELP_CLOSE;
-            if (modal_btn) continue;
+            if (is_picker_button_id(b->id) || b->id == BTN_HELP_CLOSE) continue;
             bool hovered = rect_contains(b->r, (float)app.mouse_x, (float)app.mouse_y) &&
                            app.hot_button == b->id;
             draw_button(&app, &L, b, hovered);
@@ -3738,7 +4427,7 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
         if (modal) {
             for (int i = 0; i < L.nbuttons; ++i) {
                 const UiButton *b = &L.buttons[i];
-                bool modal_btn = (mode == 1 && b->id == BTN_PICKER_CLOSE) ||
+                bool modal_btn = (mode == 1 && is_picker_button_id(b->id)) ||
                                  (mode == 2 && b->id == BTN_HELP_CLOSE);
                 if (!modal_btn) continue;
                 bool hovered = rect_contains(b->r, (float)app.mouse_x, (float)app.mouse_y) &&

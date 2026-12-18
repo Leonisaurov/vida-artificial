@@ -4,7 +4,9 @@
 
 Laboratorio visual de materia y energía abstractas en una cuadrícula 2D. El motor determinista está escrito en C17 y la interfaz en SDL3 (Wayland/X11). Incluye ejecución sin ventana, guardados verificados, escenarios guiados reproducibles y herramientas de experimentación.
 
-El modo disperso estudia organización local mediante enlaces. Los grupos enlazados observados **no son organismos vivos ni evidencia de replicación espontánea**. El replicante `R` y la copia con herencia y mutación solo existen en el control programado del escenario *Copia*. Las fases `--collective` y `--structural-copy` son mecanismos experimentales opcionales, desactivados por defecto y diseñados para estudiar movimiento y copia de grupos sin cambiar la trayectoria predeterminada.
+El modo disperso estudia organización local mediante enlaces. Los grupos enlazados observados **no son organismos vivos ni evidencia de replicación espontánea**. El replicante `R` y la copia con herencia y mutación solo existen en el control programado del escenario *Copia*. Las fases `--collective`, `--structural-copy` y `--extended` (química extendida) son mecanismos experimentales opcionales, desactivados por defecto y diseñados para estudiar movimiento, copia de grupos y ramificación con carga útil sin cambiar la trayectoria predeterminada.
+
+La **química extendida** añade un isómero trivalente `D` (A + B junto a un enlace existente, sin liberar calor) y un depósito local de **carga útil** (0–15 por sitio) que financia enlaces, copia estructural y movimiento colectivo y se disipa como calor; el calor nunca se convierte en carga. El selector separa **Aprendizaje guiado** (ocho escenarios pequeños con guía y vista previa real) de **Universo experimental** (materia dispersa 64×64, química base o extendida, y creación de mundos con densidad, calor, semilla y química ajustables). La pestaña **Serie** del panel dibuja la evolución de poblaciones, organización y energía.
 
 ![Selector de escenarios](docs/capturas/01-selector-escenarios.png)
 
@@ -38,10 +40,11 @@ Para forzar Wayland o X11, o elegir renderizador por software:
 2. Pulsa **Paso** (o `→`) una o dos veces. El estado cambia a *En pausa* y el tiempo simulado avanza. Cada componente libre que se movió deja una flecha breve y aparece en **Actividad** con su tiempo, posición y balance.
 3. Haz **clic** sobre un sitio del mundo. El inspector lateral muestra su posición fija, tipo, masa, composición, calor, energía, enlaces y, si es `R`, su linaje. Al pasar el cursor aparece un resaltado y una etiqueta con coordenadas y descripción.
 4. Arrastra con el ratón para desplazar la vista, usa la rueda para acercar centrado en el cursor y pulsa `F` para encuadrar. El zoom y el desplazamiento no modifican la simulación.
-5. Prueba las vistas con las teclas `1`–`4` o los botones superiores: **Materia**, **Calor**, **Energía** y **Estructuras**. La leyenda inferior cambia con la vista seleccionada; en *Estructuras* cada grupo conectado recibe un color y se dibujan sus enlaces.
-6. Haz clic en una fila de **Actividad** para pausar y fijar ese suceso en el mapa; un segundo clic lo desfija. El inspector de **Detalles** conserva los valores técnicos (tick exacto, subpasos, semilla, energía, hash).
+5. Prueba las vistas con las teclas `1`–`5` o los botones superiores: **Materia**, **Calor**, **Energía**, **Estructuras** y **Carga**. La leyenda inferior cambia con la vista seleccionada; en *Estructuras* cada grupo conectado recibe un color y se dibujan sus enlaces; *Carga* muestra el depósito local de energía aprovechable (0–15).
+6. Haz clic en una fila de **Actividad** para pausar y fijar ese suceso en el mapa; un segundo clic lo desfija. El inspector de **Detalles** conserva los valores técnicos (tick exacto, subpasos, semilla, energía, hash) y la pestaña **Serie** dibuja poblaciones, organización y energía a lo largo del tiempo.
 7. **Reiniciar** reconstruye exactamente el estado inicial del escenario con la misma semilla. **Guardar** (o `F5`) escribe `world.life` en el directorio actual.
 8. **Ayuda** (`F1`) explica controles, lenguaje visual y límites del modelo en cualquier momento. Con `Tab` se recorre cada control con un foco visible y `Enter` o `Espacio` lo activa; `Esc` suelta el foco, cierra el diálogo o sale.
+9. En **Escenarios** (`Escenarios` arriba) el selector abre en *Aprendizaje guiado*; `→` o un clic en la pestaña *Universo experimental* muestra los mundos dispersos y el laboratorio para crear uno nuevo. En la pestaña experimental, `Tab` recorre pestañas y controles, `Enter` activa el botón enfocado y **Crear universo** abre un mundo 64×64 en pausa.
 
 ### Qué representa cada elemento
 
@@ -50,10 +53,11 @@ Para forzar Wayland o X11, o elegir renderizador por software:
 | Vacío | Fondo oscuro | Sitio sin componente; puede contener calor |
 | A | Círculo azul + letra A | Componente libre, masa 1, composición A |
 | B | Cuadrado ámbar + letra B | Componente libre, masa 1, composición B |
-| C | Rombo verde + letra C | Producto de A + B, masa 2, composición A+B |
+| C | Rombo verde + letra C | Producto de A + B, masa 2, composición A+B; valencia 2 |
+| D | Triángulo violeta + letra D | Isómero trivalente de A + B (química extendida), masa 2, valencia 3; A + B lo forma junto a un enlace sin liberar calor |
 | R | Anillo hexagonal magenta + letra R | Replicante del control programado; nunca aparece espontáneamente |
-| Enlaces | Líneas entre centros de sitios | Unen componentes; consumen/devuelven 1 de calor al formarse/romperse |
-| Calor / Energía | Escala de color con leyenda numérica | Calor entero por sitio; Energía añade energía interna y enlace contado en su origen E/S |
+| Enlaces | Líneas entre centros de sitios | Unen componentes; consumen/devuelven 1 de calor al formarse/romperse (en extendida pueden pagarse con carga) |
+| Calor / Energía / Carga | Escala de color con leyenda numérica | Calor entero por sitio; Energía añade energía interna, enlace contado en su origen E/S y carga; Carga muestra el depósito local 0–15 |
 | Grupos | Halos y enlaces del mismo color | Componentes conectados por enlaces (agrupaciones, no organismos) |
 | Sucesos | Flechas, anillos, etiquetas breves y filas de Actividad | Operaciones que el motor aceptó realmente en ese paso |
 
@@ -67,7 +71,9 @@ La **selección sigue una posición fija** del mundo, no una entidad móvil. Si 
 | Avanzar un paso | botón Paso | `→` (en pausa) |
 | Reiniciar exactamente | botón Reiniciar | — |
 | Cambiar velocidad | botones `−` / `+` y etiqueta Normal, Rápida… | `+` / `−` |
-| Cambiar vista | botones Materia, Calor, Energía, Estructuras | `1`–`4` |
+| Cambiar vista | botones Materia, Calor, Energía, Estructuras, Carga | `1`–`5` |
+| Pestañas del panel | Actividad, Detalles, Serie | clic |
+| Pestañas del selector | Aprendizaje guiado / Universo experimental | clic o `←` / `→` |
 | Seleccionar sitio | clic izquierdo | — |
 | Seleccionar grupo enlazado | botón del inspector | `G` |
 | Mover la vista | arrastrar con cualquier botón (el izquierdo distingue clic de arrastre) | — |
@@ -101,7 +107,7 @@ make BUILD=build-linux test
 python3 tests/test_cli.py build-linux/life-sim
 ```
 
-Pruebas incluidas: motor, generador, conservación, guardados, eventos, escenarios, movimiento colectivo, copia estructural experimental, paleta de píxeles, geometría de cámara/selección, integración CLI, accesibilidad estática de contraste/foco y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado y arranque. Con CMake se añaden `x11-ui` (prueba real bajo Xvfb con clics, selector, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados) y `wayland-smoke` (Weston headless aislado a escalas 1 y 2 si `weston` está instalado): 8 pruebas sin Weston y 9 con Weston. Para sanitizadores:
+Pruebas incluidas: motor, generador, conservación, guardados v1/v2, eventos, escenarios, movimiento colectivo, copia estructural, química extendida (D, carga, trabajo y disipación), paleta de píxeles, geometría de cámara/selección, integración CLI, accesibilidad estática de contraste/foco y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado, pestañas y creación de universo experimental. Con CMake se añaden `x11-ui` (prueba real bajo Xvfb con clics, selector, pestaña experimental por teclado, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados) y `wayland-smoke` (Weston headless aislado a escalas 1 y 2 si `weston` está instalado): 8 pruebas sin Weston y 9 con Weston. Para sanitizadores:
 
 ```sh
 cmake -S . -B build-sanitize -G Ninja -DLIFE_GRAPHICS=OFF -DLIFE_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
@@ -161,12 +167,13 @@ Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por 
 ./build-linux/life-sim --headless --scenario reaccion --steps 5 --check
 ./build-linux/life-sim --headless --width 24 --height 24 --density 350 --collective --steps 40 --check
 ./build-linux/life-sim --headless --width 24 --height 24 --density 450 --structural-copy --steps 60 --check
+./build-linux/life-sim --headless --width 48 --height 48 --density 450 --heat 12 --seed 7 --extended --steps 300 --check --csv extended.csv
 ./build-linux/life-sim --help
 ```
 
-`--scenario ID` abre uno de los escenarios reproducibles (`primeros-pasos`, `reaccion`, `enlaces`, `difusion`, `copia`, `disperso`). `--collective` activa la fase experimental de movimiento rígido de grupos enlazados y `--structural-copy` la copia estructural por plantilla con mutación por pérdida de enlace (ver [docs/modelo.md](docs/modelo.md)); ninguna se activa por defecto y no alteran la trayectoria ni los hashes de los mundos existentes. La copia estructural es un mecanismo diseñado y no evidencia de emergencia espontánea.
+`--scenario ID` abre uno de los escenarios reproducibles (`primeros-pasos`, `reaccion`, `enlaces`, `difusion`, `copia`, `disperso`, `ramificacion`, `carga`, `experimental-base`, `experimental-extendido`). `--collective` activa la fase experimental de movimiento rígido de grupos enlazados, `--structural-copy` la copia estructural por plantilla con mutación por pérdida de enlace y `--extended` la química extendida con D trivalente y carga útil (ver [docs/modelo.md](docs/modelo.md)); ninguna se activa por defecto y no alteran la trayectoria ni los hashes de los mundos existentes. Las copias estructurales y la química extendida son mecanismos diseñados, no evidencia de emergencia espontánea. El CSV de métricas añade al final `d_sites,charge,cycles,branched` y contadores de eventos (`branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites`).
 
-## Escenarios guiados
+## Escenarios guiados y universo experimental
 
 | # | Escenario | Qué observar |
 |---|---|---|
@@ -176,8 +183,28 @@ Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por 
 | 4 | Difusión térmica | Bandas de calor que se suavizan con corrección entera; flechas de difusión y escala |
 | 5 | Copia programada con herencia y mutación | Nacimientos de R, gen de dos bits, mutaciones y linaje; control diseñado, no emergencia |
 | 6 | Mundo disperso para estudiar organización | Grupos enlazados sin R ni nacimientos; organización local que no demuestra replicación |
+| 7 | Química extendida: ramificación con D trivalente | A + B junto a un enlace forma D sin liberar calor; D con tres enlaces ramifica la red; al perder enlaces se relaja a C y carga |
+| 8 | Química extendida: carga útil y trabajo | El grupo gasta su carga al moverse (convertida en calor); D → C carga un sitio; un enlace puede pagarse con carga |
+| 9 | Universo experimental · química base | Materia dispersa 64×64 sin estructuras diseñadas; exploración libre y comparación |
+| 10 | Universo experimental · química extendida | La misma materia dispersa 64×64 con D, carga y trabajo; comparación con la base usando la misma semilla |
 
-Los escenarios son configuraciones preparadas con semilla fija para enseñar reglas concretas. No fabrican organismos ni replicación espontánea. Se puede salir de cualquiera con **Escenarios** y volver a abrir otro.
+Los ocho primeros son escenarios guiados con semilla fija y guía; los dos últimos son universos experimentales. En la pestaña **Universo experimental** del selector también puedes ajustar densidad (200/450/700 por mil), calor inicial (0/12/40), semilla (`−`/`+`) y química base o extendida, y pulsar **Crear universo** para generar un mundo 64×64 con esa configuración. Los escenarios no fabrican organismos ni replicación espontánea; la química extendida es un mecanismo diseñado y opcional.
+
+## Experimentos
+
+```sh
+python3 experiments/run.py --binary build-linux/life-sim --output experiments/results/my-run --size 48 --steps 300 --every 30 --seeds 1 2 3 4 5
+python3 experiments/summarize.py experiments/results/my-run
+python3 experiments/emergence.py --binary build-linux/life-sim --output experiments/results/my-emergence --size 48 --steps 300 --every 30 --seeds 1 2 3 4 5
+python3 experiments/collective_sensitivity.py --binary build-linux/life-sim --output experiments/results/collective_sensitivity.csv --duration 120 --seeds 1 2 3 4 5 6 7 8 9 10 --sizes 24 48 96 --substeps 1 2 4
+python3 experiments/structural_copy.py --binary build-linux/life-sim --output experiments/results/structural_copy --seeds 1 2 3 4 5 6 7 8 9 10 --steps 300
+python3 experiments/extended_chemistry.py --binary build-linux/life-sim --output experiments/results/extended_chemistry.csv --steps 300 --seeds 1 2 3 4 5 6 7 8 9 10 --sizes 48 96 --boundaries periodic closed
+python3 benchmarks/run.py --binary build-linux/life-sim --output benchmarks/results/my-machine.csv --steps 100 --repeats 3
+python3 benchmarks/ui_frames.py --binary build-linux/life-sim --output experiments/results/ui_frames.csv --frames 300
+python3 benchmarks/ui_frames.py --binary build-linux/life-sim --no-xvfb --video-driver wayland --renderer auto --output experiments/results/ui_frames_gpu.csv --frames 120
+```
+
+`extended_chemistry.py` compara base, extendida y extendida+colectivo con la misma configuración inicial y verifica el balance de carga además del de energía; su resultado exploratorio (120 corridas) está en [docs/experimentos.md](docs/experimentos.md) y no muestra ventaja adaptativa.
 
 ## Experimentos
 
@@ -205,4 +232,9 @@ La interfaz usa **Liberation Sans** (Regular y Bold), incluida en `assets/fonts/
 - [Experimentos, criterios y resultados](docs/experimentos.md)
 - [Estado, validación y pendientes](docs/estado.md)
 
-Capturas reales tomadas en X11 bajo Xvfb: `docs/capturas/`.
+Capturas reales tomadas en X11 bajo Xvfb (ventana 1360×860 salvo la compacta) con el binario actual:
+
+- [Selector · Aprendizaje guiado](docs/capturas/01-selector-escenarios.png) y [selector · Universo experimental](docs/capturas/02-selector-experimental.png)
+- [Escenario de reacción](docs/capturas/03-reaccion-paso.png), [ramificación con D](docs/capturas/04-ramificacion.png) y [carga útil](docs/capturas/05-carga.png)
+- [Difusión térmica](docs/capturas/06-difusion-calor.png) y [estructuras enlazadas](docs/capturas/07-estructuras-grupo.png)
+- [Pestaña Serie en un universo extendido](docs/capturas/08-serie.png), [ayuda](docs/capturas/09-ayuda.png) y [ventana mínima 820×560](docs/capturas/10-compacto-820x560.png)

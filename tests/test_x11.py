@@ -280,6 +280,27 @@ def main():
                 save_and_load(client, scenario1_0[1], expected_tick=0)
             finally:
                 client.close()
+
+        with tempfile.TemporaryDirectory(prefix="life-x11-lab-") as tmp:
+            tmp = pathlib.Path(tmp)
+            ref = headless("--width", "64", "--height", "64", "--density", "450",
+                           "--heat", "12", "--seed", "20260000", "--extended",
+                           "--steps", "0", "--check", cwd=tmp)
+            client = Client(xvfb, tmp, {}, [])
+            try:
+                time.sleep(0.35)
+                # Right: pestaña experimental; Tab x5: química; Enter: alternar;
+                # Tab x3: Crear universo; Enter: crear.
+                for k in ["Right", "Tab", "Tab", "Tab", "Tab", "Tab", "Return",
+                          "Tab", "Tab", "Tab", "Return"]:
+                    client.xdo("key", "--window", client.wid, k)
+                    time.sleep(0.06)
+                time.sleep(0.6)
+                client.xdo("key", "--window", client.wid, "5")  # vista Carga
+                time.sleep(0.25)
+                save_and_load(client, ref[1], expected_tick=0)
+            finally:
+                client.close()
     finally:
         xvfb.close()
     print("X11 UI integration passed")

@@ -10,7 +10,7 @@ static const LifeScenarioInfo infos[] = {
         "Mundo pequeño con componentes A, B y C libres. Solo está activo el transporte: cada componente intenta desplazarse a un sitio vacío vecino en cada paso.",
         "Sigue un componente con un clic y observa cómo cambia de posición. El número total de componentes y la masa se conservan.",
         "Usa Paso (→) para avanzar de uno en uno y pulsa un sitio para inspeccionarlo.",
-        7u, 0u, true
+        7u, 0u, true, LIFE_SCENARIO_GUIDED
     },
     {
         "reaccion",
@@ -18,7 +18,7 @@ static const LifeScenarioInfo infos[] = {
         "Parejas vecinas de A y B libres. Cuando el motor acepta la reacción, A y B se transforman en C y liberan una unidad de calor. La reacción inversa puede devolver C a A + B consumiendo calor.",
         "Avanza paso a paso y busca el aviso «A + B → C». Comprueba que la masa y la energía total no cambian.",
         "Cambia a la vista Calor (2) para ver dónde se acumula el calor liberado.",
-        11u, 0u, true
+        11u, 0u, true, LIFE_SCENARIO_GUIDED
     },
     {
         "enlaces",
@@ -26,7 +26,7 @@ static const LifeScenarioInfo infos[] = {
         "Componentes con calor disponible y algunos enlaces ya formados. Formar un enlace consume una unidad de calor; romperlo la devuelve. Los sitios enlazados no se desplazan.",
         "Cambia a la vista Estructuras (4) para ver los enlaces y los grupos conectados. Distingue la formación de la ruptura por su aviso y su efecto térmico.",
         "Los grupos enlazados son agrupaciones de componentes, no organismos.",
-        17u, 3u, true
+        17u, 3u, true, LIFE_SCENARIO_GUIDED
     },
     {
         "difusion",
@@ -34,7 +34,7 @@ static const LifeScenarioInfo infos[] = {
         "Solo está activa la difusión: el calor pasa de sitios calientes a fríos en cantidades enteras, con corrección por redondeo. No se mueve materia.",
         "Observa la escala de calor y avanza varios pasos: los extremos se suavizan y el calor total permanece constante.",
         "La vista Calor (2) muestra los intercambios aceptados con flechas discretas.",
-        23u, 1u, true
+        23u, 1u, true, LIFE_SCENARIO_GUIDED
     },
     {
         "copia",
@@ -42,7 +42,7 @@ static const LifeScenarioInfo infos[] = {
         "Control explícito: un replicante R rodeado de recursos A (calientes) y B (fríos). Cada R busca un A con gradiente local y un B vecino, consume calor y produce un descendiente con un gen de dos bits que puede mutar.",
         "Avanza paso a paso y observa los nacimientos, la línea de descendencia y las mutaciones. Es un mecanismo diseñado, no replicación espontánea.",
         "Selecciona un R para ver su identificador, progenitor y gen.",
-        31u, 0u, true
+        31u, 0u, true, LIFE_SCENARIO_GUIDED
     },
     {
         "disperso",
@@ -50,7 +50,39 @@ static const LifeScenarioInfo infos[] = {
         "Mundo grande sin replicantes R ni regla de copia. Transporte, difusión, reacciones y enlaces pueden formar grupos enlazados locales.",
         "Activa la vista Estructuras (4) tras unos pasos y compara los grupos. Los grupos enlazados no demuestran replicación espontánea.",
         "Sin R ni copia programada no hay nacimientos en este escenario.",
-        42u, 0u, true
+        42u, 0u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "ramificacion",
+        "Química extendida: ramificación con D trivalente",
+        "Junto a un enlace existente, A + B pueden formar D, un isómero trivalente que no libera calor y puede cerrar hasta tres enlaces. El racimo de la derecha ya muestra un sitio D con tres enlaces.",
+        "Avanza paso a paso: busca «A + B → D» junto al enlace y observa el racimo ramificado. Si D pierde enlaces (grado ≤ 2) se relajará a C y almacenará carga útil o liberará calor si está llena.",
+        "Vista Materia (1): C es rombo verde y D es triángulo violeta. En Estructuras (4) se ve el grado de cada sitio; la vista Carga (5) muestra la carga útil.",
+        53u, 0u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "carga",
+        "Química extendida: carga útil y trabajo",
+        "D se relaja a C y almacena una unidad de carga aprovechable. La carga financia la formación de enlaces y el movimiento activo de grupos; al usarse se disipa en calor, y nunca se convierte calor disperso en carga.",
+        "Cambia a la vista Carga (5) y avanza: observa cómo el grupo enlazado gasta su carga al moverse, cómo D → C carga un sitio y cómo un enlace puede pagarse con carga.",
+        "La carga no se difunde como el calor: es un depósito local que se degrada a calor con el tiempo.",
+        59u, 4u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "experimental-base",
+        "Universo experimental · química base",
+        "Materia dispersa en un mundo 64×64 con las reglas completas de A, B, C, enlaces, difusión, reacciones y borde periódico. Sin estructuras diseñadas ni replicantes R.",
+        "Explora libremente, cambia de vista, inspecciona grupos y guarda el resultado. Compara su evolución con la química extendida usando la misma semilla.",
+        "Puedes crear condiciones iniciales propias en la pestaña Universo experimental del selector.",
+        20260001u, 0u, true, LIFE_SCENARIO_EXPERIMENTAL
+    },
+    {
+        "experimental-extendido",
+        "Universo experimental · química extendida",
+        "Materia dispersa 64×64 con las reglas completas más la química extendida: componente D trivalente, carga útil local y su gasto en enlaces y movimiento colectivo.",
+        "Explora la formación de ramas y ciclos, observa la carga en la vista Carga (5) y compara con la química base usando la misma semilla y condiciones.",
+        "La química extendida es un modelo diseñado y opcional: no demuestra evolución ni vida por sí sola.",
+        20260002u, 0u, true, LIFE_SCENARIO_EXPERIMENTAL
     }
 };
 
@@ -97,6 +129,22 @@ static LifeConfig scenario_config(int index) {
         c.width = 48; c.height = 48; c.density = 450; c.heat = 12;
         c.mutation = 25; c.phases = LIFE_ALL; c.boundary = LIFE_PERIODIC;
         break;
+    case 6:
+        c.width = 24; c.height = 14; c.density = 0; c.heat = 0;
+        c.mutation = 0; c.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_EXTENDED;
+        break;
+    case 7:
+        c.width = 26; c.height = 16; c.density = 0; c.heat = 0;
+        c.mutation = 0; c.phases = LIFE_EXTENDED | LIFE_COLLECTIVE | LIFE_BONDS;
+        break;
+    case 8:
+        c.width = 64; c.height = 64; c.density = 450; c.heat = 12;
+        c.mutation = 25; c.phases = LIFE_ALL; c.boundary = LIFE_PERIODIC;
+        break;
+    case 9:
+        c.width = 64; c.height = 64; c.density = 450; c.heat = 12;
+        c.mutation = 25; c.phases = LIFE_ALL | LIFE_EXTENDED; c.boundary = LIFE_PERIODIC;
+        break;
     default: break;
     }
     return c;
@@ -130,7 +178,7 @@ bool life_scenario_create(LifeWorld *w, int index) {
     if (!w || index < 0 || index >= life_scenario_count()) return false;
     LifeConfig c = scenario_config(index);
     const LifeScenarioInfo *info = &infos[index];
-    if (index == 0 || index == 5)
+    if (index == 0 || index == 5 || index == 8 || index == 9)
         return life_world_create(w, &c, info->seed);
     if (!begin_empty(w, &c, info->seed)) return false;
     if (index == 1) {
@@ -176,6 +224,49 @@ bool life_scenario_create(LifeWorld *w, int index) {
         w->parent[r] = 0;
         w->born[r] = 0;
         w->history.next_id = 2;
+    } else if (index == 6) {
+        /* Left: bonded dimer catalyses A+B -> D when the free pair next to it
+           reacts. Right: an already branched group with trivalent D (degree
+           3) and a free neighbour pair to keep observing reactions/bonds. */
+        set_cell(w, 6, 8, LIFE_A, 4);
+        set_cell(w, 7, 8, LIFE_B, 4);
+        (void)life_try_bond(w, 8u * c.width + 6, LIFE_E);
+        set_cell(w, 6, 7, LIFE_A, 6);
+        set_cell(w, 7, 7, LIFE_B, 6);
+        set_cell(w, 6, 6, LIFE_C, 5);
+        set_cell(w, 5, 7, LIFE_B, 4);
+        set_cell(w, 8, 7, LIFE_A, 4);
+        /* Branched D group: D bonded west, east and north. */
+        set_cell(w, 15, 8, LIFE_D, 6);
+        set_cell(w, 14, 8, LIFE_A, 2);
+        set_cell(w, 16, 8, LIFE_B, 2);
+        set_cell(w, 15, 7, LIFE_C, 3);
+        size_t dc = (size_t)8 * c.width + 15;
+        (void)life_try_bond(w, dc, LIFE_W);
+        (void)life_try_bond(w, dc, LIFE_E);
+        (void)life_try_bond(w, dc, LIFE_N);
+        set_cell(w, 15, 9, LIFE_A, 5);
+        set_cell(w, 16, 9, LIFE_B, 5);
+        set_cell(w, 14, 9, LIFE_C, 5);
+    } else if (index == 7) {
+        /* Charged A-B dimer (moves paying charge), plus D that relaxes to C
+           and stores charge next to free components with no heat. */
+        uint32_t ax = 5, ay = 8, bx = 6;
+        set_cell(w, ax, ay, LIFE_A, 2);
+        set_cell(w, bx, ay, LIFE_B, 2);
+        (void)life_try_bond(w, (size_t)ay * c.width + ax, LIFE_E);
+        w->sites[(size_t)ay * c.width + ax].charge = 2;
+        w->sites[(size_t)ay * c.width + bx].charge = 2;
+        /* Second charged dimer near the centre. */
+        set_cell(w, 12, 8, LIFE_A, 2);
+        set_cell(w, 13, 8, LIFE_B, 2);
+        (void)life_try_bond(w, 8u * c.width + 12, LIFE_E);
+        w->sites[8u * c.width + 12].charge = 2;
+        w->sites[8u * c.width + 13].charge = 2;
+        /* D with no bonds next to free C and A with zero heat. */
+        set_cell(w, 19, 8, LIFE_D, 1);
+        set_cell(w, 19, 7, LIFE_C, 0);
+        set_cell(w, 20, 8, LIFE_A, 0);
     }
     finish_totals(w);
     return w->config.mode != LIFE_CONTROL || life_validate(w);

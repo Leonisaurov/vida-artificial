@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
     CHECK(key(SDLK_SPACE)); /* pause from the running start */
     CHECK(motion_event(200.0f,200.0f));
     CHECK(key(SDLK_1)); CHECK(key(SDLK_2)); CHECK(key(SDLK_3)); CHECK(key(SDLK_4));
+    CHECK(key(SDLK_5));
     CHECK(key(SDLK_F));
     CHECK(key(SDLK_EQUALS)); CHECK(key(SDLK_MINUS));
     SDL_Event wheel;
@@ -105,6 +106,26 @@ int main(int argc, char **argv) {
     CHECK(sc.history.tick==1 && life_hash(&sc)==life_hash(&ref) &&
           life_validate(&sc) && life_balanced(&sc));
     life_world_destroy(&sc); life_world_destroy(&ref);
+
+    /* Keyboard path to the experimental universe: Right switches tab, Tab
+       reaches the chemistry toggle and "Crear universo", Enter activates. */
+    CHECK(life_world_create(&a,&c,42));
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    CHECK(key(SDLK_RIGHT));
+    for (int i=0;i<5;++i) CHECK(key(SDLK_TAB));
+    CHECK(key(SDLK_RETURN)); /* Química: Base -> Extendida */
+    for (int i=0;i<3;++i) CHECK(key(SDLK_TAB));
+    CHECK(key(SDLK_RETURN)); /* Crear universo */
+    CHECK(quit_event());
+    LifeUiOptions lab={0};
+    lab.fps=60; lab.software=true; lab.frame_limit=0;
+    CHECK(life_ui(&a,&lab)==0);
+    CHECK(a.config.width==64 && a.config.height==64 && a.config.density==450 &&
+          a.config.heat==12 && a.config.mode==LIFE_DISPERSED &&
+          (a.config.phases & LIFE_EXTENDED) && (a.config.phases & LIFE_ALL)==LIFE_ALL);
+    CHECK(a.history.seed==20260000 && a.history.tick==0 &&
+          life_validate(&a) && life_balanced(&a) && life_totals(&a).d==0);
+    life_world_destroy(&a);
     puts("SDL input, step, pause-read-only, picker and keyboard focus tests passed");
     return 0;
 }
