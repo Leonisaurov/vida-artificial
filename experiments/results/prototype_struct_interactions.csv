@@ -1,0 +1,5 @@
+mode,fixtures,sweeps,accepted_ops,incorporations,releases,transmutes,rewires,bond_formations,conservation_failures,charge_conservation_failures,valence_violations,empty_with_bonds,symmetry_errors,capacity_violations,violating_ops,rejected_valence,type_changes,heat_delta,charge_delta,bond_count_delta,bond_sites_changed_fixtures,bond_edges_changed_fixtures,valid_conservation,valid_valence,valid_symmetry,valid_capacity,valid_all,changes_bond_graph,repeats,seconds,us_per_fixture,ops_per_second
+structural_chem_only,8,3,27,6,4,17,0,0,0,0,0,0,0,0,0,0,18,6,-4,0,0,0,1,1,1,1,1,0,100,0.559947,699.934,4821.9
+structural_chem_bond_form,8,3,25,5,4,10,0,6,0,0,0,0,0,0,0,0,14,-1,-4,6,3,3,1,1,1,1,1,1,100,0.937358,1171.698,2667.1
+structural_chem_bond_form_rewire,8,3,44,4,6,10,18,6,0,0,0,0,0,0,0,0,24,-1,-7,6,6,6,1,1,1,1,1,1,100,1.142967,1428.709,3849.6
+bond_form_only,8,3,5,0,0,0,0,5,0,0,0,0,0,0,0,0,0,-3,-2,5,3,3,1,1,1,1,1,1,100,0.479386,599.233,1043.0

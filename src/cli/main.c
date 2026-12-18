@@ -1,4 +1,5 @@
 #include "life.h"
+#include "life_track.h"
 #include "life_scenario.h"
 
 #include <errno.h>
@@ -46,6 +47,8 @@ static void usage(FILE *f) {
           "  --snapshots DIR       guardar muestras .life en un directorio existente\n"
           "  --disturb N --disturb-at T  romper hasta N enlaces antes del tick T\n"
           "  --seed-structure NAME --structure-size N  estructura inicial controlada: ring o chain\n"
+          "  --track-csv FILE      seguimiento observacional de una estructura por muestra\n"
+          "  --track-site X,Y      sitio enlazado inicial para el seguimiento (si no hay estructura sembrada)\n"
           "  --check               validar balance en cada paso\n"
           "  --profile             tiempos CPU por fase\n"
           "  --graphics-info        listar controladores SDL compilados\n"
@@ -253,6 +256,26 @@ static unsigned long peak_rss_kib(void) {
 #endif
     return 0;
 }
+static void track_header(FILE *f) {
+    fputs("tick,track_id,active,size,bonds,cycles,a,b,c,d,charge,heat,internal,energy,splits,merges,moves,family_active,primary_active\n", f);
+}
+static bool track_sample(FILE *f, const LifeTracker *tr, const LifeWorld *w) {
+    const LifeTrackInfo *cur = life_tracker_current(tr);
+    const LifeTrackInfo *prim = tr->primary_id ? life_tracker_info(tr, tr->primary_id) : NULL;
+    unsigned family_active = 0;
+    for (size_t k = 0; k < tr->info_count; ++k)
+        if (tr->infos[k].active && tr->infos[k].family) ++family_active;
+    if (cur) {
+        return fprintf(f, "%" PRIu64 ",%u,%d,%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d\n",
+            w->history.tick, cur->id, cur->active, cur->size, cur->bonds, cur->cycles,
+            cur->counts[LIFE_A], cur->counts[LIFE_B], cur->counts[LIFE_C], cur->counts[LIFE_D],
+            cur->charge, cur->heat, cur->internal, cur->energy,
+            cur->splits, cur->merges, cur->moves, family_active,
+            prim && prim->active) >= 0;
+    }
+    return fprintf(f, "%" PRIu64 ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,%u,0\n",
+                   w->history.tick, family_active) >= 0;
+}
 int main(int argc, char **argv) {
     LifeConfig c=life_default_config();
     uint64_t seed=42, steps=1000, every=100, ui_frames=0;
@@ -261,6 +284,7 @@ int main(int argc, char **argv) {
     uint64_t disturb_count=0, disturb_at=0;
     bool has_disturb=false, has_disturb_at=false;
     const char *seed_struct=NULL; uint64_t seed_size=0;
+    const char *track_csv=NULL; bool has_track_site=false; uint64_t track_x=0, track_y=0;
     bool headless=false, check=false, profile=false, config_changed=false;
     bool open_energy=false, xfer_set=false, period_set=false, sink_zone_set=false;
     bool graphics_info=false, ui_options_set=false;
@@ -269,6 +293,7 @@ int main(int argc, char **argv) {
     bool software=false;
     uint8_t *prev_type = NULL, *prev_bonds = NULL;
     bool have_prev = false;
+    FILE *f = NULL, *tf = NULL;
     for (int i=1;i<argc;++i) {
         const char *a=argv[i];
         if (!strcmp(a,"--help") || !strcmp(a,"-h")) { usage(stdout); return 0; }
@@ -332,6 +357,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(a,"--seed-structure")) {
             if (strcmp(v,"ring") && strcmp(v,"chain")) goto bad;
             seed_struct=v; config_changed=true;
+        }
+        else if (!strcmp(a,"--track-csv")) {
+            track_csv=v; config_changed=true;
+        }
+        else if (!strcmp(a,"--track-site")) {
+            unsigned tx=0, ty=0; char extra=0;
+            if (sscanf(v,"%u,%u%c",&tx,&ty,&extra)!=2) goto bad;
+            has_track_site=true; track_x=tx; track_y=ty;
         }
         else if (!strcmp(a,"--video-driver")) {
             if (!strcmp(v,"auto")) video_driver=NULL;
@@ -453,6 +486,18 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
     if (seed_struct && c.mode == LIFE_CONTROL) {
         fputs("--seed-structure requiere modo disperso\n",stderr); return 2;
     }
+    if (track_csv && !headless) {
+        fputs("--track-csv requiere --headless\n",stderr); return 2;
+    }
+    if (has_track_site && !track_csv) {
+        fputs("--track-site requiere --track-csv\n",stderr); return 2;
+    }
+    if (track_csv && seed_struct && has_track_site) {
+        fputs("--track-site no se combina con --seed-structure\n",stderr); return 2;
+    }
+    if (track_csv && !seed_struct && !has_track_site) {
+        fputs("--track-csv requiere --seed-structure o --track-site\n",stderr); return 2;
+    }
     if (load && config_changed) {
         fputs("--load no admite cambios de configuración o semilla\n",stderr); return 2;
     }
@@ -477,6 +522,27 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
         if (!life_validate(&w) || !life_balanced(&w)) {
             fputs("Estructura inicial inválida\n",stderr); return 1;
         }
+    }
+    LifeTracker tracker;
+    life_tracker_init(&tracker);
+    bool tracker_on = false;
+    if (track_csv) {
+        size_t target = SIZE_MAX;
+        if (seed_struct) {
+            for (size_t k = 0; k < w.count; ++k)
+                if (w.sites[k].bonds) { target = k; break; }
+        } else if (has_track_site && track_x < w.config.width &&
+                   track_y < w.config.height) {
+            target = (size_t)track_y * w.config.width + track_x;
+        }
+        if (target == SIZE_MAX || target >= w.count ||
+            !life_tracker_begin(&tracker, &w, target)) {
+            fputs("No se pudo iniciar el seguimiento estructural\n",stderr);
+            life_tracker_free(&tracker);
+            life_world_destroy(&w);
+            return 1;
+        }
+        tracker_on = true;
     }
     int result=0;
     if ((ui_frames || ui_options_set) && headless) {
@@ -503,7 +569,12 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
 #else
     (void)headless; (void)video_driver; (void)fps; (void)software;
 #endif
-    FILE *f=NULL;
+    if (track_csv) {
+        tf=fopen(track_csv,"w");
+        if (!tf) { perror(track_csv); result=1; life_tracker_free(&tracker); goto finish; }
+        track_header(tf);
+        if (!track_sample(tf,&tracker,&w)) { result=1; life_tracker_free(&tracker); fclose(tf); goto finish; }
+    }
     if (!snapshot(snapshots,&w)) { fputs("No se pudo guardar la muestra inicial\n",stderr); result=1; goto finish; }
     if (csv) {
         prev_type = calloc(w.count, 1);
@@ -528,8 +599,11 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
             fprintf(stderr,"Balance inválido en tick %" PRIu64 "\n",w.history.tick);
             result=1; break;
         }
+        if (tracker_on) life_tracker_advance(&tracker,&w);
         if (done%every==0 || done==steps) {
-            if ((f && !sample(f,&w,prev_type,prev_bonds,&have_prev)) || !snapshot(snapshots,&w)) {
+            if ((tf && !track_sample(tf,&tracker,&w)) ||
+                (f && !sample(f,&w,prev_type,prev_bonds,&have_prev)) ||
+                !snapshot(snapshots,&w)) {
                 fputs("No se pudo escribir la muestra\n",stderr); result=1; break;
             }
         }
@@ -551,6 +625,8 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
 close_csv:
     if (f && fclose(f)!=0) { perror("CSV"); result=1; }
 finish:
+    if (tf && fclose(tf)!=0) { perror("track CSV"); result=1; }
+    life_tracker_free(&tracker);
     free(prev_type); free(prev_bonds);
     if (!result && save && !life_save(&w,save)) { fprintf(stderr,"No se pudo guardar %s\n",save); result=1; }
     life_world_destroy(&w);

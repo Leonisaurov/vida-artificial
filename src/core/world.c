@@ -309,8 +309,9 @@ bool life_try_reaction(LifeWorld *w, size_t i, unsigned d) {
    valence limits:
    - incorporation: bonded A (or B) + adjacent free complementary B (or A)
      -> bonded C + 1 heat (energy: 3+1 = 3+1).
-   - release: bonded C with degree <= 1 and charge > 0 -> bonded A (or B) +
-     adjacent free B (or A), consuming 1 charge (internal rises by 1).
+   - release: bonded C with degree <= 1 and charge > 0 -> bonded A +
+     adjacent free B (orientation independent), consuming 1 charge
+     (internal rises by 1).
    - transmutation: bonded site and adjacent free chemical component exchange
      their types when the new type supports the existing bond degree; types,
      mass, atoms, internal energy and bonds are all preserved.
@@ -345,11 +346,11 @@ bool life_try_structural(LifeWorld *w, size_t i, unsigned d) {
     if (a->type == LIFE_C && b->type == LIFE_EMPTY) {
         if (degree(a->bonds) > life_types[LIFE_A].valence || !a->charge)
             return false;
-        /* Orientation only selects which side of the edge receives A or B;
-           both outcomes preserve the C inventory (mass 2, a1, b1). */
-        bool split_east_west = (d == LIFE_E || d == LIFE_W);
-        uint8_t new_a = (uint8_t)(split_east_west ? LIFE_B : LIFE_A);
-        uint8_t free_type = (uint8_t)(split_east_west ? LIFE_A : LIFE_B);
+        /* Rotation/reflection invariant convention: the bonded site keeps A
+           and the newly freed neighbour receives B. Direction no longer
+           selects the outcome, so rotated/reflected fixtures agree. */
+        uint8_t new_a = (uint8_t)LIFE_A;
+        uint8_t free_type = (uint8_t)LIFE_B;
         a->type = new_a;
         b->type = free_type;
         --a->charge;

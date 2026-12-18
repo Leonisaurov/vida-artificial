@@ -59,7 +59,9 @@ for token in ("focus_cycle_buttons", "SDLK_TAB", "focus_keyboard", "focus_card",
               "SDLK_5", "BTN_GRAPH_MODE", "graph_absolute", "group_ident_stable",
               "Identidad", "Química útil", "contador científico",
               "Reservorio externo", "Aristas de frontera", "energía externa",
-              "compartimentos", "LIFE_EVENT_SUPPLY"):
+              "compartimentos", "LIFE_EVENT_SUPPLY", "draw_tracker_panel",
+              "LIFE_TRACK_SPLIT", "LIFE_TRACK_MERGE", "Historial observado",
+              "BTN_TAB_TRACK", "draw_tracker_markers"):
     if token not in source:
         raise SystemExit(f"missing UI token: {token}")
 if "outline_rect(app, ring, COL_TEXT" not in source:

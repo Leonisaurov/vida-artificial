@@ -1,4 +1,5 @@
 #include "life.h"
+#include "life_track.h"
 #include "life_scenario.h"
 
 #include <inttypes.h>
@@ -1998,6 +1999,175 @@ static void test_periodic_regions(void) {
     life_world_destroy(&w);
 }
 
+
+static void test_structural_symmetry(void) {
+    /* Release must not depend on horizontal/vertical orientation: all bond and
+       open-neighbour directions give bonded A + free B and conserve totals. */
+    LifeConfig c = small(); c.width = 9; c.height = 9; c.density = 0;
+    c.heat = 0; c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_EXTENDED | LIFE_STRUCT_CHEM;
+    static const unsigned all_dirs[4] = {LIFE_N, LIFE_E, LIFE_S, LIFE_W};
+    LifeWorld w = {0};
+    for (unsigned bi = 0; bi < 4; ++bi) {
+        for (unsigned ri = 0; ri < 4; ++ri) {
+            unsigned bd = all_dirs[bi], rd = all_dirs[ri];
+            if (bd == rd) continue;
+            CHECK(life_world_create(&w, &c, 100u + bi * 4u + ri));
+            size_t i = (size_t)4 * 9 + 4;
+            w.sites[i] = (LifeSite){.type = LIFE_C, .heat = 0, .charge = 1};
+            size_t bn = 0, rn = 0;
+            CHECK(life_neighbor(&w, i, bd, &bn));
+            CHECK(life_neighbor(&w, i, rd, &rn));
+            w.sites[bn] = (LifeSite){.type = LIFE_C, .heat = 0};
+            CHECK(life_try_bond(&w, i, bd));
+            w.sites[i].charge = 1; /* bond formation may have spent the initial charge */
+            reset_totals(&w);
+            LifeTotals t0 = life_totals(&w);
+            CHECK(life_validate(&w) && life_balanced(&w));
+            CHECK(life_try_structural(&w, i, rd));
+            CHECK(w.sites[i].type == LIFE_A && w.sites[rn].type == LIFE_B);
+            CHECK(w.sites[i].bonds == (uint8_t)bd && w.sites[i].charge == 0);
+            LifeTotals t1 = life_totals(&w);
+            CHECK(t1.mass == t0.mass && t1.a == t0.a && t1.b == t0.b &&
+                  t1.energy == t0.energy);
+            CHECK(life_validate(&w) && life_balanced(&w));
+            life_world_destroy(&w);
+        }
+    }
+    /* Charge is site-local in non-carried transformations: consuming a free
+       B with charge leaves the charge at that coordinate (now empty), while
+       total energy and charge are preserved. Release into an empty charged
+       site leaves that site's charge there and spends one unit at bonded C. */
+    CHECK(life_world_create(&w, &c, 120));
+    size_t i = (size_t)3 * 9 + 3, free_b = i + 1;
+    w.sites[i] = (LifeSite){.type = LIFE_A, .heat = 1};
+    w.sites[i - 9] = (LifeSite){.type = LIFE_C, .heat = 0};
+    w.sites[free_b] = (LifeSite){.type = LIFE_B, .heat = 0, .charge = 2};
+    CHECK(life_try_bond(&w, i, LIFE_N));
+    reset_totals(&w);
+    LifeTotals t0 = life_totals(&w);
+    CHECK(life_try_structural(&w, i, LIFE_E));
+    CHECK(w.sites[i].type == LIFE_C && w.sites[free_b].type == LIFE_EMPTY &&
+          w.sites[free_b].charge == 2);
+    LifeTotals t1 = life_totals(&w);
+    CHECK(t1.energy == t0.energy && t1.charge == t0.charge &&
+          life_validate(&w) && life_balanced(&w));
+    life_world_destroy(&w);
+}
+
+static void test_structure_tracking(void) {
+    /* Instrumentation-only identity tracking across composition change,
+       growth, split, merge, rigid movement and loss. */
+    LifeConfig c = small(); c.width = 14; c.height = 9; c.density = 0;
+    c.heat = 0; c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = 0; /* frozen world: tests mutate controlled sites directly */
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 301));
+    size_t y = 4, x0 = 2;
+    for (size_t k = 0; k < 4; ++k)
+        w.sites[y * 14 + x0 + k] = (LifeSite){.type = LIFE_C, .heat = 0};
+    for (size_t k = 0; k < 3; ++k) {
+        w.sites[y * 14 + x0 + k].bonds |= LIFE_E;
+        w.sites[y * 14 + x0 + k + 1].bonds |= LIFE_W;
+    }
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeTracker tr;
+    life_tracker_init(&tr);
+    size_t mid = y * 14 + x0 + 1;
+    CHECK(life_tracker_begin(&tr, &w, mid));
+    CHECK(tr.active && tr.primary_id == 1 && tr.info_count == 1);
+    const LifeTrackInfo *cur = life_tracker_current(&tr);
+    CHECK(cur && cur->size == 4 && cur->bonds == 3 && cur->counts[LIFE_C] == 4);
+    CHECK(!life_tracker_begin(&tr, &w, 0)); /* non-bonded site rejected */
+    /* Same state at a new tick keeps the identity and does not alter world. */
+    ++w.history.tick;
+    uint64_t hash_before = life_hash(&w);
+    CHECK(life_tracker_advance(&tr, &w));
+    cur = life_tracker_current(&tr);
+    CHECK(cur && cur->id == 1 && cur->size == 4);
+    CHECK(life_hash(&w) == hash_before);
+    /* Composition change on the same bonded sites keeps identity. */
+    size_t end = y * 14 + x0 + 3;
+    w.sites[end].type = LIFE_A;
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    cur = life_tracker_current(&tr);
+    CHECK(cur && cur->id == 1 && cur->counts[LIFE_A] == 1 &&
+          cur->counts[LIFE_C] == 3);
+    LifeTrackLog logs[16];
+    size_t nl = life_tracker_log_recent(&tr, logs, 16);
+    CHECK(nl >= 2 && logs[nl - 1].kind == LIFE_TRACK_CHANGE);
+    /* Growth: attach a free C to the end, preserving valence. */
+    size_t add = y * 14 + x0 + 4;
+    w.sites[end].type = LIFE_C;
+    w.sites[end].heat = 1;
+    w.sites[add] = (LifeSite){.type = LIFE_C, .heat = 0};
+    CHECK(life_try_bond(&w, end, LIFE_E));
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    cur = life_tracker_current(&tr);
+    CHECK(cur && cur->id == 1 && cur->size == 5 && cur->bonds == 4);
+    nl = life_tracker_log_recent(&tr, logs, 16);
+    CHECK(logs[nl - 1].kind == LIFE_TRACK_GROW);
+    /* Split: break the middle bond -> primary keeps id, child has parent 1. */
+    CHECK(life_break_bond(&w, y * 14 + x0 + 1, LIFE_E));
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    CHECK(tr.splits_total == 1 && tr.merges_total == 0);
+    const LifeTrackInfo *child = life_tracker_info(&tr, 2);
+    CHECK(child && child->active && child->parent_id == 1 && child->root_id == 1);
+    nl = life_tracker_log_recent(&tr, logs, 16);
+    bool saw_split = false;
+    for (size_t k = 0; k < nl; ++k) if (logs[k].kind == LIFE_TRACK_SPLIT) saw_split = true;
+    CHECK(saw_split);
+    /* Merge: re-form the bond -> largest main part survives, other dies. */
+    CHECK(life_try_bond(&w, y * 14 + x0 + 1, LIFE_E));
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    CHECK(tr.merges_total == 1 && tr.splits_total == 1);
+    CHECK(life_tracker_info(&tr, 2) && !life_tracker_info(&tr, 2)->active);
+    cur = life_tracker_current(&tr);
+    CHECK(cur && cur->id == 1 && cur->active && cur->size == 5);
+    nl = life_tracker_log_recent(&tr, logs, 16);
+    bool saw_merge = false;
+    for (size_t k = 0; k < nl; ++k) if (logs[k].kind == LIFE_TRACK_MERGE) saw_merge = true;
+    CHECK(saw_merge);
+    /* Rigid movement by +4 columns: unique same-signature match keeps id. */
+    uint32_t dx = 6;
+    LifeSite moved[5];
+    for (size_t k = 0; k < 5; ++k) moved[k] = w.sites[y * 14 + x0 + k];
+    for (size_t k = 0; k < 5; ++k) w.sites[y * 14 + x0 + k] = (LifeSite){0};
+    for (size_t k = 0; k < 5; ++k) {
+        LifeSite s = moved[k];
+        s.bonds = 0;
+        if (k + 1 < 5) s.bonds |= LIFE_E;
+        if (k > 0) s.bonds |= LIFE_W;
+        w.sites[y * 14 + x0 + dx + k] = s;
+    }
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    cur = life_tracker_current(&tr);
+    CHECK(cur && cur->id == 1 && cur->moves == 1 && cur->size == 5);
+    nl = life_tracker_log_recent(&tr, logs, 16);
+    CHECK(logs[nl - 1].kind == LIFE_TRACK_MOVE);
+    /* Loss: remove all bonds -> identity lost, no current component. */
+    for (size_t k = 0; k < 5; ++k) w.sites[y * 14 + x0 + dx + k].bonds = 0;
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    CHECK(!life_tracker_current(&tr));
+    CHECK(tr.losses_total >= 1 && !tr.active);
+    nl = life_tracker_log_recent(&tr, logs, 16);
+    CHECK(logs[nl - 1].kind == LIFE_TRACK_LOST);
+    LifeTrackSample samples[8];
+    size_t ns = life_tracker_samples(&tr, samples, 8);
+    CHECK(ns >= 2 && samples[0].size == 4 && samples[1].size == 4);
+    /* The tracker never changed the world (checked above via state hash). */
+    CHECK(life_validate(&w));
+    life_tracker_free(&tr);
+    life_world_destroy(&w);
+}
+
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
     test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
@@ -2005,6 +2175,7 @@ int main(void) {
     test_open_energy(); test_compartments();
     test_external_substeps(); test_spatial_energy(); test_regions();
     test_structural_chemistry(); test_targeted_supply(); test_periodic_regions();
+    test_structural_symmetry(); test_structure_tracking();
     puts("All life tests passed");
     return 0;
 }

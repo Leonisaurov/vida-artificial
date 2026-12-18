@@ -234,6 +234,58 @@ with tempfile.TemporaryDirectory() as tmp:
         "--mode", "control", ok=False)
     run("--headless", "--width", 8, "--height", 8, "--density", 0,
         "--seed-structure", "ring", "--structure-size", "2", ok=False)
+    tracked_csv = root / "tracked.csv"
+    tracked_metrics = root / "tracked_metrics.csv"
+    plain_metrics = root / "plain_metrics.csv"
+    track_base = ["--headless", "--width", "24", "--height", "24", "--density", "0",
+                  "--heat", "0", "--mutation", "0", "--boundary", "periodic",
+                  "--seed", "1", "--steps", "40", "--every", "1", "--check",
+                  "--structural-chem", "--no-transport", "--no-diffusion",
+                  "--no-reactions", "--no-bonds", "--seed-structure", "chain",
+                  "--structure-size", "7", "--supply-targeted", "--supply-mode",
+                  "finite", "--reservoir", "60", "--supply-xfer", "16",
+                  "--supply-zone", "center", "--sink-zone", "none"]
+    run(*track_base, "--csv", tracked_metrics, "--track-csv", tracked_csv)
+    run(*track_base, "--csv", plain_metrics)
+    with tracked_csv.open(newline="") as f:
+        treader = csv.DictReader(f)
+        assert {"tick", "track_id", "active", "size", "bonds", "cycles", "a", "b",
+                "c", "d", "charge", "heat", "internal", "energy", "splits",
+                "merges", "moves", "family_active", "primary_active"} <= set(treader.fieldnames)
+        trows = list(treader)
+    assert len(trows) >= 3 and all("None" not in r for r in trows)
+    assert int(trows[0]["track_id"]) == 1 and int(trows[0]["active"]) == 1
+    assert int(trows[0]["size"]) == 7 and int(trows[0]["bonds"]) == 6
+    assert any(int(r["active"]) for r in trows)
+    for r in trows:
+        if int(r["active"]):
+            assert int(r["energy"]) == (int(r["internal"]) + int(r["heat"]) +
+                                        int(r["charge"]) + int(r["bonds"]))
+    with tracked_metrics.open(newline="") as f:
+        tracked_hash = list(csv.DictReader(f))[-1]["hash"]
+    with plain_metrics.open(newline="") as f:
+        plain_hash = list(csv.DictReader(f))[-1]["hash"]
+    assert tracked_hash == plain_hash
+    # Sembrar una estructura es un objetivo válido para el seguimiento
+    # (se elige el primer sitio enlazado).
+    run("--headless", "--width", "24", "--height", "24", "--density", "0",
+        "--seed-structure", "chain", "--structure-size", "7", "--steps", "2",
+        "--track-csv", root / "seeded_track.csv")
+    # Sin objetivo no se puede iniciar el seguimiento.
+    run("--headless", "--width", "24", "--height", "24", "--density", "0",
+        "--track-csv", root / "bad_track.csv", ok=False)
+    # Un sitio vacío o sin enlaces no es una agrupación.
+    run("--headless", "--width", "24", "--height", "24", "--density", "0",
+        "--track-site", "2,2", "--track-csv", root / "bad_track.csv", ok=False)
+    # Coordenadas fuera del mundo también se rechazan.
+    run("--headless", "--width", "24", "--height", "24", "--density", "0",
+        "--track-site", "99,2", "--track-csv", root / "bad_track.csv", ok=False)
+    # --track-site exige --track-csv y --track-csv exige --headless.
+    run("--headless", "--width", "24", "--height", "24", "--density", "0",
+        "--track-site", "2,2", ok=False)
+    run("--headless", "--width", "24", "--height", "24", "--density", "0",
+        "--seed-structure", "chain", "--structure-size", "7",
+        "--track-site", "2,2", "--track-csv", root / "bad_track.csv", ok=False)
     run("--headless", "--supply-zone", "bogus", ok=False)
     run("--headless", "--sink-zone", "bogus", ok=False)
     run("--headless", "--load", root / "open.life", "--open-energy", ok=False)

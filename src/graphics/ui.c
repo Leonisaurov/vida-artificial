@@ -1,4 +1,5 @@
 #include "life.h"
+#include "life_track.h"
 #include "life_view.h"
 #include "life_scenario.h"
 #include "life_camera.h"
@@ -30,7 +31,7 @@ typedef enum {
     BTN_PLAY = 1, BTN_STEP, BTN_RESTART, BTN_SLOW, BTN_FAST,
     BTN_SCENARIOS, BTN_HELP, BTN_PANEL, BTN_SAVE,
     BTN_VIEW0, BTN_VIEW1, BTN_VIEW2, BTN_VIEW3, BTN_VIEW4,
-    BTN_TAB_ACT, BTN_TAB_DET, BTN_TAB_GRAPH, BTN_GRAPH_MODE,
+    BTN_TAB_ACT, BTN_TAB_DET, BTN_TAB_GRAPH, BTN_TAB_TRACK, BTN_GRAPH_MODE,
     BTN_GROUP_SELECT, BTN_GROUP_CLEAR,
     BTN_PICKER_CLOSE, BTN_HELP_CLOSE, BTN_GUIDE_HIDE, BTN_GUIDE_SHOW,
     BTN_PICKER_GUIDED, BTN_PICKER_LAB, BTN_LAB_DENSITY, BTN_LAB_HEAT,
@@ -63,7 +64,7 @@ typedef struct {
     SDL_FRect lab_seed_minus, lab_seed_plus, lab_seed_display, lab_create;
     SDL_FRect lab_supply, lab_collective, lab_reorg, lab_compart, lab_spatial, lab_copy;
     SDL_FRect lab_structchem, lab_targeted;
-    SDL_FRect tab_act, tab_det, tab_graph, graph_toggle;
+    SDL_FRect tab_act, tab_det, tab_graph, tab_track, graph_toggle;
     SDL_FRect events_area, details_area;
     SDL_FRect group_btn, group_clear_btn;
     SDL_FRect guide_card, guide_hide, guide_show;
@@ -85,6 +86,14 @@ typedef struct {
     uint64_t energy, heat, charge, bonds, groups, cycles, reservoir;
     uint64_t count[LIFE_TYPE_COUNT];
 } UiSample;
+
+#define UI_TRACK_MARKS 64
+typedef struct {
+    uint8_t kind;
+    uint32_t id, other, site;
+    uint64_t tick;
+    double born;
+} TrackMark;
 
 static double now_seconds(void) {
     return (double)SDL_GetTicksNS() / 1e9;
@@ -288,7 +297,7 @@ typedef struct {
     bool lab_collective, lab_reorg, lab_compartments, lab_spatial, lab_copy;
     bool lab_structchem, lab_targeted;
     bool show_help;
-    int sidebar_tab; /* 0 activity, 1 details, 2 graphs */
+    int sidebar_tab; /* 0 activity, 1 details, 2 graphs, 3 tracked structure */
     UiSample history[UI_HISTORY_SAMPLES];
     int history_count, history_head;
     uint64_t history_last_tick;
@@ -328,6 +337,13 @@ typedef struct {
     uint32_t *group_ident_sites;
     size_t group_ident_count;
     uint64_t group_ident_since, group_ident_changes, group_ident_fp;
+    /* Observational tracking of the selected grouping (instrumentation only). */
+    LifeTracker tracker;
+    bool tracker_ready;
+    uint64_t tracker_seen_tick;
+    TrackMark track_marks[UI_TRACK_MARKS];
+    int track_mark_count;
+    int track_log_scroll;
     /* Graph scale mode: false = per-series normalized, true = shared absolute. */
     bool graph_absolute;
     bool hover_valid;
@@ -1144,6 +1160,11 @@ static void selection_click(App *app, size_t index) {
     app->sel_event_seen = false;
     set_notice(app, "");
     app->has_focus_event = false;
+    life_tracker_free(&app->tracker);
+    life_tracker_init(&app->tracker);
+    app->tracker_ready = false;
+    app->track_mark_count = 0;
+    app->track_log_scroll = 0;
 }
 static uint64_t group_fp_for_sites(const App *app, const uint32_t *sites, size_t n) {
     uint64_t h = UINT64_C(14695981039346656037);
@@ -1197,6 +1218,12 @@ static void enter_group_selection(App *app) {
     app->sel_event_seen = false;
     set_notice(app, "");
     snapshot_group_identity(app);
+    life_tracker_free(&app->tracker);
+    life_tracker_init(&app->tracker);
+    app->tracker_ready = life_tracker_begin(&app->tracker, app->world, app->sel_index);
+    app->tracker_seen_tick = app->world->history.tick;
+    app->track_mark_count = 0;
+    app->track_log_scroll = 0;
 }
 
 static void group_event_message(const LifeWorld *w, const LifeEvent *e,
@@ -1261,12 +1288,20 @@ static void refresh_selection_state(App *app, bool stepped) {
     if (!app->selected || app->sel_index >= app->world->count) return;
     const LifeWorld *w = app->world;
     if (app->group_mode) {
+        if (!w->sites[app->sel_index].bonds && app->tracker_ready) {
+            size_t next_site = 0;
+            if (life_tracker_primary_site(&app->tracker, &next_site) &&
+                next_site < w->count && w->sites[next_site].bonds) {
+                app->sel_index = next_site;
+                set_notice(app, "El grupo se desplazó o cambió de sitio: el seguimiento observacional continúa con su identidad.");
+            }
+        }
         uint32_t stamp = 0;
         size_t count = mark_connected_group(app, app->sel_index, &stamp);
         if (!w->sites[app->sel_index].bonds) {
             app->group_mode = false;
             app->sel_group_valid = false;
-            set_notice(app, "El grupo se deshizo: el sitio seleccionado ya no tiene enlaces.");
+            set_notice(app, "La estructura seguida ya no está activa: revisa su historial en la pestaña Estructura.");
         } else {
             if (app->sel_group_valid && count != app->sel_group_count) {
                 snprintf(app->sel_notice, sizeof app->sel_notice,
@@ -1286,8 +1321,15 @@ static void refresh_selection_state(App *app, bool stepped) {
                 }
                 if (!same) {
                     app->group_ident_stable = false;
-                    snprintf(app->sel_notice, sizeof app->sel_notice,
-                             "El conjunto de sitios del grupo cambió: su identidad ya no es rastrable con fiabilidad.");
+                    if (app->tracker_ready) {
+                        const LifeTrackInfo *ti = life_tracker_current(&app->tracker);
+                        snprintf(app->sel_notice, sizeof app->sel_notice,
+                                 "El conjunto de sitios cambió; el seguimiento observacional continúa (ID #%u).",
+                                 ti ? ti->id : app->tracker.primary_id);
+                    } else {
+                        snprintf(app->sel_notice, sizeof app->sel_notice,
+                                 "El conjunto de sitios del grupo cambió: identidad no rastreable.");
+                    }
                     app->sel_has_notice = true;
                 } else {
                     uint64_t fp = group_fp_for_sites(app, app->group_ident_sites,
@@ -1507,7 +1549,9 @@ static float inspector_button_y(App *app, Layout *L, float iy, float inner_w) {
     if (app->group_mode) {
         y += 2.0f * 16.0f * s + 6.0f * s; /* group description */
         if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
-        y += 6.0f * 19.0f * s + 8.0f * s;
+        /* La pestaña Estructura usa un inspector compacto para dejar espacio
+           a las gráficas individuales y al historial observado. */
+        y += (app->sidebar_tab == 3 ? 3.0f : 11.0f) * 19.0f * s + 8.0f * s;
         return y;
     }
     unsigned t = app->sel_index < w->count ? w->sites[app->sel_index].type : 0;
@@ -1526,6 +1570,10 @@ static float inspector_needed_height(App *app, float inner_w) {
     if (app->group_mode) {
         y += 2.0f * 16.0f * s + 6.0f * s;
         if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
+        if (app->sidebar_tab == 3) {
+            y += 3.0f * 19.0f * s + 8.0f * s + 26.0f * s + 8.0f * s;
+            return y + 4.0f * s;
+        }
         y += 11.0f * 19.0f * s + 8.0f * s + 26.0f * s + 8.0f * s;
         y += 2.0f * 13.5f * s + 4.0f * s;
         return y + 4.0f * s;
@@ -1673,7 +1721,8 @@ static void compute_layout(App *app, Layout *L) {
         layout_button(app, L, BTN_PANEL, oc, "Ocultar",
                       "Plegar el panel lateral", "", false, false, false);
         float iy = y + title_h + 6.0f * s;
-        float max_h = (L->panel.h - 2.0f * L->pad) * 0.60f;
+        float max_h = (L->panel.h - 2.0f * L->pad) *
+                      (app->sidebar_tab == 3 ? 0.32f : 0.60f);
         float need = inspector_needed_height(app, inner_w);
         L->inspector_h = minf(need, max_h);
         if (L->inspector_h < 80.0f * s) L->inspector_h = 80.0f * s;
@@ -1681,16 +1730,19 @@ static void compute_layout(App *app, Layout *L) {
         L->tabs_y = tabs_y;
         float tab_h = 28.0f * s;
         float tgap = 3.0f * s;
-        float tab_w = (inner_w - 2.0f * tgap) / 3.0f;
+        float tab_w = (inner_w - 3.0f * tgap) / 4.0f;
         L->tab_act = (SDL_FRect){xpad, tabs_y, tab_w, tab_h};
         L->tab_det = (SDL_FRect){xpad + tab_w + tgap, tabs_y, tab_w, tab_h};
         L->tab_graph = (SDL_FRect){xpad + 2.0f * (tab_w + tgap), tabs_y, tab_w, tab_h};
+        L->tab_track = (SDL_FRect){xpad + 3.0f * (tab_w + tgap), tabs_y, tab_w, tab_h};
         layout_button(app, L, BTN_TAB_ACT, L->tab_act, "Actividad",
                       "Historial reciente de sucesos aceptados por el motor", "", app->sidebar_tab == 0, false, true);
         layout_button(app, L, BTN_TAB_DET, L->tab_det, "Detalles",
                       "Valores técnicos del estado simulado", "", app->sidebar_tab == 1, false, true);
         layout_button(app, L, BTN_TAB_GRAPH, L->tab_graph, "Serie",
                       "Gráficas de poblaciones, organización y energía a lo largo del tiempo", "", app->sidebar_tab == 2, false, true);
+        layout_button(app, L, BTN_TAB_TRACK, L->tab_track, "Estructura",
+                      "Seguimiento observacional de la estructura seleccionada: tamaño, composición, energía y transiciones", "", app->sidebar_tab == 3, false, true);
         float cy = tabs_y + tab_h + 8.0f * s;
         float ch = L->panel.y + L->panel.h - L->pad - cy;
         if (ch < 10.0f * s) ch = 10.0f * s;
@@ -1969,6 +2021,12 @@ static void reset_after_world_change(App *app, bool fit) {
     app->group_ident_stable = false;
     app->group_ident_since = 0;
     app->group_ident_changes = 0;
+    life_tracker_free(&app->tracker);
+    life_tracker_init(&app->tracker);
+    app->tracker_ready = false;
+    app->tracker_seen_tick = 0;
+    app->track_mark_count = 0;
+    app->track_log_scroll = 0;
     app->drawn_tick = UINT64_MAX;
     app->palette_valid = false;
     app->texture_dirty = true;
@@ -2167,6 +2225,34 @@ static bool set_view(App *app, LifeView view) {
     }
     return true;
 }
+static void tracker_mark_push(App *app, const LifeTrackLog *lg, double now) {
+    if (lg->kind != LIFE_TRACK_SPLIT && lg->kind != LIFE_TRACK_MERGE) return;
+    if (app->track_mark_count >= UI_TRACK_MARKS) {
+        memmove(&app->track_marks[0], &app->track_marks[1],
+                (size_t)(UI_TRACK_MARKS - 1) * sizeof app->track_marks[0]);
+        app->track_mark_count = UI_TRACK_MARKS - 1;
+    }
+    TrackMark *m = &app->track_marks[app->track_mark_count++];
+    m->kind = lg->kind;
+    m->id = lg->id;
+    m->other = lg->other;
+    m->site = lg->site;
+    m->tick = lg->tick;
+    m->born = now;
+}
+static void tracker_advance_ui(App *app) {
+    if (!app->tracker_ready || !app->world) return;
+    uint64_t tick = app->world->history.tick;
+    if (!life_tracker_advance(&app->tracker, app->world)) return;
+    LifeTrackLog logs[LIFE_TRACK_LOG_MAX];
+    size_t n = life_tracker_log_recent(&app->tracker, logs, LIFE_TRACK_LOG_MAX);
+    double now = now_seconds();
+    for (size_t k = 0; k < n; ++k) {
+        if (logs[k].tick <= app->tracker_seen_tick || logs[k].tick > tick) continue;
+        tracker_mark_push(app, &logs[k], now);
+    }
+    app->tracker_seen_tick = tick;
+}
 static void step_single(App *app) {
     app->sel_event_seen = false;
     if (!life_step(app->world, NULL)) {
@@ -2174,6 +2260,7 @@ static void step_single(App *app) {
         app->paused = true;
         return;
     }
+    tracker_advance_ui(app);
     poll_events(app, true);
     refresh_selection_state(app, true);
     history_record(app);
@@ -2189,6 +2276,7 @@ static void run_steps(App *app, unsigned *done) {
             app->accumulator = 0;
             break;
         }
+        tracker_advance_ui(app);
         app->accumulator -= 1.0;
         ++steps;
     }
@@ -3014,6 +3102,40 @@ static void draw_world_effects(App *app, Layout *L, double now) {
     }
     if (app->has_focus_event) draw_event_effect(app, L, &app->focus_event, 1.0f, true, true);
 }
+static void draw_tracker_markers(App *app, Layout *L, double now) {
+    (void)L;
+    if (app->track_mark_count <= 0 || !app->world) return;
+    float s = (float)app->scale;
+    float side = (float)app->cam.scale;
+    for (int i = 0; i < app->track_mark_count; ++i) {
+        const TrackMark *m = &app->track_marks[i];
+        if (m->site >= app->world->count) continue;
+        float alpha = 1.0f;
+        if (!app->paused) {
+            double age = now - m->born;
+            if (age >= 4.0) continue;
+            alpha = clampf(1.0f - (float)(age / 4.0), 0.0f, 1.0f);
+        }
+        SDL_FRect cell;
+        site_cell_rect(app, m->site, &cell);
+        float cx = cell.x + cell.w * 0.5f, cy = cell.y + cell.h * 0.5f;
+        bool split = m->kind == LIFE_TRACK_SPLIT;
+        SDL_Color col = split ? COL_PINK : COL_ORANGE;
+        draw_sprite(app, 4, cx, cy, side * 1.65f, col, (unsigned)(alpha * 235.0f));
+        if (split)
+            draw_line_thick(app, cx - side * 0.55f, cy, cx + side * 0.55f, cy,
+                            col, maxf(1.5f, side * 0.12f));
+        else
+            draw_line_thick(app, cx, cy - side * 0.55f, cx, cy + side * 0.55f,
+                            col, maxf(1.5f, side * 0.12f));
+        if (side >= 12.0f && alpha > 0.2f) {
+            const char *lbl = split ? "división" : "fusión";
+            float lw = (float)text_width(app, F_SMALL, lbl);
+            draw_text(app, F_SMALL, with_alpha(col, (unsigned)(alpha * 255.0f)),
+                      cx - lw * 0.5f, cell.y - 13.0f * s, lbl);
+        }
+    }
+}
 static void draw_world(App *app, Layout *L, double now) {
     fill_rect(app, L->map.x, L->map.y, L->map.w, L->map.h, COL_CANVAS);
     SDL_Rect clip = {(int)floorf(L->map.x), (int)floorf(L->map.y),
@@ -3041,6 +3163,7 @@ static void draw_world(App *app, Layout *L, double now) {
         draw_world_shapes(app, L, x0, y0, x1, y1, side);
         draw_selection_overlays(app, L, side);
         draw_world_effects(app, L, now);
+        draw_tracker_markers(app, L, now);
         if (side >= 2.0f) {
             outline_rect(app, (SDL_FRect){wx, wy, ww, wh}, with_alpha(COL_BORDER, 200), 1.0f);
         }
@@ -3380,6 +3503,225 @@ static void draw_notice_box(App *app, float x, float y, float w) {
     draw_wrapped(app, F_SMALL, rgba(255, 236, 190, 255), x + 8.0f * s, y + 7.0f * s,
                  w - 16.0f * s, 14.0f * s, app->sel_notice, 4, true, true, NULL);
 }
+static const char *track_kind_label(uint8_t kind) {
+    switch (kind) {
+    case LIFE_TRACK_START: return "Inicio";
+    case LIFE_TRACK_GROW: return "Crecimiento";
+    case LIFE_TRACK_SHRINK: return "Reducción";
+    case LIFE_TRACK_CHANGE: return "Cambio de composición";
+    case LIFE_TRACK_SPLIT: return "División";
+    case LIFE_TRACK_MERGE: return "Fusión";
+    case LIFE_TRACK_MOVE: return "Desplazamiento";
+    case LIFE_TRACK_LOST: return "Pérdida";
+    default: return "—";
+    }
+}
+static double track_sample_field(const LifeTrackSample *sm, int field) {
+    switch (field) {
+    case 0: return (double)sm->size;
+    case 1: return (double)sm->bonds;
+    case 2: return (double)sm->cycles;
+    case 3: return (double)sm->counts[LIFE_A];
+    case 4: return (double)sm->counts[LIFE_B];
+    case 5: return (double)sm->counts[LIFE_C];
+    case 6: return (double)sm->counts[LIFE_D];
+    case 7: return (double)sm->counts[LIFE_R];
+    case 8: return (double)sm->charge;
+    case 9: return (double)sm->heat;
+    case 10: return (double)sm->internal;
+    case 11: return (double)sm->energy;
+    default: return 0.0;
+    }
+}
+static void track_graph_panel(App *app, SDL_FRect r, const char *title, const char *summary,
+                              const LifeTrackSample *samples, size_t n,
+                              const int *fields, const SDL_Color *colors, int nseries,
+                              float s) {
+    panel_rect(app, r, 6.0f * s, rgba(17, 26, 38, 255), rgba(33, 48, 66, 255));
+    float lh = 15.0f * s;
+    draw_text(app, F_SMALL, COL_MUTED, r.x + 7.0f * s, r.y + 4.0f * s, title);
+    if (summary && *summary) {
+        float sw = (float)text_width(app, F_SMALL, summary);
+        float sx = r.x + r.w - 7.0f * s - sw;
+        if (sx > r.x + 7.0f * s + (float)text_width(app, F_SMALL, title) + 8.0f * s)
+            draw_text(app, F_SMALL, COL_ACCENT, sx, r.y + 4.0f * s, summary);
+    }
+    SDL_FRect plot = {r.x + 7.0f * s, r.y + lh + 5.0f * s,
+                      r.w - 14.0f * s, r.h - lh - 12.0f * s};
+    if (plot.w < 8.0f || plot.h < 6.0f) return;
+    fill_rect(app, plot.x, plot.y, plot.w, plot.h, rgba(11, 18, 27, 255));
+    fill_rect(app, plot.x, plot.y + plot.h - 1.0f, plot.w, 1.0f, with_alpha(COL_BORDER, 140));
+    if (n < 1) return;
+    size_t start = n > 120 ? n - 120 : 0;
+    size_t m = n - start;
+    double shared_max = 0.0;
+    for (int si = 0; si < nseries; ++si)
+        for (size_t k = start; k < n; ++k) {
+            double v = track_sample_field(&samples[k], fields[si]);
+            if (v > shared_max) shared_max = v;
+        }
+    for (int si = 0; si < nseries; ++si) {
+        if (shared_max <= 0.0) break;
+        SDL_Color c = colors[si];
+        set_color(app, c);
+        int px = 0, py = 0;
+        bool have = false;
+        for (size_t j = 0; j < m; ++j) {
+            double v = track_sample_field(&samples[start + j], fields[si]);
+            float x = m > 1 ? plot.x + (float)j * plot.w / (float)(m - 1) : plot.x + plot.w * 0.5f;
+            float y = plot.y + plot.h - 1.0f - (float)(v / shared_max) * (plot.h - 2.0f);
+            int ix = (int)lroundf(x), iy = (int)lroundf(y);
+            if (have) SDL_RenderLine(app->renderer, (float)px, (float)py, (float)ix, (float)iy);
+            px = ix; py = iy; have = true;
+        }
+    }
+    if (shared_max > 0.0) {
+        char scale_lbl[96];
+        snprintf(scale_lbl, sizeof scale_lbl, "máx %.0f u.", shared_max);
+        draw_text(app, F_SMALL, COL_DIM, plot.x + 4.0f * s,
+                  plot.y + plot.h - 15.0f * s, scale_lbl);
+    }
+}
+/* Observational tracking panel: displays only derived measurements of the
+   tracked grouping, its observed transitions and individual charts. It never
+   changes the world and labels identity attribution as instrumentation. */
+static void draw_tracker_panel(App *app, Layout *L) {
+    float s = L->scale;
+    SDL_FRect area = L->events_area;
+    if (!app->tracker_ready) {
+        draw_wrapped(app, F_SMALL, COL_MUTED, area.x, area.y + 4.0f * s, area.w,
+                     16.0f * s,
+                     "Selecciona un sitio enlazado y pulsa G o «Seleccionar grupo enlazado». La pestaña Estructura seguirá esa agrupación a través de cambios de composición, crecimiento, desplazamiento, división, fusión o pérdida, sin alterar las reglas físicas.",
+                     8, true, true, NULL);
+        return;
+    }
+    const LifeTracker *tr = &app->tracker;
+    const LifeTrackInfo *cur = life_tracker_current(tr);
+    const LifeTrackInfo *prim = tr->primary_id ? life_tracker_info(tr, tr->primary_id) : NULL;
+    if (!cur && prim) cur = prim;
+    if (!cur) {
+        draw_wrapped(app, F_SMALL, COL_MUTED, area.x, area.y + 4.0f * s, area.w,
+                     16.0f * s, "El seguimiento no tiene componentes activos.", 2, true, true, NULL);
+        return;
+    }
+    float y = area.y;
+    char line[200];
+    snprintf(line, sizeof line, "Estructura seguida #%u · raíz #%u · padre #%u",
+             cur->id, cur->root_id, cur->parent_id);
+    draw_text(app, F_BOLD, COL_TEXT, area.x, y, line);
+    y += 19.0f * s;
+    if (cur->active)
+        snprintf(line, sizeof line, "%s · nace t=%u · activa en t=%" PRIu64,
+                 cur->focal ? "focal" : "emparentada", cur->birth_tick,
+                 app->world->history.tick);
+    else
+        snprintf(line, sizeof line, "inactiva · t=%u→%u · %s",
+                 cur->birth_tick, cur->end_tick,
+                 cur->merges ? "absorbida en una fusión" : "perdida o disuelta");
+    draw_wrapped(app, F_SMALL, cur->active ? COL_OK : COL_WARN, area.x, y, area.w,
+                 13.0f * s, line, 1, true, true, NULL);
+    y += 15.0f * s;
+    char val[180];
+    snprintf(val, sizeof val, "%u sitios · %u enlaces · %u ciclos",
+             cur->size, cur->bonds, cur->cycles);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Tamaño", val);
+    y += 16.0f * s;
+    snprintf(val, sizeof val, "A %u · B %u · C %u · D %u · R %u",
+             cur->counts[LIFE_A], cur->counts[LIFE_B], cur->counts[LIFE_C],
+             cur->counts[LIFE_D], cur->counts[LIFE_R]);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Composición", val);
+    y += 16.0f * s;
+    snprintf(val, sizeof val, "interna %" PRIu64 " · calor %" PRIu64 " · carga %" PRIu64 " = %" PRIu64 " u.",
+             cur->internal, cur->heat, cur->charge, cur->energy);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Energía", val);
+    y += 16.0f * s;
+    snprintf(val, sizeof val, "%u divisiones · %u fusiones · %u desplazamientos",
+             cur->splits, cur->merges, cur->moves);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Transiciones", val);
+    y += 18.0f * s;
+    draw_wrapped(app, F_SMALL, COL_DIM, area.x, y, area.w, 12.0f * s,
+                 "Identidad observacional (instrumentación): se atribuye por solapamiento de sitios persistentes; tras un desplazamiento solo se conserva si la coincidencia de firma es única. No concede ventajas ni es una propiedad física. Marcadores: anillo rosa = división, naranja = fusión (derivados de enlaces reales).",
+                 3, true, true, NULL);
+    y += 36.0f * s;
+    float remain = area.y + area.h - y;
+    if (remain < 24.0f * s) return;
+    float log_h = minf(92.0f * s, remain * 0.34f);
+    float charts_h = remain - log_h - 5.0f * s;
+    if (charts_h > 42.0f * s) {
+        LifeTrackSample smp[LIFE_TRACK_SAMPLE_MAX];
+        size_t ns = life_tracker_samples(tr, smp, LIFE_TRACK_SAMPLE_MAX);
+        float gap = 4.0f * s;
+        float ph = (charts_h - 2.0f * gap) / 3.0f;
+        int f1[3] = {0, 1, 2};
+        SDL_Color c1[3] = {COL_ACCENT, COL_OK, rgba(179, 136, 255, 255)};
+        int f2[4] = {3, 4, 5, 6};
+        SDL_Color c2[4] = {type_color(LIFE_A), type_color(LIFE_B), type_color(LIFE_C), type_color(LIFE_D)};
+        int f3[4] = {8, 9, 10, 11};
+        SDL_Color c3[4] = {rgba(94, 234, 212, 255), COL_WARN, COL_OK, COL_ACCENT};
+        char sm[96];
+        snprintf(sm, sizeof sm, "tamaño %u · enlaces %u", cur->size, cur->bonds);
+        track_graph_panel(app, (SDL_FRect){area.x, y, area.w, ph},
+                          "Estructura: tamaño y enlaces", sm, smp, ns, f1, c1, 3, s);
+        y += ph + gap;
+        snprintf(sm, sizeof sm, "A %u · B %u · C %u · D %u",
+                 cur->counts[LIFE_A], cur->counts[LIFE_B],
+                 cur->counts[LIFE_C], cur->counts[LIFE_D]);
+        track_graph_panel(app, (SDL_FRect){area.x, y, area.w, ph},
+                          "Estructura: composición", sm, smp, ns, f2, c2, 4, s);
+        y += ph + gap;
+        snprintf(sm, sizeof sm, "energía %" PRIu64 " u.", cur->energy);
+        track_graph_panel(app, (SDL_FRect){area.x, y, area.w, ph},
+                          "Estructura: energía (carga, calor, interna, total)", sm,
+                          smp, ns, f3, c3, 4, s);
+        y += ph + gap;
+    }
+    SDL_FRect logr = {area.x, y, area.w, log_h};
+    if (logr.h >= 24.0f * s) {
+        panel_rect(app, logr, 6.0f * s, rgba(17, 26, 38, 255), rgba(33, 48, 66, 255));
+        draw_text(app, F_SMALL, COL_MUTED, logr.x + 7.0f * s, logr.y + 4.0f * s,
+                  "Historial observado");
+        LifeTrackLog logs[LIFE_TRACK_LOG_MAX];
+        size_t nl = life_tracker_log_recent(tr, logs, LIFE_TRACK_LOG_MAX);
+        float row_h = 17.0f * s;
+        int visible = (int)((logr.h - 20.0f * s) / row_h);
+        if (visible < 1) visible = 1;
+        int max_scroll = nl > (size_t)visible ? (int)nl - visible : 0;
+        if (app->track_log_scroll > max_scroll) app->track_log_scroll = max_scroll;
+        if (app->track_log_scroll < 0) app->track_log_scroll = 0;
+        float ly = logr.y + 19.0f * s;
+        for (int r = 0; r < visible; ++r) {
+            int idx = (int)nl - 1 - app->track_log_scroll - r;
+            if (idx < 0) break;
+            const LifeTrackLog *lg = &logs[idx];
+            char msg[220];
+            if (lg->kind == LIFE_TRACK_SPLIT)
+                snprintf(msg, sizeof msg, "t=%" PRIu64 " División: nuevo #%u (padre #%u) · %u→%u sitios",
+                         lg->tick, lg->id, lg->other, lg->from_size, lg->to_size);
+            else if (lg->kind == LIFE_TRACK_MERGE)
+                snprintf(msg, sizeof msg, "t=%" PRIu64 " Fusión: #%u absorbe a #%u · %u sitios",
+                         lg->tick, lg->id, lg->other, lg->from_size);
+            else if (lg->kind == LIFE_TRACK_GROW || lg->kind == LIFE_TRACK_SHRINK ||
+                     lg->kind == LIFE_TRACK_CHANGE)
+                snprintf(msg, sizeof msg, "t=%" PRIu64 " %s: #%u · %u→%u sitios",
+                         lg->tick, track_kind_label(lg->kind), lg->id, lg->from_size, lg->to_size);
+            else if (lg->kind == LIFE_TRACK_MOVE)
+                snprintf(msg, sizeof msg, "t=%" PRIu64 " Desplazamiento: #%u · %u sitios",
+                         lg->tick, lg->id, lg->to_size);
+            else if (lg->kind == LIFE_TRACK_LOST)
+                snprintf(msg, sizeof msg, "t=%" PRIu64 " Pérdida: #%u · %u sitios",
+                         lg->tick, lg->id, lg->from_size);
+            else
+                snprintf(msg, sizeof msg, "t=%" PRIu64 " %s: #%u · %u sitios",
+                         lg->tick, track_kind_label(lg->kind), lg->id, lg->to_size);
+            SDL_Color col = lg->kind == LIFE_TRACK_SPLIT ? COL_PINK :
+                            lg->kind == LIFE_TRACK_MERGE ? COL_ORANGE :
+                            lg->kind == LIFE_TRACK_LOST ? COL_WARN : COL_TEXT;
+            draw_wrapped(app, F_SMALL, col, logr.x + 7.0f * s, ly, logr.w - 14.0f * s,
+                         13.0f * s, msg, 1, true, true, NULL);
+            ly += row_h;
+        }
+    }
+}
 static void draw_sidebar(App *app, Layout *L) {
     if (!app->panel_open) return;
     float s = L->scale;
@@ -3455,12 +3797,19 @@ static void draw_sidebar(App *app, Layout *L) {
             energy += links;
             uint64_t cycles = links + 1u > app->sel_group_count ?
                               links + 1u - app->sel_group_count : 0;
+            bool compact_track = app->sidebar_tab == 3;
             char val[180];
             snprintf(val, sizeof val, "%zu", app->sel_group_count);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Sitios enlazados", val); y += 19.0f * s;
             snprintf(val, sizeof val, "A %u · B %u · C %u · D %u · R %u",
                      counts[LIFE_A], counts[LIFE_B], counts[LIFE_C], counts[LIFE_D], counts[LIFE_R]);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Composición", val); y += 19.0f * s;
+            if (compact_track) {
+                snprintf(val, sizeof val, "%" PRIu64, links);
+                draw_stat_row(app, x, y, inner, 19.0f * s, "Enlaces", val); y += 19.0f * s;
+                y += 8.0f * s;
+            }
+            if (!compact_track) {
             snprintf(val, sizeof val, "%" PRIu64 " u.", heat);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Calor total", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%" PRIu64 " u.", charge);
@@ -3488,10 +3837,13 @@ static void draw_sidebar(App *app, Layout *L) {
                 draw_stat_row(app, x, y, inner, 19.0f * s, "Identidad", "no rastrable (cambió el conjunto)"); y += 19.0f * s;
                 draw_stat_row(app, x, y, inner, 19.0f * s, "Estabilidad", "—"); y += 19.0f * s;
             }
-            y += 8.0f * s;
-            y += 26.0f * s + 8.0f * s;
-            draw_wrapped(app, F_SMALL, COL_DIM, x, y, inner, 13.5f * s,
-                         "Selección de grupo: la identidad solo se declara estable mientras persiste exactamente el mismo conjunto de sitios conectados; los cambios de tipo o enlaces se cuentan aparte.", 3, true, true, NULL);
+            if (!compact_track) {
+                y += 8.0f * s;
+                y += 26.0f * s + 8.0f * s;
+                draw_wrapped(app, F_SMALL, COL_DIM, x, y, inner, 13.5f * s,
+                             "Selección de grupo: la identidad solo se declara estable mientras persiste exactamente el mismo conjunto de sitios conectados; los cambios de tipo o enlaces se cuentan aparte.", 3, true, true, NULL);
+            }
+            }
             (void)sx; (void)sy;
         } else {
             const LifeWorld *w = app->world;
@@ -3838,8 +4190,10 @@ static void draw_sidebar(App *app, Layout *L) {
                 fill_round_rect(app, (SDL_FRect){tr_x, tr_y + (tr_h - th) * tpos, 2.5f * s, th},
                                 1.0f * s, with_alpha(COL_ACCENT, 190));
             }
-        } else {
+        } else if (app->sidebar_tab == 2) {
             draw_history_graph(app, L);
+        } else {
+            draw_tracker_panel(app, L);
         }
         SDL_SetRenderClipRect(app->renderer, NULL);
     }
@@ -4129,10 +4483,10 @@ static void draw_help(App *app, Layout *L) {
             "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia. La química extendida (--extended) y las fases colectiva, de copia estructural, de reorganización, de compartimentos y de energía externa son mecanismos diseñados y opcionales. Con compartimentos, los sitios enlazados bloquean la difusión en sus aristas que no son enlace (paredes térmicas). Con energía externa, un reservorio transfiere carga útil (nunca calor) y su contabilidad se conserva junto con el mundo; con entorno espacial el suministro se restringe a una zona (amarillo) y un sumidero retira calor contabilizado como salida (turquesa); el suministro dirigido muestrea dentro de la zona y registra intentos y rechazos. La química estructural permite incorporar, liberar y transmutar composición en sitios enlazados conservando masa, átomos, energía y valencia. En Estructuras, las regiones interiores delimitadas se tiñen y contornean en violeta y las regiones que atraviesan el espacio periódico se distinguen en Detalles. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
             x1, &y1, col_w, bottom);
         help_section(app, "Controles",
-            "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–5: cambiar de vista.\nM: alternar escala absoluta/normalizada de las gráficas.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
+            "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–5: cambiar de vista.\nM: alternar escala absoluta/normalizada de las gráficas.\nT: abrir la pestaña Estructura.\nG: seguir el grupo enlazado seleccionado.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
             x2, &y2, col_w, bottom);
         help_section(app, "Selección e inspector",
-            "El clic selecciona una posición fija del mundo, no una entidad móvil. El inspector muestra tipo, masa, composición, calor, energía interna, carga, química útil, enlaces y linaje cuando corresponde. Si el componente se mueve, cambia o desaparece, aparece un aviso. En un sitio enlazado puedes seleccionar todo su grupo conectado: verás composición, energía, topología, ramas y ciclos. La identidad del grupo solo se declara estable mientras persiste exactamente el mismo conjunto de sitios; los cambios internos se cuentan aparte y los sucesos reales del grupo (incorporación, liberación, transmutación, enlaces, reorganización o intercambios energéticos) se explican en el aviso del inspector.",
+            "El clic selecciona una posición fija del mundo, no una entidad móvil. El inspector muestra tipo, masa, composición, calor, energía interna, carga, química útil, enlaces y linaje cuando corresponde. Si el componente se mueve, cambia o desaparece, aparece un aviso. En un sitio enlazado puedes seleccionar todo su grupo conectado: verás composición, energía, topología, ramas y ciclos. La pestaña Estructura (tecla T o G para seguir el grupo) muestra gráficas individuales de tamaño, composición y energía, el historial observado de divisiones, fusiones, crecimiento y pérdida, y marca divisiones (rosa) y fusiones (naranja) sobre el mapa. El seguimiento es instrumentación de solo lectura: atribuye identidad observacional por solapamiento de sitios persistentes (o firma única tras un desplazamiento) y no concede ventajas ni cambia el mundo, el hash ni el guardado; la identidad del grupo del inspector solo se declara estable mientras persiste exactamente el mismo conjunto de sitios y los cambios internos se cuentan aparte.",
             x2, &y2, col_w, bottom);
         help_section(app, "Sucesos e historial",
             "Cada operación aceptada por el motor (desplazamiento, reacción, enlace, nacimiento, difusión, intercambio) se registra en el historial reciente con tiempo, posición y balance. El mapa la resalta brevemente. Haz clic en una fila del historial para pausar y fijar el suceso en el mapa. Los efectos no inventan interacciones.",
@@ -4449,6 +4803,10 @@ static void activate_button(App *app, int id, double now, bool *clock_reset) {
         app->sidebar_tab = 2;
         history_record(app);
         break;
+    case BTN_TAB_TRACK:
+        app->sidebar_tab = 3;
+        app->track_log_scroll = 0;
+        break;
     case BTN_PICKER_GUIDED:
         app->picker_tab = 0;
         app->focus_keyboard = false;
@@ -4525,6 +4883,10 @@ static void activate_button(App *app, int id, double now, bool *clock_reset) {
         app->sel_group_valid = false;
         app->group_ident_valid = false;
         app->group_ident_stable = false;
+        life_tracker_free(&app->tracker);
+        life_tracker_init(&app->tracker);
+        app->tracker_ready = false;
+        app->track_mark_count = 0;
         app->sel_prev_type = app->world->sites[app->sel_index].type;
         app->sel_prev_heat = app->world->sites[app->sel_index].heat;
         app->sel_prev_valid = true;
@@ -4776,6 +5138,10 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
                 app->world->sites[app->sel_index].bonds)
                 enter_group_selection(app);
             break;
+        case SDLK_T:
+            app->sidebar_tab = 3;
+            app->track_log_scroll = 0;
+            break;
         case SDLK_M:
             if (app->sidebar_tab != 2) {
                 app->sidebar_tab = 2;
@@ -4824,6 +5190,9 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
             } else if (app->sidebar_tab == 0) {
                 app->event_scroll += e->wheel.y > 0 ? -1 : 1;
                 if (app->event_scroll < 0) app->event_scroll = 0;
+            } else if (app->sidebar_tab == 3) {
+                app->track_log_scroll += e->wheel.y > 0 ? -1 : 1;
+                if (app->track_log_scroll < 0) app->track_log_scroll = 0;
             }
             return;
         }
@@ -4946,6 +5315,7 @@ static void app_cleanup(App *app) {
     free(app->bfs_mark);
     free(app->bfs_queue);
     free(app->group_ident_sites);
+    life_tracker_free(&app->tracker);
 }
 
 int life_ui(LifeWorld *w, const LifeUiOptions *options) {

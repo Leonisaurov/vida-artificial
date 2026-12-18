@@ -2,7 +2,7 @@ CC ?= cc
 CPPFLAGS += -Iinclude
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic
-CORE = src/core/rng.c src/core/world.c src/core/scenario.c src/io/save.c src/graphics/view.c src/graphics/camera.c
+CORE = src/core/rng.c src/core/world.c src/core/track.c src/core/scenario.c src/io/save.c src/graphics/view.c src/graphics/camera.c
 BUILD ?= build
 SDL3 := $(shell pkg-config --exists 'sdl3 >= 3.2' 2>/dev/null && echo yes)
 SDL3_TTF := $(shell pkg-config --exists 'sdl3-ttf' 2>/dev/null && echo yes)
@@ -19,9 +19,9 @@ endif
 all: $(BUILD)/life-sim $(BUILD)/life-tests $(BUILD)/view-tests $(BUILD)/camera-tests
 $(BUILD):
 	mkdir -p $@
-$(BUILD)/life-sim: $(CORE) src/cli/main.c $(UI) include/life.h include/life_view.h include/life_scenario.h include/life_camera.h src/core/internal.h | $(BUILD)
+$(BUILD)/life-sim: $(CORE) src/cli/main.c $(UI) include/life.h include/life_track.h include/life_view.h include/life_scenario.h include/life_camera.h src/core/internal.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(UIFLAGS) $(CORE) src/cli/main.c $(UI) $(LDFLAGS) $(UILIBS) -lm -o $@
-$(BUILD)/life-tests: $(CORE) tests/test_life.c include/life.h include/life_view.h include/life_scenario.h include/life_camera.h src/core/internal.h | $(BUILD)
+$(BUILD)/life-tests: $(CORE) tests/test_life.c include/life.h include/life_track.h include/life_view.h include/life_scenario.h include/life_camera.h src/core/internal.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CORE) tests/test_life.c $(LDFLAGS) -lm -o $@
 $(BUILD)/view-tests: $(CORE) tests/test_view.c include/life_view.h include/life.h include/life_camera.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CORE) tests/test_view.c $(LDFLAGS) -lm -o $@

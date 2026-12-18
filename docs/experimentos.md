@@ -455,3 +455,56 @@ python3 experiments/maintenance.py --binary build-linux/life-sim \
 
 Lectura honesta: la estabilidad pasiva se cumple en los anillos y cadenas congelados (5/5); la perturbación produce degradación en las cinco semillas. Con enlaces activos y sin suministro, los enlaces rotos se reforman parcialmente (recuperación en 5/5) pero el anillo no vuelve a su tamaño original (mediana 24 → 13 enlaces, 24 → 19 sitios). La química estructural no actúa sin carga en la cadena (0 eventos sin suministro); con suministro dirigido aparecen incorporación, liberación y transmutación en 5/5 (recambio e intercambio 5/5) sin cambiar los enlaces netos de la cadena aislada (6 → 6), y bajo perturbación los enlaces finales siguen siendo menores que los iniciales (mediana 6 → 3) aunque 3/5 recuperan parte de los enlaces rotos y 2/5 cumplen el criterio exploratorio de mantenimiento dinámico. En mundos dispersos con suministro, tanto el mundo sembrado como el disperso sin estructura crecen de forma similar (grupos enlazados y enlaces aumentan, con crecimiento 5/5 y recambio 5/5), sin nacimientos ni `R`; el crecimiento observado no depende de la estructura sembrada y no demuestra mantenimiento ni replicación. Ninguna corrida produjo `R` ni nacimientos (0/45). Los criterios son operativos y las muestras pequeñas; no establecen autonomía, adaptación ni sostenibilidad.
 
+## Seguimiento individual, interacciones estructurales y simetría (fase 13)
+
+### Interacciones estructurales y auditoría de simetría (prototipo abstracto)
+
+`experiments/prototype_struct_interactions.py` conserva `prototype_struct_chem.py` como referencia y compara cuatro modos sobre ocho fixtures controladas (las cinco originales más tres de crecimiento/interacción con carga y calor): química estructural sola, química estructural + formación de enlaces, química estructural + formación + reorganización, y formación de enlaces sola. Cada operación aceptada verifica masa, átomos A/B, energía total (interna + calor + carga + enlaces), capacidad de carga por sitio [0, 15], valencia soportada, ausencia de vacíos con enlaces y simetría de la máscara de enlaces. La reorganización puede cambiar el grafo de enlaces por diseño y se reporta separada.
+
+```sh
+python3 experiments/prototype_struct_interactions.py \
+  --output experiments/results/prototype_struct_interactions.csv \
+  --fixtures-output experiments/results/prototype_struct_interactions_fixtures.csv \
+  --symmetry-output experiments/results/prototype_struct_interactions_symmetry.csv \
+  --repeats 100 --sweeps 3
+```
+
+| Modo | Operaciones aceptadas | Inc. / lib. / trans. / enlaces formados / rewires | Fallos conservación / carga / valencia / vacíos / simetría / capacidad | Cambia grafo | µs/fixture |
+|---|---:|---|---|---|---:|
+| `structural_chem_only` | 27 | 6 / 4 / 17 / 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 | no | ~700 |
+| `structural_chem_bond_form` | 25 | 5 / 4 / 10 / 6 / 0 | 0 / 0 / 0 / 0 / 0 / 0 | sí | ~1170 |
+| `structural_chem_bond_form_rewire` | 44 | 4 / 6 / 10 / 6 / 18 | 0 / 0 / 0 / 0 / 0 / 0 | sí | ~1430 |
+| `bond_form_only` | 5 | 0 / 0 / 0 / 5 / 0 | 0 / 0 / 0 / 0 / 0 / 0 | sí | ~600 |
+
+Los tiempos son de un prototipo Python en una máquina compartida (varían entre ejecuciones; solo indican orden de magnitud). La combinación de química + enlaces + reorganización amplía las transformaciones (incluye crecimiento/cierre de grafo y migración de enlaces) sin ninguna violación de los invariantes comprobados; no se añadió una fase nueva al motor porque la reorganización y la formación de enlaces ya existen como mecanismos separados y se conservan como referencias. La auditoría de simetría aplica la liberación en las cuatro direcciones sobre fixtures equivalentes: en todas direcciones se acepta, el sitio enlazado queda A, el vecino libre queda B, la carga baja de 1 a 0 y la energía se conserva (`release_symmetry_ok=True`). La corrección elimina la elección A/B dependiente de orientación horizontal/vertical del motor y del prototipo; los contadores del prototipo original no cambian.
+
+### Seguimiento por estructura y controles de crecimiento aislado
+
+`experiments/structure_tracking.py` usa el motor real con `--track-csv` y `--check` para medir la agrupación inicial concreta (no solo totales del mundo). Incluye controles aislados (densidad 0: el único material utilizable es la estructura sembrada) y el mundo disperso de `maintenance.py` (32×32, densidad 250, calor 8, mutación 25). Cada corrida comprueba conservación global, identidad de energía del tracker (`total = interna + calor + carga + enlaces`), capacidad de carga, consistencia de filas activas y que activar el tracker deja el hash final idéntico. 40 corridas (8 condiciones × 5 semillas):
+
+```sh
+python3 experiments/structure_tracking.py --binary build-linux/life-sim \
+  --output experiments/results/structure_tracking.csv \
+  --summary experiments/results/structure_tracking_summary.csv --seeds 1 2 3 4 5
+```
+
+| Condición | Tamaño inicio → fin (mín. tras pert.) | Enlaces inicio → fin (mín.) | Original activa | Crecimiento | Recambio de composición | Recupera enlaces / tamaño | Global enlazados inicio → fin | Hash igual con/sin tracker |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `tracked_passive_ring_frozen` | 24 → 24 (24) | 24 → 24 (24) | 5/5 | 0/5 | 0/5 | 0/0 | 24 → 24 | sí |
+| `tracked_ring_perturbed_frozen` | 24 → 21 (21) | 24 → 20 (20) | 5/5 | 0/5 | 0/5 | 0/0 | 24 → 21 | sí |
+| `tracked_ring_recovery_bonds` | 24 → 2 (2) | 24 → 1 (1) | 5/5 | 0/5 | 0/5 | 1/1 | 24 → 19 | sí |
+| `tracked_chain_chem_nosupply` | 7 → 7 (7) | 6 → 6 (6) | 5/5 | 0/5 | 0/5 | 0/0 | 7 → 7 | sí |
+| `tracked_chain_chem_supply_isolated` | 7 → 7 (7) | 6 → 6 (6) | 5/5 | 0/5 | 5/5 | 0/0 | 7 → 7 | sí |
+| `tracked_chain_maintenance_supply_perturbed` | 7 → 2 (2) | 6 → 1 (1) | 5/5 | 0/5 | 5/5 | 0/0 | 7 → 6 | sí |
+| `tracked_chain_maintenance_nosupply_perturbed` | 7 → 2 (2) | 6 → 1 (1) | 5/5 | 0/5 | 0/5 | 2/2 | 7 → 6 | sí |
+| `tracked_seed_dispersed_supply` | 7 → 4 (4) | 6 → 3 (3) | 5/5 | 0/5 | 5/5 | 0/0 | 7 → 130 | sí |
+
+Lectura honesta: el control aislado con suministro y química estructural muestra recambio de composición en 5/5 (mediana 13 pasos de cambio de composición con el mismo tamaño, 7 sitios y 6 enlaces estables, carga máxima observada mediana 52 en el grupo), pero no crecimiento del tamaño en 0/5: sin materia libre externa el grupo solo puede intercambiar/transformar sus componentes. Con enlaces activos y perturbación, el anillo original se fragmenta hasta 2 sitios y 1 enlace (mediana final) mientras el mundo conserva 19 sitios enlazados: la métrica global anterior ocultaba que la agrupación inicial casi desaparece; la “recuperación” de enlaces en 1/5 es parcial y no restaura el anillo. En la cadena con suministro y perturbación, el grupo tracked cae de 7 a 2 sitios aunque el total global de enlaces pasa de 7 a 6; el recambio 5/5 no impide la pérdida. En el mundo disperso, la cadena sembrada queda en 4 sitios y 3 enlaces mientras los sitios enlazados globales crecen de 7 a 130: el crecimiento global no proviene de la estructura inicial. La química estructural sin suministro no produce recambio (0/5). Ninguna corrida muestra crecimiento sostenido de la estructura inicial ni replicación; los resultados confirman que el mantenimiento autónomo sigue siendo una cuestión abierta y que las métricas individuales son necesarias.
+
+### Experiencia visual de seguimiento
+
+La pestaña **Estructura** se validó en Xvfb aislado con renderizador software y captura revisada (selección de cadena sembrada, `G`, `T`, un paso): muestra identidad observada `#1`, tamaño 7 / enlaces 6 / ciclos 0, composición `A 0 · B 0 · C 7 · D 0`, energía, transiciones 0, tres gráficas individuales con máximo compartido y el historial observado con cambios de composición; los marcadores de división/fusión se dibujan con anillos rosa/naranja en los sitios representativos de eventos reales del tracker. La prueba SDL añade una comprobación de que activar la pestaña y avanzar con seguimiento deja el hash idéntico y el mundo balanceado; `tests/test_cli.py` comprueba columnas, invariantes de energía/capacidad, hash idéntico y rechazos de argumentos inválidos. El inspector se compacta en esta pestaña para evitar solapamiento con las gráficas; el resto de pestañas (Actividad, Detalles, Serie) conserva su comportamiento.
+
+### Rendimiento tras el seguimiento
+
+Se ejecutó `python3 benchmarks/run.py --binary build/life-sim --output /tmp/opencode/bench_new.csv --steps 100 --repeats 3`: los 9 hashes (tamaños 64/256/512 × densidades 100/450/900 permille) coinciden exactamente con `benchmarks/results/reference.csv`. En esta máquina compartida el rendimiento observado fue ~4467/2355/3151 pasos/s para 64×64, ~246/202/226 para 256×256 y ~91/76/80 para 512×512, con RSS pico entre 4,6 y 6,7 MiB; son cifras orientativas de esta corrida (las de referencia en `reference.csv` se conservan). El tracker solo se activa explícitamente y no participa en los benchmarks por defecto.

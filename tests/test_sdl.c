@@ -25,6 +25,15 @@ static bool motion_event(float x, float y) {
     e.motion.x=x; e.motion.y=y;
     return SDL_PushEvent(&e);
 }
+static bool button_event(Uint8 type, float x, float y) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type=type;
+    e.button.button=SDL_BUTTON_LEFT;
+    e.button.down=(type==SDL_EVENT_MOUSE_BUTTON_DOWN);
+    e.button.x=x; e.button.y=y;
+    return SDL_PushEvent(&e);
+}
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     LifeConfig c=life_default_config();
@@ -127,6 +136,47 @@ int main(int argc, char **argv) {
     CHECK(a.history.seed==20260000 && a.history.tick==0 &&
           life_validate(&a) && life_balanced(&a) && life_totals(&a).d==0);
     life_world_destroy(&a);
+
+    /* Pestaña Estructura: seleccionar un grupo enlazado, activar el
+       seguimiento y avanzar un paso sin alterar el mundo ni la semilla.
+       El panel lateral queda a la derecha; el centro del mapa corresponde al
+       centro del mundo 16x16. */
+    {
+        LifeConfig tc = life_default_config();
+        tc.width = 16; tc.height = 16; tc.density = 0; tc.heat = 0;
+        tc.mutation = 0;
+        LifeWorld u = {0}, ref = {0};
+        CHECK(life_world_create(&u, &tc, 77));
+        CHECK(life_world_create(&ref, &tc, 77));
+        for (int j = 0; j < 2; ++j) {
+            LifeWorld *w = j ? &ref : &u;
+            size_t i0 = 8u * tc.width + 8u, i1 = 8u * tc.width + 9u;
+            w->sites[i0].type = LIFE_A; w->sites[i0].heat = 1;
+            w->sites[i1].type = LIFE_B;
+            CHECK(life_try_bond(w, i0, LIFE_E));
+            LifeTotals t = life_totals(w);
+            w->history.initial_energy = t.energy;
+            w->history.initial_mass = t.mass;
+            w->history.initial_a = t.a;
+            w->history.initial_b = t.b;
+            CHECK(life_validate(w) && life_balanced(w));
+        }
+        CHECK(SDL_Init(SDL_INIT_VIDEO));
+        CHECK(key(SDLK_SPACE)); /* pausa */
+        CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_DOWN, 496.0f, 457.0f));
+        CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_UP, 496.0f, 457.0f));
+        CHECK(key(SDLK_G)); /* seleccionar grupo enlazado y seguirlo */
+        CHECK(key(SDLK_T)); /* abrir pestaña Estructura */
+        CHECK(key(SDLK_RIGHT)); /* un paso con seguimiento activo */
+        CHECK(quit_event());
+        LifeUiOptions track_opt = {0};
+        track_opt.fps = 60; track_opt.software = true; track_opt.frame_limit = 4;
+        CHECK(life_ui(&u, &track_opt) == 0);
+        CHECK(life_step(&ref, NULL));
+        CHECK(u.history.tick == 1 && life_hash(&u) == life_hash(&ref) &&
+              life_validate(&u) && life_balanced(&u));
+        life_world_destroy(&u); life_world_destroy(&ref);
+    }
     puts("SDL input, step, pause-read-only, picker and keyboard focus tests passed");
     return 0;
 }

@@ -300,13 +300,12 @@ def try_current(g, x, y, bit, labels):
             g["heat"][y][x] += 1
             reconcile(g, before, "incorporate", labels)
             return True
-    # release
+    # release (orientation independent: bonded site keeps A, freed site B)
     if t1 == C and t2 == EMPTY:
         if degree(b1) <= INFO[A][4] and g["charge"][y][x] > 0:
             before = totals(g)
-            ew = bit in (E, W)
-            g["type"][y][x] = B if ew else A
-            g["type"][ny][nx] = A if ew else B
+            g["type"][y][x] = A
+            g["type"][ny][nx] = B
             g["charge"][y][x] -= 1
             reconcile(g, before, "release", labels)
             return True

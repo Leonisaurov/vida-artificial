@@ -1,0 +1,5 @@
+direction,accepted,bonded_type,free_type,expected_bonded,expected_free,charge_after,energy_conserved,symmetric
+N,1,1,2,1,2,0,1,1
+E,1,1,2,1,2,0,1,1
+S,1,1,2,1,2,0,1,1
+W,1,1,2,1,2,0,1,1
