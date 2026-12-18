@@ -1,0 +1,4 @@
+build*/
+*.life
+*.tmp.*
+__pycache__/

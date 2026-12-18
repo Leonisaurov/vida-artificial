@@ -1,0 +1,6 @@
+size=256 view=heat frames=100 reference_cpu=0.012783 palette_cpu=0.012042 checksum=422673216824
+size=256 view=energy frames=100 reference_cpu=0.021793 palette_cpu=0.012055 checksum=309598980408
+size=512 view=heat frames=100 reference_cpu=0.057088 palette_cpu=0.043725 checksum=404797310776
+size=512 view=energy frames=100 reference_cpu=0.089040 palette_cpu=0.051410 checksum=287945860920
+size=1024 view=heat frames=100 reference_cpu=0.249025 palette_cpu=0.215481 checksum=404797310776
+size=1024 view=energy frames=100 reference_cpu=0.350455 palette_cpu=0.224301 checksum=287945860920

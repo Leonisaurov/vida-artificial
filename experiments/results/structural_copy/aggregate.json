@@ -1,0 +1,108 @@
+[
+  {
+    "condition": "positive_dimer",
+    "n": 10,
+    "final_groups_values": [
+      2
+    ],
+    "copy_size_values": [
+      2
+    ],
+    "copy_formed": 10,
+    "mutated_copies": 0,
+    "exact_copies": 0,
+    "mass_median": 4.0,
+    "energy_median": 29.0
+  },
+  {
+    "condition": "positive_chain",
+    "n": 10,
+    "final_groups_values": [
+      2
+    ],
+    "copy_size_values": [
+      3
+    ],
+    "copy_formed": 10,
+    "mutated_copies": 0,
+    "exact_copies": 0,
+    "mass_median": 8.0,
+    "energy_median": 46.0
+  },
+  {
+    "condition": "control_phase_off",
+    "n": 10,
+    "final_groups_values": [
+      1
+    ],
+    "copy_size_values": [
+      0
+    ],
+    "copy_formed": 0,
+    "mutated_copies": 0,
+    "exact_copies": 0,
+    "mass_median": 4.0,
+    "energy_median": 29.0
+  },
+  {
+    "condition": "control_wrong_types",
+    "n": 10,
+    "final_groups_values": [
+      1
+    ],
+    "copy_size_values": [
+      0
+    ],
+    "copy_formed": 0,
+    "mutated_copies": 0,
+    "exact_copies": 0,
+    "mass_median": 4.0,
+    "energy_median": 29.0
+  },
+  {
+    "condition": "control_no_heat",
+    "n": 10,
+    "final_groups_values": [
+      1
+    ],
+    "copy_size_values": [
+      0
+    ],
+    "copy_formed": 0,
+    "mutated_copies": 0,
+    "exact_copies": 0,
+    "mass_median": 4.0,
+    "energy_median": 19.0
+  },
+  {
+    "condition": "control_lethal_mutation",
+    "n": 10,
+    "final_groups_values": [
+      1
+    ],
+    "copy_size_values": [
+      0
+    ],
+    "copy_formed": 0,
+    "mutated_copies": 0,
+    "exact_copies": 0,
+    "mass_median": 4.0,
+    "energy_median": 29.0
+  },
+  {
+    "condition": "mutated_chain_500",
+    "n": 10,
+    "final_groups_values": [
+      2
+    ],
+    "copy_size_values": [
+      2,
+      3
+    ],
+    "copy_formed": 10,
+    "mutated_copies": 4,
+    "exact_copies": 6,
+    "mass_median": 8.0,
+    "energy_median": 46.0
+  }
+]

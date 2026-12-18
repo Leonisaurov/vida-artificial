@@ -1,0 +1,149 @@
+#ifndef LIFE_H
+#define LIFE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define LIFE_MAX_DIM 2048u
+#define LIFE_MAX_HEAT UINT32_MAX
+#define LIFE_RULE_VERSION 1u
+
+typedef enum { LIFE_EMPTY, LIFE_A, LIFE_B, LIFE_C, LIFE_R, LIFE_TYPE_COUNT } LifeType;
+typedef enum { LIFE_DISPERSED, LIFE_CONTROL } LifeMode;
+typedef enum { LIFE_PERIODIC, LIFE_CLOSED } LifeBoundary;
+enum { LIFE_N = 1, LIFE_E = 2, LIFE_S = 4, LIFE_W = 8 };
+enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
+       LIFE_BONDS = 8, LIFE_ALL = 15,
+       /* Experimental optional phase: rigid movement of bonded groups with
+          collision rejection. Stored in the existing phases mask. */
+       LIFE_COLLECTIVE = 16,
+       /* Experimental optional phase: template-directed structural copying of
+          bonded groups from free components, with bond-loss mutation. */
+       LIFE_STRUCT_COPY = 32 };
+
+/* Instrumentation only: event log is never saved, hashed or used by rules. */
+#define LIFE_EVENT_CAPACITY 2048u
+typedef enum {
+    LIFE_EVENT_MOVE = 1,             /* index -> other; aux = moved type */
+    LIFE_EVENT_REACTION_FORWARD,     /* A + B -> C at index; other = consumed; heat +1 */
+    LIFE_EVENT_REACTION_REVERSE,     /* C -> A + B at index; other = new B; heat -1 */
+    LIFE_EVENT_BOND_FORM,            /* index-other linked; heat -1 at index */
+    LIFE_EVENT_BOND_BREAK,           /* index-other unlinked; heat +1 at lower site */
+    LIFE_EVENT_BIRTH,                /* index = child, other = parent; aux = gene; heat -1 */
+    LIFE_EVENT_DEATH,                /* index = old R now A, other = new B; heat +1 */
+    LIFE_EVENT_DIFFUSION,            /* amount heat units index -> other */
+    LIFE_EVENT_EXCHANGE_IN,          /* amount heat entered at index */
+    LIFE_EVENT_EXCHANGE_OUT,         /* amount heat left at index */
+    LIFE_EVENT_GROUP_MOVE,           /* index = origin, other = destination; amount = sites */
+    LIFE_EVENT_STRUCT_COPY           /* index = template anchor, other = copy anchor;
+                                        amount = copied sites, aux = direction */
+} LifeEventType;
+enum {
+    LIFE_EMASK_MOVE = 1u << 0, LIFE_EMASK_REACTION = 1u << 1,
+    LIFE_EMASK_BOND = 1u << 2, LIFE_EMASK_CONTROL = 1u << 3,
+    LIFE_EMASK_DIFFUSION = 1u << 4, LIFE_EMASK_EXCHANGE = 1u << 5,
+    LIFE_EMASK_COLLECTIVE = 1u << 6, LIFE_EMASK_STRUCT = 1u << 7,
+    LIFE_EMASK_ALL = 0xFFu
+};
+typedef struct {
+    uint64_t seq, tick;
+    uint32_t index, other;
+    int64_t heat_delta;   /* change of total heat in the system */
+    int64_t energy_delta; /* change of total energy in the system */
+    uint32_t amount;      /* transferred units or moved sites */
+    uint8_t type, aux;
+    uint16_t reserved;
+} LifeEvent;
+
+typedef struct {
+    uint8_t mass, a, b, internal, valence;
+} LifeTypeInfo;
+extern const LifeTypeInfo life_types[LIFE_TYPE_COUNT];
+
+typedef struct {
+    uint32_t heat;
+    uint8_t type, bonds, gene, reserved;
+} LifeSite;
+
+typedef struct {
+    uint32_t width, height, density, heat, mutation, phases, flux, substeps;
+    LifeMode mode;
+    LifeBoundary boundary;
+} LifeConfig;
+
+typedef struct { uint64_t state, inc; } LifeRng;
+typedef struct { uint64_t mass, a, b, energy, heat, bonds, replicators; } LifeTotals;
+typedef struct {
+    uint64_t tick, births, mutations, deaths, next_id;
+    uint64_t initial_energy, initial_mass, initial_a, initial_b;
+    uint64_t energy_in, energy_out;
+    uint64_t exposure[4], offspring[4];
+    uint64_t seed;
+} LifeHistory;
+typedef struct { double transport, diffusion, chemistry, bonds, control; } LifeProfile;
+
+typedef struct {
+    LifeConfig config;
+    size_t count;
+    LifeSite *sites;
+    LifeRng rng;
+    LifeHistory history;
+    /* Instrumentation, allocated only in control mode. */
+    uint64_t *lineage, *parent, *born;
+    uint8_t *snapshot;
+    /* Reusable inspection workspace. */
+    uint8_t *visited;
+    uint32_t *queue;
+    /* Optional event ring (instrumentation, allocated only when enabled). */
+    LifeEvent *events;
+    uint32_t event_head, event_count, event_mask;
+    uint64_t event_total;
+    bool events_on, in_step;
+} LifeWorld;
+
+typedef struct {
+    uint64_t groups, largest, bonded_sites;
+} LifeGroups;
+
+uint32_t life_rng_next(LifeRng *rng);
+void life_rng_seed(LifeRng *rng, uint64_t seed, uint64_t stream);
+uint32_t life_rng_bounded(LifeRng *rng, uint32_t bound);
+LifeConfig life_default_config(void);
+bool life_world_create(LifeWorld *world, const LifeConfig *config, uint64_t seed);
+bool life_world_clone(LifeWorld *destination, const LifeWorld *source);
+void life_world_destroy(LifeWorld *world);
+bool life_neighbor(const LifeWorld *world, size_t index, unsigned direction, size_t *out);
+bool life_try_bond(LifeWorld *world, size_t index, unsigned direction);
+bool life_break_bond(LifeWorld *world, size_t index, unsigned direction);
+bool life_try_reaction(LifeWorld *world, size_t index, unsigned direction);
+bool life_exchange(LifeWorld *world, size_t index, int64_t amount);
+bool life_step(LifeWorld *world, LifeProfile *profile);
+LifeTotals life_totals(const LifeWorld *world);
+bool life_validate(const LifeWorld *world);
+bool life_balanced(const LifeWorld *world);
+bool life_groups(LifeWorld *world, LifeGroups *groups);
+uint64_t life_hash(const LifeWorld *world);
+bool life_events_enable(LifeWorld *world, uint32_t mask);
+void life_events_set_mask(LifeWorld *world, uint32_t mask);
+void life_events_disable(LifeWorld *world);
+uint64_t life_events_total(const LifeWorld *world);
+size_t life_events_poll(const LifeWorld *world, uint64_t after_seq,
+                        LifeEvent *out, size_t max, uint64_t *next_seq);
+size_t life_events_recent(const LifeWorld *world, LifeEvent *out, size_t max);
+bool life_save(const LifeWorld *world, const char *path);
+bool life_load(LifeWorld *world, const char *path);
+#ifdef LIFE_SDL
+typedef struct {
+    const char *video_driver;
+    unsigned fps;
+    bool software;
+    uint64_t frame_limit;
+    const char *scenario_id; /* NULL: show selector or keep current world */
+    const char *load_path;   /* optional path for exact restart after load */
+    bool skip_picker;        /* use the current world instead of the initial selector */
+} LifeUiOptions;
+int life_graphics_info(void);
+int life_ui(LifeWorld *world, const LifeUiOptions *options);
+#endif
+#endif

@@ -1,0 +1,5 @@
+label,scenario,frames,video_driver,renderer,wall_seconds,user_seconds,sys_seconds,wall_ms_per_frame,cpu_ms_per_frame,peak_rss_kib
+xvfb-software,disperso,300,x11,software,7.3041,11.0647,0.1816,24.347,37.488,133960
+wayland-gpu-opengl,disperso,120,wayland,opengl,3.0155,0.4868,0.1692,25.129,5.467,127488
+x11-gpu-opengl,disperso,120,x11,opengl,3.3075,0.3719,0.1207,27.562,4.105,95256
+wayland-software,disperso,120,wayland,software,4.0145,2.1696,0.1236,33.454,19.11,130104

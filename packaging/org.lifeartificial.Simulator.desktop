@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Vida artificial
+Comment=Simulador de vida artificial
+Exec=life-sim
+Icon=org.lifeartificial.Simulator
+Terminal=false
+Categories=Education;Science;Simulation;
+StartupNotify=true

@@ -1,0 +1,1457 @@
+{
+  "format": 1,
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "steps": 300,
+  "phase_bit": 32,
+  "conditions": {
+    "positive_dimer": {
+      "phases": 32,
+      "mutation": 0
+    },
+    "positive_chain": {
+      "phases": 32,
+      "mutation": 0
+    },
+    "control_phase_off": {
+      "phases": 0,
+      "mutation": 0
+    },
+    "control_wrong_types": {
+      "phases": 32,
+      "mutation": 0
+    },
+    "control_no_heat": {
+      "phases": 32,
+      "mutation": 0
+    },
+    "control_lethal_mutation": {
+      "phases": 32,
+      "mutation": 1000
+    },
+    "mutated_chain_500": {
+      "phases": 32,
+      "mutation": 500
+    }
+  },
+  "criteria": {
+    "positive": "exact copy: final_groups == 2, copy_size == template size, balance valid",
+    "phase_off": "no copy: final_groups == 1",
+    "wrong_types": "no copy: final_groups == 1",
+    "no_heat": "no copy: final_groups == 1 (target initiator cannot pay the bond)",
+    "lethal_mutation_1000": "no copy: final_groups == 1 (the only bond is always skipped)",
+    "mutated_chain_500": "final copy of 3 sites (exact) or 2 sites (one bond omitted), never more than 2 groups"
+  },
+  "runs": [
+    {
+      "condition": "positive_dimer",
+      "seed": 1,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-1/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-1/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-1/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 2,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-2/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-2/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-2/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 3,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-3/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-3/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-3/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 4,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-4/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-4/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-4/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 5,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-5/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-5/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-5/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 6,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-6/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-6/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-6/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 7,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-7/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-7/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-7/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 8,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-8/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-8/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-8/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 9,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-9/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-9/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-9/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_dimer",
+      "seed": 10,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-10/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-10/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_dimer-10/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 1,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-1/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-1/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-1/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 2,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-2/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-2/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-2/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 3,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-3/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-3/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-3/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 4,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-4/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-4/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-4/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 5,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-5/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-5/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-5/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 6,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-6/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-6/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-6/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 7,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-7/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-7/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-7/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 8,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-8/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-8/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-8/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 9,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-9/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-9/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-9/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "positive_chain",
+      "seed": 10,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-10/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-10/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/positive_chain-10/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 1,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-1/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-1/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-1/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 2,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-2/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-2/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-2/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 3,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-3/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-3/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-3/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 4,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-4/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-4/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-4/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 5,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-5/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-5/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-5/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 6,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-6/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-6/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-6/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 7,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-7/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-7/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-7/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 8,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-8/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-8/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-8/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 9,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-9/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-9/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-9/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_phase_off",
+      "seed": 10,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-10/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-10/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_phase_off-10/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 1,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-1/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-1/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-1/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 2,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-2/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-2/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-2/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 3,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-3/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-3/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-3/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 4,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-4/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-4/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-4/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 5,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-5/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-5/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-5/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 6,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-6/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-6/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-6/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 7,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-7/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-7/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-7/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 8,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-8/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-8/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-8/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 9,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-9/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-9/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-9/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_wrong_types",
+      "seed": 10,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-10/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-10/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_wrong_types-10/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 1,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-1/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-1/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-1/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 2,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-2/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-2/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-2/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 3,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-3/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-3/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-3/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 4,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-4/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-4/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-4/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 5,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-5/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-5/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-5/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 6,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-6/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-6/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-6/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 7,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-7/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-7/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-7/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 8,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-8/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-8/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-8/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 9,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-9/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-9/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-9/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_no_heat",
+      "seed": 10,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-10/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-10/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_no_heat-10/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 1,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-1/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-1/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-1/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 2,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-2/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-2/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-2/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 3,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-3/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-3/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-3/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 4,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-4/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-4/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-4/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 5,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-5/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-5/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-5/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 6,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-6/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-6/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-6/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 7,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-7/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-7/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-7/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 8,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-8/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-8/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-8/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 9,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-9/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-9/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-9/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "control_lethal_mutation",
+      "seed": 10,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-10/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-10/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/control_lethal_mutation-10/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 1,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-1/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-1/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-1/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 2,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-2/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-2/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-2/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 3,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-3/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-3/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-3/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 4,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-4/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-4/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-4/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 5,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-5/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-5/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-5/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 6,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-6/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-6/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-6/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 7,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-7/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-7/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-7/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 8,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-8/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-8/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-8/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 9,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-9/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-9/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-9/frames"
+      ],
+      "returncode": 0
+    },
+    {
+      "condition": "mutated_chain_500",
+      "seed": 10,
+      "command": [
+        "/home/leonisauro/Develop/C/vida-artificial/build/life-sim",
+        "--headless",
+        "--load",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-10/fixture.life",
+        "--steps",
+        "300",
+        "--every",
+        "300",
+        "--check",
+        "--csv",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-10/metrics.csv",
+        "--snapshots",
+        "/home/leonisauro/Develop/C/vida-artificial/experiments/results/structural_copy/mutated_chain_500-10/frames"
+      ],
+      "returncode": 0
+    }
+  ]
+}

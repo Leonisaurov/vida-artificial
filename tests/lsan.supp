@@ -1,0 +1,3 @@
+# libX11 allocates an XTextProperty conversion buffer internally and does not
+# release it before SDL_Quit; it is external to this project.
+leak:_Xutf8TextListToTextProperty

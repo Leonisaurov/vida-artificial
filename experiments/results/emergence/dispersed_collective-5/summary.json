@@ -1,0 +1,30 @@
+{
+  "samples": 11,
+  "final_groups": 372,
+  "final_largest": 4,
+  "persistent_groups_total": 3010,
+  "persistent_groups_mean": 273.6363636363636,
+  "maintained_groups_total": 3010,
+  "maintained_groups_mean": 273.6363636363636,
+  "max_signature_streak_samples": 10,
+  "signature_recurrence_events": 113,
+  "replication_candidates": 2,
+  "replication_candidates_size_ge6": 0,
+  "replication_confirmed": 2,
+  "candidate_details": [
+    {
+      "tick": 210,
+      "size": 4,
+      "edges": 3,
+      "distinct_site_types": 2,
+      "overlap": 0.0
+    },
+    {
+      "tick": 210,
+      "size": 4,
+      "edges": 3,
+      "distinct_site_types": 2,
+      "overlap": 0.0
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "samples": 11,
+  "final_groups": 369,
+  "final_largest": 6,
+  "persistent_groups_total": 2813,
+  "persistent_groups_mean": 255.72727272727272,
+  "maintained_groups_total": 2813,
+  "maintained_groups_mean": 255.72727272727272,
+  "max_signature_streak_samples": 10,
+  "signature_recurrence_events": 128,
+  "replication_candidates": 0,
+  "replication_candidates_size_ge6": 0,
+  "replication_confirmed": 0,
+  "candidate_details": []
+}

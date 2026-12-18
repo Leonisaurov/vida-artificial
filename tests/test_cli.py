@@ -1,0 +1,59 @@
+import csv
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+binary = pathlib.Path(sys.argv[1]).resolve()
+
+
+def run(*args, ok=True):
+    p = subprocess.run([str(binary), *map(str, args)], text=True, capture_output=True)
+    if (p.returncode == 0) != ok:
+        raise AssertionError((p.args, p.returncode, p.stdout, p.stderr))
+    return p
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp)
+    state, final, metrics = root / "state.life", root / "final.life", root / "metrics.csv"
+    frames = root / "frames"
+    frames.mkdir()
+    base = ["--headless", "--width", 17, "--height", 19, "--seed", 42,
+            "--mode", "control", "--flux", 3, "--substeps", 4, "--check"]
+    run(*base, "--steps", 50, "--save", state)
+    run("--headless", "--load", state, "--steps", 50, "--check", "--save", final)
+    direct = root / "direct.life"
+    run(*base, "--steps", 100, "--save", direct, "--csv", metrics,
+        "--snapshots", frames, "--every", 25)
+    assert final.read_bytes() == direct.read_bytes()
+    assert len(list(frames.glob("*.life"))) == 5
+    with metrics.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert [int(r["tick"]) for r in rows] == [0, 25, 50, 75, 100]
+    assert all(None not in r and None not in r.values() for r in rows)
+    assert all(int(r["energy"]) == int(rows[0]["energy"]) + int(r["energy_in"]) - int(r["energy_out"]) for r in rows)
+    run(*base, "--steps", 20, "--disturb", 5, "--disturb-at", 10)
+    run("--headless", "--scenario", "reaccion", "--steps", 5, "--check")
+    run("--headless", "--scenario", "copia", "--steps", 6, "--check", "--save", root / "copia.life")
+    run("--headless", "--load", root / "copia.life", "--steps", 4, "--check")
+    run("--headless", "--scenario", "no-existe", ok=False)
+    run("--headless", "--scenario", "reaccion", "--width", 12, ok=False)
+    run("--headless", "--width", 24, "--height", 24, "--density", 350, "--seed", 3,
+        "--collective", "--steps", 40, "--check", "--save", root / "collective.life")
+    run("--headless", "--load", root / "collective.life", "--steps", 20, "--check")
+    run("--headless", "--width", 24, "--height", 24, "--density", 450, "--seed", 3,
+        "--structural-copy", "--steps", 60, "--check", "--save", root / "struct.life")
+    run("--headless", "--load", root / "struct.life", "--steps", 20, "--check")
+    run("--headless", "--load", state, "--seed", 1, ok=False)
+    run("--headless", "--width", 2, ok=False)
+    run("--headless", "--substeps", 3, ok=False)
+    run("--headless", "--video-driver", "x11", ok=False)
+    run("--fps", 0, ok=False)
+    run("--renderer", "invalid", ok=False)
+    run("--headless", "--disturb", 2, ok=False)
+    damaged = bytearray(state.read_bytes())
+    damaged[-1] ^= 1
+    state.write_bytes(damaged)
+    run("--headless", "--load", state, ok=False)
+print("CLI integration passed")

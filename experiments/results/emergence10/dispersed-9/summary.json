@@ -1,0 +1,17 @@
+{
+  "samples": 11,
+  "final_groups": 388,
+  "final_largest": 4,
+  "persistent_groups_total": 3044,
+  "persistent_groups_mean": 276.72727272727275,
+  "maintained_groups_total": 3044,
+  "maintained_groups_mean": 276.72727272727275,
+  "max_signature_streak_samples": 10,
+  "type_changes_mean": 854.1,
+  "bond_changes_mean": 357.9,
+  "signature_recurrence_events": 70,
+  "replication_candidates": 0,
+  "replication_candidates_size_ge6": 0,
+  "replication_confirmed": 0,
+  "candidate_details": []
+}

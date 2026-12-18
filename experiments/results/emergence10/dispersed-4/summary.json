@@ -1,0 +1,25 @@
+{
+  "samples": 11,
+  "final_groups": 344,
+  "final_largest": 5,
+  "persistent_groups_total": 2808,
+  "persistent_groups_mean": 255.27272727272728,
+  "maintained_groups_total": 2808,
+  "maintained_groups_mean": 255.27272727272728,
+  "max_signature_streak_samples": 10,
+  "type_changes_mean": 871.9,
+  "bond_changes_mean": 346.7,
+  "signature_recurrence_events": 74,
+  "replication_candidates": 1,
+  "replication_candidates_size_ge6": 0,
+  "replication_confirmed": 1,
+  "candidate_details": [
+    {
+      "tick": 270,
+      "size": 4,
+      "edges": 3,
+      "distinct_site_types": 2,
+      "overlap": 0.0
+    }
+  ]
+}

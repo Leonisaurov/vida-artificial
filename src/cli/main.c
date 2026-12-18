@@ -1,0 +1,291 @@
+#include "life.h"
+#include "life_scenario.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef LIFE_SDL
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#endif
+
+static void usage(FILE *f) {
+    fputs("life-sim [--headless] [--width N --height N --seed N]\n"
+          "  --steps N             pasos adicionales en modo sin ventana\n"
+          "  --density N           ocupación inicial, 0..1000\n"
+          "  --heat N              calor inicial máximo, 0..1000000\n"
+          "  --mode dispersed|control  --boundary periodic|closed\n"
+          "  --mutation N          probabilidad por mil en control\n"
+          "  --substeps 1|2|4       pasos por unidad de tiempo virtual\n"
+          "  --flux N              calor máximo añadido y retirado por unidad virtual\n"
+          "  --no-transport --no-diffusion --no-reactions --no-bonds\n"
+          "  --collective          añade movimiento rígido de grupos enlazados (experimental)\n"
+          "  --structural-copy     añade copia estructural por plantilla (experimental)\n"
+          "  --load FILE --save FILE  guardar/cargar trayectoria\n"
+          "  --scenario ID         escenario guiado (primeros-pasos, reaccion, enlaces,\n"
+          "                        difusion, copia, disperso)\n"
+          "  --csv FILE --every N   métricas periódicas (también inicial/final)\n"
+          "  --snapshots DIR       guardar muestras .life en un directorio existente\n"
+          "  --disturb N --disturb-at T  romper hasta N enlaces antes del tick T\n"
+          "  --check               validar balance en cada paso\n"
+          "  --profile             tiempos CPU por fase\n"
+          "  --graphics-info        listar controladores SDL compilados\n"
+          "  --video-driver auto|wayland|x11  elegir sistema de ventanas\n"
+          "  --renderer auto|software         elegir renderizador\n"
+          "  --fps N                límite de pantalla, 15..240 (60)\n"
+          "  --ui-frames N          cerrar la ventana tras N fotogramas (pruebas)\n",f);
+}
+static bool number(const char *s, uint64_t max, uint64_t *out) {
+    if (!s || !*s || *s=='-' || *s=='+') return false;
+    for (const char *p=s;*p;++p) if (*p<'0' || *p>'9') return false;
+    errno=0;
+    char *end=NULL;
+    uintmax_t v=strtoumax(s,&end,10);
+    if (errno || *end || v>max) return false;
+    *out=(uint64_t)v; return true;
+}
+static void csv_header(FILE *f) {
+    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies\n",f);
+}
+static bool sample(FILE *f, LifeWorld *w) {
+    LifeTotals t=life_totals(w);
+    LifeGroups g;
+    if (!life_groups(w,&g)) return false;
+    const LifeHistory *h=&w->history;
+    int written=fprintf(f,"%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+        ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+        ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%016" PRIx64 ,
+        h->tick,t.mass,t.a,t.b,t.energy,t.heat,t.bonds,t.replicators,g.groups,g.largest,
+        g.bonded_sites,h->births,h->mutations,h->deaths,h->energy_in,h->energy_out,life_hash(w));
+    if (written<0) return false;
+    for (unsigned g=0;g<4;++g)
+        if (fprintf(f,",%" PRIu64 ",%" PRIu64,h->exposure[g],h->offspring[g])<0) return false;
+    if (fprintf(f,",%" PRIu64,life_events_total(w))<0) return false;
+    return fputc('\n',f)!=EOF;
+}
+static bool snapshot(const char *dir, const LifeWorld *w) {
+    if (!dir) return true;
+    char path[4096];
+    int n=snprintf(path,sizeof path,"%s/%020" PRIu64 ".life",dir,w->history.tick);
+    return n>0 && (size_t)n<sizeof path && life_save(w,path);
+}
+static void disturb(LifeWorld *w, uint64_t limit) {
+    uint64_t broken=0;
+    size_t start=(size_t)(w->history.tick % w->count);
+    for (size_t k=0;k<w->count && broken<limit;++k) {
+        size_t i=(start+k)%w->count;
+        if ((w->sites[i].bonds & LIFE_E) && life_break_bond(w,i,LIFE_E)) ++broken;
+        if (broken<limit && (w->sites[i].bonds & LIFE_S) && life_break_bond(w,i,LIFE_S)) ++broken;
+    }
+    fprintf(stderr,"disturb tick=%" PRIu64 " broken=%" PRIu64 "\n",w->history.tick,broken);
+}
+static double seconds(void) {
+    struct timespec t;
+    if (timespec_get(&t,TIME_UTC)!=TIME_UTC) return 0;
+    return (double)t.tv_sec+(double)t.tv_nsec/1e9;
+}
+static uint64_t world_heap_bytes(const LifeWorld *w) {
+    uint64_t bytes=(uint64_t)w->count*sizeof *w->sites;
+    if (w->lineage) bytes+=(uint64_t)w->count*sizeof *w->lineage;
+    if (w->parent) bytes+=(uint64_t)w->count*sizeof *w->parent;
+    if (w->born) bytes+=(uint64_t)w->count*sizeof *w->born;
+    if (w->snapshot) bytes+=w->count;
+    if (w->visited) bytes+=w->count;
+    if (w->queue) bytes+=(uint64_t)w->count*sizeof *w->queue;
+    return bytes;
+}
+static unsigned long peak_rss_kib(void) {
+#ifdef __linux__
+    FILE *f=fopen("/proc/self/status","r");
+    if (f) {
+        char line[256]; unsigned long value=0;
+        while (fgets(line,sizeof line,f)) {
+            if (sscanf(line,"VmHWM: %lu kB",&value)==1) { fclose(f); return value; }
+        }
+        fclose(f);
+    }
+#endif
+    return 0;
+}
+int main(int argc, char **argv) {
+    LifeConfig c=life_default_config();
+    uint64_t seed=42, steps=1000, every=100, ui_frames=0;
+    const char *load=NULL,*save=NULL,*csv=NULL,*snapshots=NULL,*scenario=NULL;
+    int scenario_index=-1;
+    uint64_t disturb_count=0, disturb_at=0;
+    bool has_disturb=false, has_disturb_at=false;
+    bool headless=false, check=false, profile=false, config_changed=false;
+    bool graphics_info=false, ui_options_set=false;
+    const char *video_driver=NULL;
+    unsigned fps=60;
+    bool software=false;
+    for (int i=1;i<argc;++i) {
+        const char *a=argv[i];
+        if (!strcmp(a,"--help") || !strcmp(a,"-h")) { usage(stdout); return 0; }
+        if (!strcmp(a,"--graphics-info")) { graphics_info=true; continue; }
+        if (!strcmp(a,"--headless")) { headless=true; continue; }
+        if (!strcmp(a,"--check")) { check=true; continue; }
+        if (!strcmp(a,"--profile")) { profile=true; continue; }
+        if (!strcmp(a,"--collective")) {
+            c.phases |= LIFE_COLLECTIVE; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--structural-copy")) {
+            c.phases |= LIFE_STRUCT_COPY; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--no-transport") || !strcmp(a,"--no-diffusion") ||
+            !strcmp(a,"--no-reactions") || !strcmp(a,"--no-bonds")) {
+            unsigned bit=!strcmp(a,"--no-transport")?LIFE_TRANSPORT:
+                !strcmp(a,"--no-diffusion")?LIFE_DIFFUSION:
+                !strcmp(a,"--no-reactions")?LIFE_REACTIONS:LIFE_BONDS;
+            c.phases &= ~bit; config_changed=true; continue;
+        }
+        if (i+1>=argc) { fprintf(stderr,"Falta valor para %s\n",a); return 2; }
+        const char *v=argv[++i]; uint64_t n=0;
+        if (!strcmp(a,"--load")) load=v;
+        else if (!strcmp(a,"--save")) save=v;
+        else if (!strcmp(a,"--csv")) csv=v;
+        else if (!strcmp(a,"--snapshots")) snapshots=v;
+        else if (!strcmp(a,"--scenario")) {
+            scenario=v;
+            scenario_index=life_scenario_find(v);
+            if (scenario_index<0) goto bad;
+        }
+        else if (!strcmp(a,"--video-driver")) {
+            if (!strcmp(v,"auto")) video_driver=NULL;
+            else if (!strcmp(v,"wayland") || !strcmp(v,"x11")) video_driver=v;
+            else goto bad;
+            ui_options_set=true;
+        } else if (!strcmp(a,"--renderer")) {
+            if (!strcmp(v,"auto")) software=false;
+            else if (!strcmp(v,"software")) software=true;
+            else goto bad;
+            ui_options_set=true;
+        }
+        else if (!strcmp(a,"--mode")) {
+            if (!strcmp(v,"dispersed")) c.mode=LIFE_DISPERSED;
+            else if (!strcmp(v,"control")) c.mode=LIFE_CONTROL;
+            else goto bad;
+            config_changed=true;
+        } else if (!strcmp(a,"--boundary")) {
+            if (!strcmp(v,"periodic")) c.boundary=LIFE_PERIODIC;
+            else if (!strcmp(v,"closed")) c.boundary=LIFE_CLOSED;
+            else goto bad;
+            config_changed=true;
+        } else {
+            if (!number(v,UINT64_MAX,&n)) goto bad;
+            if (!strcmp(a,"--steps")) steps=n;
+            else if (!strcmp(a,"--disturb")) { disturb_count=n; has_disturb=true; }
+            else if (!strcmp(a,"--disturb-at")) { disturb_at=n; has_disturb_at=true; }
+            else if (!strcmp(a,"--every") && n) every=n;
+            else if (!strcmp(a,"--ui-frames") && n) ui_frames=n;
+            else if (!strcmp(a,"--fps") && n>=15 && n<=240) { fps=(unsigned)n; ui_options_set=true; }
+            else if (!strcmp(a,"--seed")) { seed=n; config_changed=true; }
+            else if (!strcmp(a,"--width") && n<=LIFE_MAX_DIM) { c.width=(uint32_t)n; config_changed=true; }
+            else if (!strcmp(a,"--height") && n<=LIFE_MAX_DIM) { c.height=(uint32_t)n; config_changed=true; }
+            else if (!strcmp(a,"--density") && n<=1000) { c.density=(uint32_t)n; config_changed=true; }
+            else if (!strcmp(a,"--heat") && n<=1000000) { c.heat=(uint32_t)n; config_changed=true; }
+            else if (!strcmp(a,"--mutation") && n<=1000) { c.mutation=(uint32_t)n; config_changed=true; }
+            else if (!strcmp(a,"--substeps") && (n==1 || n==2 || n==4)) { c.substeps=(uint32_t)n; config_changed=true; }
+            else if (!strcmp(a,"--flux") && n<=1000000) { c.flux=(uint32_t)n; config_changed=true; }
+            else goto bad;
+        }
+        continue;
+bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
+    }
+    if (graphics_info) {
+#ifdef LIFE_SDL
+        return life_graphics_info();
+#else
+        fputs("Este ejecutable se compiló sin SDL3. Recompile con -DLIFE_REQUIRE_SDL=ON.\n",stderr);
+        return 1;
+#endif
+    }
+    if (has_disturb != has_disturb_at) {
+        fputs("--disturb requiere --disturb-at y viceversa\n",stderr); return 2;
+    }
+    if (load && config_changed) {
+        fputs("--load no admite cambios de configuración o semilla\n",stderr); return 2;
+    }
+    if (scenario && (load || config_changed)) {
+        fputs("--scenario no admite --load ni cambios de configuración o semilla\n",stderr); return 2;
+    }
+    LifeWorld w={0};
+    bool created=scenario_index>=0 ? life_scenario_create(&w,scenario_index)
+        : load ? life_load(&w,load) : life_world_create(&w,&c,seed);
+    if (!created) {
+        fputs("No se pudo crear o cargar el mundo\n",stderr); return 1;
+    }
+    int result=0;
+    if ((ui_frames || ui_options_set) && headless) {
+        fputs("Las opciones gráficas requieren la interfaz SDL3 y una ventana.\n",stderr);
+        result=2; goto finish;
+    }
+#ifndef LIFE_SDL
+    if (ui_frames || ui_options_set) {
+        fputs("Este ejecutable no incluye SDL3\n",stderr);
+        result=2; goto finish;
+    }
+#endif
+#ifdef LIFE_SDL
+    if (!headless) {
+        if (csv || profile || check || snapshots || has_disturb) {
+            fputs("Use --headless con --csv, --profile o --check\n",stderr); result=2;
+        } else {
+            LifeUiOptions options={video_driver,fps,software,ui_frames,scenario,load,
+                                   !scenario && (config_changed || load!=NULL)};
+            result=life_ui(&w,&options);
+        }
+        goto finish;
+    }
+#else
+    (void)headless; (void)video_driver; (void)fps; (void)software;
+#endif
+    FILE *f=NULL;
+    if (!snapshot(snapshots,&w)) { fputs("No se pudo guardar la muestra inicial\n",stderr); result=1; goto finish; }
+    if (csv) {
+        if (w.config.phases & LIFE_STRUCT_COPY)
+            (void)life_events_enable(&w, LIFE_EMASK_STRUCT);
+        f=fopen(csv,"w");
+        if (!f) { perror(csv); result=1; goto finish; }
+        csv_header(f);
+        if (!sample(f,&w)) { result=1; goto close_csv; }
+    }
+    LifeProfile p={0};
+    double start=seconds();
+    uint64_t done=0;
+    for (;done<steps;) {
+        if (has_disturb && w.history.tick==disturb_at) disturb(&w,disturb_count);
+        if (!life_step(&w,profile?&p:NULL)) { result=1; break; }
+        ++done;
+        if (check && (!life_validate(&w) || !life_balanced(&w))) {
+            fprintf(stderr,"Balance inválido en tick %" PRIu64 "\n",w.history.tick);
+            result=1; break;
+        }
+        if (done%every==0 || done==steps) {
+            if ((f && !sample(f,&w)) || !snapshot(snapshots,&w)) {
+                fputs("No se pudo escribir la muestra\n",stderr); result=1; break;
+            }
+        }
+    }
+    double elapsed=seconds()-start;
+    if (!life_validate(&w) || !life_balanced(&w)) result=1;
+    LifeTotals t=life_totals(&w);
+    printf("tick=%" PRIu64 " mass=%" PRIu64 " energy=%" PRIu64
+        " replicators=%" PRIu64 " births=%" PRIu64 " hash=%016" PRIx64
+        " balanced=%s seconds=%.6f steps_per_second=%.2f\n",
+        w.history.tick,t.mass,t.energy,t.replicators,w.history.births,life_hash(&w),
+        life_balanced(&w)?"yes":"no",elapsed,elapsed>0?(double)done/elapsed:0);
+    if (profile) printf("cpu_seconds transport=%.6f diffusion=%.6f chemistry=%.6f bonds=%.6f control=%.6f\n",
+        p.transport,p.diffusion,p.chemistry,p.bonds,p.control);
+    if (profile) printf("heap_world_bytes=%" PRIu64 " rss_hwm_kib=%lu\n",
+        world_heap_bytes(&w),peak_rss_kib());
+close_csv:
+    if (f && fclose(f)!=0) { perror("CSV"); result=1; }
+finish:
+    if (!result && save && !life_save(&w,save)) { fprintf(stderr,"No se pudo guardar %s\n",save); result=1; }
+    life_world_destroy(&w);
+    return result;
+}

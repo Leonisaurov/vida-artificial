@@ -1,0 +1,697 @@
+#include "life.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <limits.h>
+
+const LifeTypeInfo life_types[LIFE_TYPE_COUNT] = {
+    {0,0,0,0,0}, {1,1,0,3,1}, {1,0,1,1,1}, {2,1,1,3,2},
+    {2,1,1,5,0}
+};
+static const unsigned dirs[4] = {LIFE_N,LIFE_E,LIFE_S,LIFE_W};
+static unsigned opposite(unsigned d) { return ((d << 2u) | (d >> 2u)) & 15u; }
+static uint32_t event_mask_for(uint8_t type) {
+    switch (type) {
+    case LIFE_EVENT_MOVE: return LIFE_EMASK_MOVE;
+    case LIFE_EVENT_REACTION_FORWARD: case LIFE_EVENT_REACTION_REVERSE: return LIFE_EMASK_REACTION;
+    case LIFE_EVENT_BOND_FORM: case LIFE_EVENT_BOND_BREAK: return LIFE_EMASK_BOND;
+    case LIFE_EVENT_BIRTH: case LIFE_EVENT_DEATH: return LIFE_EMASK_CONTROL;
+    case LIFE_EVENT_DIFFUSION: return LIFE_EMASK_DIFFUSION;
+    case LIFE_EVENT_EXCHANGE_IN: case LIFE_EVENT_EXCHANGE_OUT: return LIFE_EMASK_EXCHANGE;
+    case LIFE_EVENT_GROUP_MOVE: return LIFE_EMASK_COLLECTIVE;
+    case LIFE_EVENT_STRUCT_COPY: return LIFE_EMASK_STRUCT;
+    default: return 0;
+    }
+}
+/* Recording never draws random numbers and never touches simulated fields. */
+static void record_event(LifeWorld *w, uint8_t type, size_t index, size_t other,
+                         int64_t heat_delta, int64_t energy_delta, uint32_t amount, uint8_t aux) {
+    if (!w->events_on || !w->events || !(w->event_mask & event_mask_for(type))) return;
+    LifeEvent *e = &w->events[w->event_head];
+    e->seq = w->event_total++;
+    e->tick = w->history.tick + (w->in_step ? 1u : 0u);
+    e->index = (uint32_t)index;
+    e->other = (uint32_t)other;
+    e->heat_delta = heat_delta;
+    e->energy_delta = energy_delta;
+    e->amount = amount;
+    e->type = type;
+    e->aux = aux;
+    e->reserved = 0;
+    w->event_head = (w->event_head + 1u) % LIFE_EVENT_CAPACITY;
+    if (w->event_count < LIFE_EVENT_CAPACITY) ++w->event_count;
+}
+static unsigned degree(unsigned b) {
+    unsigned n = 0;
+    for (; b; b &= b-1u) ++n;
+    return n;
+}
+static bool config_ok(const LifeConfig *c) {
+    return c && c->width >= 3 && c->height >= 3 &&
+        c->width <= LIFE_MAX_DIM && c->height <= LIFE_MAX_DIM &&
+        c->density <= 1000 && c->mutation <= 1000 && c->heat <= 1000000 && c->flux <= 1000000 &&
+        (c->substeps == 1 || c->substeps == 2 || c->substeps == 4) &&
+        !(c->phases & ~(unsigned)(LIFE_ALL | LIFE_COLLECTIVE | LIFE_STRUCT_COPY)) &&
+        (c->mode == LIFE_DISPERSED || c->mode == LIFE_CONTROL) &&
+        (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED);
+}
+LifeConfig life_default_config(void) {
+    LifeConfig c = {256,256,450,12,25,LIFE_ALL,0,1,LIFE_DISPERSED,LIFE_PERIODIC};
+    return c;
+}
+bool life_neighbor(const LifeWorld *w, size_t i, unsigned d, size_t *out) {
+    if (!w || i >= w->count || !out) return false;
+    size_t width=w->config.width, n=w->count;
+    bool wrap=w->config.boundary == LIFE_PERIODIC;
+    switch (d) {
+    case LIFE_N:
+        if (i < width) { if (!wrap) return false; *out=n-width+i; }
+        else *out=i-width;
+        break;
+    case LIFE_S:
+        if (i >= n-width) { if (!wrap) return false; *out=i-(n-width); }
+        else *out=i+width;
+        break;
+    case LIFE_E:
+        if (i%width == width-1) { if (!wrap) return false; *out=i-(width-1); }
+        else *out=i+1;
+        break;
+    case LIFE_W:
+        if (i%width == 0) { if (!wrap) return false; *out=i+(width-1); }
+        else *out=i-1;
+        break;
+    default: return false;
+    }
+    return true;
+}
+void life_world_destroy(LifeWorld *w) {
+    if (!w) return;
+    free(w->sites); free(w->lineage); free(w->parent); free(w->born);
+    free(w->snapshot); free(w->visited); free(w->queue); free(w->events);
+    memset(w,0,sizeof *w);
+}
+/* Allocate an empty world; also used by the validated loader. */
+bool life_allocate(LifeWorld *w, const LifeConfig *c) {
+    if (!w || !config_ok(c)) return false;
+    memset(w,0,sizeof *w);
+    w->config = *c;
+    w->count = (size_t)c->width*c->height;
+    w->sites = calloc(w->count,sizeof *w->sites);
+    if (c->mode == LIFE_CONTROL) {
+        w->lineage = calloc(w->count,sizeof *w->lineage);
+        w->parent = calloc(w->count,sizeof *w->parent);
+        w->born = calloc(w->count,sizeof *w->born);
+        w->snapshot = calloc(w->count,1);
+    }
+    if (!w->sites || (c->mode == LIFE_CONTROL &&
+        (!w->lineage || !w->parent || !w->born || !w->snapshot))) {
+        life_world_destroy(w);
+        return false;
+    }
+    return true;
+}
+bool life_world_clone(LifeWorld *dst, const LifeWorld *src) {
+    if (!dst || !src || !src->sites || !life_allocate(dst, &src->config)) return false;
+    dst->rng = src->rng;
+    dst->history = src->history;
+    memcpy(dst->sites, src->sites, src->count * sizeof *dst->sites);
+    if (src->config.mode == LIFE_CONTROL) {
+        memcpy(dst->lineage, src->lineage, src->count * sizeof *dst->lineage);
+        memcpy(dst->parent, src->parent, src->count * sizeof *dst->parent);
+        memcpy(dst->born, src->born, src->count * sizeof *dst->born);
+    }
+    return true;
+}
+bool life_world_create(LifeWorld *w, const LifeConfig *c, uint64_t seed) {
+    if (!life_allocate(w,c)) return false;
+    life_rng_seed(&w->rng,seed,54);
+    w->history.seed=seed;
+    for (size_t i=0;i<w->count;++i) {
+        LifeSite *s = &w->sites[i];
+        s->heat = life_rng_bounded(&w->rng,c->heat+1u);
+        if (life_rng_bounded(&w->rng,1000) < c->density)
+            s->type = (uint8_t)(LIFE_A + life_rng_bounded(&w->rng,3));
+    }
+    if (c->mode == LIFE_CONTROL) {
+        size_t i = (size_t)(c->height/2)*c->width + c->width/2;
+        w->sites[i].type = LIFE_R;
+        w->sites[i].gene = 1;
+        w->lineage[i] = 1;
+        w->history.next_id = 2;
+    } else w->history.next_id = 1;
+    LifeTotals t = life_totals(w);
+    w->history.initial_energy = t.energy;
+    w->history.initial_mass = t.mass;
+    w->history.initial_a = t.a;
+    w->history.initial_b = t.b;
+    return true;
+}
+LifeTotals life_totals(const LifeWorld *w) {
+    LifeTotals t = {0};
+    for (size_t i=0;i<w->count;++i) {
+        LifeSite s = w->sites[i];
+        if (s.type >= LIFE_TYPE_COUNT) continue;
+        LifeTypeInfo a = life_types[s.type];
+        t.mass += a.mass; t.a += a.a; t.b += a.b;
+        t.heat += s.heat; t.energy += (uint64_t)s.heat + a.internal;
+        /* East and south count each undirected edge once. */
+        t.bonds += !!(s.bonds & LIFE_E) + !!(s.bonds & LIFE_S);
+        t.replicators += s.type == LIFE_R;
+    }
+    t.energy += t.bonds;
+    return t;
+}
+bool life_try_bond(LifeWorld *w, size_t i, unsigned d) {
+    size_t j;
+    if (!life_neighbor(w,i,d,&j)) return false;
+    LifeSite *a=&w->sites[i], *b=&w->sites[j];
+    if (!a->type || !b->type || a->type >= LIFE_TYPE_COUNT || b->type >= LIFE_TYPE_COUNT ||
+        (a->bonds & d) || degree(a->bonds) >= life_types[a->type].valence ||
+        degree(b->bonds) >= life_types[b->type].valence || !a->heat) return false;
+    --a->heat;
+    a->bonds |= (uint8_t)d;
+    b->bonds |= (uint8_t)opposite(d);
+    record_event(w, LIFE_EVENT_BOND_FORM, i, j, -1, 0, 1, (uint8_t)d);
+    return true;
+}
+bool life_break_bond(LifeWorld *w, size_t i, unsigned d) {
+    size_t j;
+    if (!life_neighbor(w,i,d,&j)) return false;
+    LifeSite *a=&w->sites[i], *b=&w->sites[j];
+    if (!(a->bonds & d) || !(b->bonds & opposite(d))) return false;
+    /* The canonical endpoint receives the released unit. */
+    LifeSite *receiver = &w->sites[i < j ? i : j];
+    if (receiver->heat == UINT32_MAX) return false;
+    ++receiver->heat;
+    a->bonds &= (uint8_t)~d;
+    b->bonds &= (uint8_t)~opposite(d);
+    record_event(w, LIFE_EVENT_BOND_BREAK, i, j, 1, 0, 1, (uint8_t)d);
+    return true;
+}
+bool life_try_reaction(LifeWorld *w, size_t i, unsigned d) {
+    size_t j;
+    if (!life_neighbor(w,i,d,&j)) return false;
+    LifeSite *a=&w->sites[i], *b=&w->sites[j];
+    if (a->bonds || b->bonds) return false;
+    if ((a->type == LIFE_A && b->type == LIFE_B) ||
+        (a->type == LIFE_B && b->type == LIFE_A)) {
+        if (a->heat == UINT32_MAX) return false;
+        a->type = LIFE_C; b->type = LIFE_EMPTY; ++a->heat;
+        record_event(w, LIFE_EVENT_REACTION_FORWARD, i, j, 1, 0, 1, (uint8_t)d);
+        return true;
+    }
+    if (a->type == LIFE_C && b->type == LIFE_EMPTY && a->heat) {
+        a->type = LIFE_A; b->type = LIFE_B; --a->heat;
+        record_event(w, LIFE_EVENT_REACTION_REVERSE, i, j, -1, 0, 1, (uint8_t)d);
+        return true;
+    }
+    return false;
+}
+bool life_exchange(LifeWorld *w, size_t i, int64_t amount) {
+    if (!w || i >= w->count) return false;
+    if (amount >= 0) {
+        uint64_t n=(uint64_t)amount;
+        if (n > UINT32_MAX-w->sites[i].heat ||
+            n > UINT64_MAX-w->history.initial_energy ||
+            w->history.energy_in > UINT64_MAX-w->history.initial_energy-n) return false;
+        w->sites[i].heat += (uint32_t)n;
+        w->history.energy_in += n;
+        record_event(w, LIFE_EVENT_EXCHANGE_IN, i, i, (int64_t)n, (int64_t)n, (uint32_t)n, 0);
+    } else {
+        uint64_t n=(uint64_t)(-(amount+1))+1u;
+        if (n > w->sites[i].heat || n > UINT64_MAX-w->history.energy_out) return false;
+        w->sites[i].heat -= (uint32_t)n;
+        w->history.energy_out += n;
+        record_event(w, LIFE_EVENT_EXCHANGE_OUT, i, i, -(int64_t)n, -(int64_t)n, (uint32_t)n, 0);
+    }
+    return true;
+}
+static void visit_transport(LifeWorld *w, size_t i) {
+    LifeSite *a=&w->sites[i];
+    if (!a->type || a->type == LIFE_R || a->bonds) return;
+    size_t j;
+    unsigned d=dirs[life_rng_bounded(&w->rng,4)];
+    if (life_neighbor(w,i,d,&j) && !w->sites[j].type) {
+        uint8_t moved=a->type;
+        w->sites[j].type = moved;
+        a->type = LIFE_EMPTY;
+        record_event(w, LIFE_EVENT_MOVE, i, j, 0, 0, 1, moved);
+    }
+}
+static void visit_diffusion(LifeWorld *w, size_t i) {
+    size_t j;
+    unsigned d=dirs[life_rng_bounded(&w->rng,4)];
+    if (!life_neighbor(w,i,d,&j)) return;
+    uint32_t a=w->sites[i].heat, b=w->sites[j].heat;
+    if (a > b) {
+        uint32_t q=(a-b)/(4u*w->config.substeps);
+        w->sites[i].heat-=q; w->sites[j].heat+=q;
+        if (q) record_event(w, LIFE_EVENT_DIFFUSION, i, j, 0, 0, q, 0);
+    } else {
+        uint32_t q=(b-a)/(4u*w->config.substeps);
+        w->sites[j].heat-=q; w->sites[i].heat+=q;
+        if (q) record_event(w, LIFE_EVENT_DIFFUSION, j, i, 0, 0, q, 0);
+    }
+}
+static void clear_lineage(LifeWorld *w, size_t i) {
+    w->lineage[i]=0; w->parent[i]=0; w->born[i]=0;
+}
+/* Active copying can use one heat unit only in a local gradient. */
+static bool copy_energy_available(const LifeWorld *w, size_t i) {
+    uint32_t heat=w->sites[i].heat;
+    if (heat < 2) return false;
+    for (unsigned k=0;k<4;++k) {
+        size_t j;
+        if (life_neighbor(w,i,dirs[k],&j) && w->sites[j].heat <= heat-2u) return true;
+    }
+    return false;
+}
+static void control_visit(LifeWorld *w, size_t i) {
+    LifeSite *p=&w->sites[i];
+    if (p->type != LIFE_R) return;
+    if (w->history.exposure[p->gene] != UINT64_MAX) ++w->history.exposure[p->gene];
+    /* A programmed decay provides turnover and releases the information cost. */
+    if (life_rng_bounded(&w->rng,128u*w->config.substeps) == 0 && p->heat < UINT32_MAX) {
+        unsigned start=life_rng_bounded(&w->rng,4);
+        for (unsigned k=0;k<4;++k) {
+            size_t j;
+            if (life_neighbor(w,i,dirs[(start+k)%4],&j) && !w->sites[j].type) {
+                p->type=LIFE_A; p->gene=0; ++p->heat;
+                w->sites[j].type=LIFE_B;
+                clear_lineage(w,i); ++w->history.deaths;
+                record_event(w, LIFE_EVENT_DEATH, i, j, 1, 0, 1, 0);
+                return;
+            }
+        }
+    }
+    if (w->history.next_id == UINT64_MAX) return;
+    if (w->config.substeps > 1 && life_rng_bounded(&w->rng,w->config.substeps)) return;
+    unsigned start=life_rng_bounded(&w->rng,4);
+    for (unsigned k=0;k<4;++k) {
+        size_t a;
+        if (!life_neighbor(w,i,dirs[(start+k)%4],&a)) continue;
+        LifeSite *sa=&w->sites[a];
+        if (sa->type != LIFE_A || sa->bonds || !copy_energy_available(w,a)) continue;
+        /* Bit 0 selects warm (>=4) or cool (<4) local resource sites. */
+        if ((sa->heat >= 4u) != ((p->gene & 1u) != 0)) continue;
+        unsigned bs=life_rng_bounded(&w->rng,4);
+        for (unsigned m=0;m<4;++m) {
+            size_t b;
+            if (!life_neighbor(w,a,dirs[(bs+m)%4],&b)) continue;
+            LifeSite *sb=&w->sites[b];
+            if (sb->type != LIFE_B || sb->bonds) continue;
+            uint8_t gene=p->gene;
+            if (life_rng_bounded(&w->rng,1000) < w->config.mutation) {
+                gene ^= (uint8_t)(1u << life_rng_bounded(&w->rng,2));
+                ++w->history.mutations;
+            }
+            sa->type=LIFE_R; sa->gene=gene; --sa->heat;
+            sb->type=LIFE_EMPTY;
+            w->lineage[a]=w->history.next_id++;
+            w->parent[a]=w->lineage[i]; w->born[a]=w->history.tick+1u;
+            ++w->history.births;
+            ++w->history.offspring[p->gene];
+            record_event(w, LIFE_EVENT_BIRTH, a, i, -1, 0, 1, gene);
+            return;
+        }
+    }
+}
+static size_t visit_index(size_t start, size_t k, size_t n, bool reverse) {
+    if (reverse) return k <= start ? start-k : n-(k-start);
+    return k < n-start ? start+k : k-(n-start);
+}
+static int compare_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+/* Optional experimental phase: a bonded group attempts a rigid one-site
+   translation. Collisions reject the whole move; heat stays in place, so
+   mass, internal energy and bonds are conserved exactly. */
+static void collective_phase(LifeWorld *w) {
+    size_t n = w->count, ww = w->config.width, wh = w->config.height;
+    if (!n) return;
+    if (!w->visited) w->visited = calloc(n, 1);
+    if (!w->queue) w->queue = malloc(n * sizeof *w->queue);
+    if (!w->visited || !w->queue) return;
+    memset(w->visited, 0, n);
+    size_t start = life_rng_bounded(&w->rng, (uint32_t)n);
+    bool reverse = life_rng_bounded(&w->rng, 2) != 0;
+    for (size_t k = 0; k < n; ++k) {
+        size_t i = visit_index(start, k, n, reverse);
+        if (w->visited[i]) continue;
+        if (!w->sites[i].bonds || !w->sites[i].type) continue;
+        /* Collect the connected group, marking it as current (2). */
+        size_t head = 0, tail = 0;
+        w->queue[tail++] = (uint32_t)i;
+        w->visited[i] = 2;
+        while (head < tail) {
+            size_t a = w->queue[head++];
+            for (unsigned q = 0; q < 4; ++q) {
+                unsigned d = dirs[q];
+                if (!(w->sites[a].bonds & d)) continue;
+                size_t b;
+                if (life_neighbor(w, a, d, &b) && !w->visited[b]) {
+                    w->visited[b] = 2;
+                    w->queue[tail++] = (uint32_t)b;
+                }
+            }
+        }
+        /* One movement opportunity per group per step. */
+        if (life_rng_bounded(&w->rng, 4) == 0) {
+            unsigned d = dirs[life_rng_bounded(&w->rng, 4)];
+            bool can = true;
+            /* Reject wrapping moves to keep the rigid translation orderable. */
+            for (size_t m = 0; m < tail && can; ++m) {
+                size_t a = w->queue[m];
+                size_t ax = a % ww, ay = a / ww;
+                if (d == LIFE_N && ay == 0) { can = false; break; }
+                if (d == LIFE_S && ay + 1 >= wh) { can = false; break; }
+                if (d == LIFE_W && ax == 0) { can = false; break; }
+                if (d == LIFE_E && ax + 1 >= ww) { can = false; break; }
+                size_t b = 0;
+                if (!life_neighbor(w, a, d, &b)) { can = false; break; }
+                /* Target must be empty or part of this same group. */
+                if (w->sites[b].type && w->visited[b] != 2) can = false;
+            }
+            if (can) {
+                qsort(w->queue, tail, sizeof *w->queue, compare_u32);
+                bool descending = (d == LIFE_E || d == LIFE_S);
+                uint32_t anchor = w->queue[0];
+                size_t anchor_idx = (size_t)anchor;
+                size_t anchor_t = anchor_idx;
+                if (life_neighbor(w, anchor_idx, d, &anchor_t)) { }
+                uint32_t anchor_target = (uint32_t)anchor_t;
+                for (size_t step = 0; step < tail; ++step) {
+                    size_t idx = descending ? tail - 1 - step : step;
+                    size_t a = w->queue[idx];
+                    size_t b = 0;
+                    if (!life_neighbor(w, a, d, &b)) continue;
+                    /* Front-to-back order guarantees the destination is empty. */
+                    w->sites[b].type = w->sites[a].type;
+                    w->sites[b].bonds = w->sites[a].bonds;
+                    w->sites[b].gene = w->sites[a].gene;
+                    w->sites[a].type = LIFE_EMPTY;
+                    w->sites[a].bonds = 0;
+                    w->sites[a].gene = 0;
+                }
+                record_event(w, LIFE_EVENT_GROUP_MOVE, anchor_idx, anchor_target,
+                             0, 0, (uint32_t)tail, (uint8_t)d);
+                /* Mark both old and new positions as processed for this phase. */
+                for (size_t m = 0; m < tail; ++m) {
+                    w->visited[w->queue[m]] = 1;
+                    size_t b;
+                    if (life_neighbor(w, (size_t)w->queue[m], d, &b)) w->visited[b] = 1;
+                }
+                continue;
+            }
+        }
+        for (size_t m = 0; m < tail; ++m) w->visited[w->queue[m]] = 1;
+    }
+}
+/* Optional experimental phase: a bonded template copies its structure onto
+   free components placed in a translated adjacent region. Target sites must
+   already hold the same free component types, so mass and composition are
+   conserved. Each copied bond consumes one heat unit from its initiator and
+   adds one bond energy unit, so total energy is conserved. With probability
+   mutation/1000 per copied bond the bond is omitted (structural mutation);
+   if no bond survives, no copy is recorded. */
+static void structural_copy_phase(LifeWorld *w) {
+    size_t n = w->count, ww = w->config.width, wh = w->config.height;
+    if (!n) return;
+    if (!w->visited) w->visited = calloc(n, 1);
+    if (!w->queue) w->queue = malloc(n * sizeof *w->queue);
+    if (!w->visited || !w->queue) return;
+    memset(w->visited, 0, n);
+    size_t start = life_rng_bounded(&w->rng, (uint32_t)n);
+    bool reverse = life_rng_bounded(&w->rng, 2) != 0;
+    for (size_t k = 0; k < n; ++k) {
+        size_t i = visit_index(start, k, n, reverse);
+        if (w->visited[i]) continue;
+        if (!w->sites[i].bonds || !w->sites[i].type) continue;
+        size_t head = 0, tail = 0;
+        w->queue[tail++] = (uint32_t)i;
+        w->visited[i] = 2;
+        while (head < tail) {
+            size_t a = w->queue[head++];
+            for (unsigned q = 0; q < 4; ++q) {
+                unsigned d = dirs[q];
+                if (!(w->sites[a].bonds & d)) continue;
+                size_t b;
+                if (life_neighbor(w, a, d, &b) && !w->visited[b]) {
+                    w->visited[b] = 2;
+                    w->queue[tail++] = (uint32_t)b;
+                }
+            }
+        }
+        /* One copy attempt opportunity per template group per step. */
+        if (life_rng_bounded(&w->rng, 8) == 0) {
+            unsigned dir = dirs[life_rng_bounded(&w->rng, 4)];
+            uint32_t minx = (uint32_t)ww, maxx = 0, miny = (uint32_t)wh, maxy = 0;
+            for (size_t m = 0; m < tail; ++m) {
+                uint32_t x = w->queue[m] % (uint32_t)ww, y = w->queue[m] / (uint32_t)ww;
+                if (x < minx) minx = x;
+                if (x > maxx) maxx = x;
+                if (y < miny) miny = y;
+                if (y > maxy) maxy = y;
+            }
+            int dx = 0, dy = 0;
+            if (dir == LIFE_E) dx = (int)(maxx - minx) + 2;
+            else if (dir == LIFE_W) dx = -((int)(maxx - minx) + 2);
+            else if (dir == LIFE_S) dy = (int)(maxy - miny) + 2;
+            else if (dir == LIFE_N) dy = -((int)(maxy - miny) + 2);
+            bool can = true;
+            for (size_t m = 0; m < tail && can; ++m) {
+                size_t a = w->queue[m];
+                int tx = (int)(a % ww) + dx, ty = (int)(a / ww) + dy;
+                if (tx < 0 || ty < 0 || tx >= (int)ww || ty >= (int)wh) { can = false; break; }
+                size_t ti = (size_t)ty * ww + (size_t)tx;
+                LifeSite ts = w->sites[ti], tpl = w->sites[a];
+                if (w->visited[ti] || ts.bonds || ts.type != tpl.type ||
+                    ts.type < LIFE_A || ts.type >= LIFE_R) { can = false; break; }
+                unsigned outgoing = !!(tpl.bonds & LIFE_E) + !!(tpl.bonds & LIFE_S);
+                if (ts.heat < outgoing) { can = false; break; }
+            }
+            if (can) {
+                qsort(w->queue, tail, sizeof *w->queue, compare_u32);
+                unsigned formed = 0;
+                for (size_t m = 0; m < tail; ++m) {
+                    size_t a = w->queue[m];
+                    LifeSite tpl = w->sites[a];
+                    size_t ta = (size_t)((int)(a / ww) + dy) * ww + (size_t)((int)(a % ww) + dx);
+                    for (unsigned q = 0; q < 2; ++q) {
+                        unsigned bd = q == 0 ? LIFE_E : LIFE_S;
+                        if (!(tpl.bonds & bd)) continue;
+                        if (w->config.mutation &&
+                            life_rng_bounded(&w->rng, 1000) < w->config.mutation) continue;
+                        size_t tb = ta + (q == 0 ? 1u : ww);
+                        if (!w->sites[ta].heat) continue;
+                        --w->sites[ta].heat;
+                        w->sites[ta].bonds |= (uint8_t)bd;
+                        w->sites[tb].bonds |= (uint8_t)opposite(bd);
+                        w->visited[ta] = 4;
+                        w->visited[tb] = 4;
+                        ++formed;
+                    }
+                }
+                if (formed) {
+                    uint32_t copied = 0, copy_anchor = (uint32_t)n;
+                    for (size_t m = 0; m < tail; ++m) {
+                        size_t a = w->queue[m];
+                        size_t ta = (size_t)((int)(a / ww) + dy) * ww + (size_t)((int)(a % ww) + dx);
+                        if (w->visited[ta] == 4) {
+                            ++copied;
+                            if (ta < copy_anchor) copy_anchor = (uint32_t)ta;
+                            w->visited[ta] = 1;
+                        }
+                    }
+                    record_event(w, LIFE_EVENT_STRUCT_COPY, w->queue[0], copy_anchor,
+                                 -(int64_t)formed, 0, copied, (uint8_t)dir);
+                }
+            }
+        }
+        for (size_t m = 0; m < tail; ++m) w->visited[w->queue[m]] = 1;
+    }
+}
+bool life_step(LifeWorld *w, LifeProfile *profile) {
+    if (!w || !w->sites || w->history.tick == UINT64_MAX) return false;
+    clock_t t=0;
+    if (profile) t=clock();
+    w->in_step = true;
+    for (unsigned phase=0;phase<5;++phase) {
+        unsigned mask = phase==0 ? LIFE_TRANSPORT : phase==1 ? LIFE_DIFFUSION :
+                        phase==2 ? LIFE_REACTIONS : LIFE_BONDS;
+        if (phase < 4 && !(w->config.phases & mask)) continue;
+        if (phase == 4 && w->config.mode != LIFE_CONTROL) continue;
+        size_t start=life_rng_bounded(&w->rng,(uint32_t)w->count);
+        bool reverse=life_rng_bounded(&w->rng,2) != 0;
+        if (phase == 4) {
+            for (size_t i=0;i<w->count;++i) w->snapshot[i]=(uint8_t)(w->sites[i].type == LIFE_R);
+        }
+        for (size_t k=0;k<w->count;++k) {
+            size_t i=visit_index(start,k,w->count,reverse);
+            if ((phase == 0 || phase == 2 || phase == 3) && w->config.substeps > 1 &&
+                life_rng_bounded(&w->rng,w->config.substeps)) continue;
+            if (phase == 0) visit_transport(w,i);
+            else if (phase == 1) visit_diffusion(w,i);
+            else if (phase == 2) {
+                if (life_rng_bounded(&w->rng,8)==0)
+                    (void)life_try_reaction(w,i,dirs[life_rng_bounded(&w->rng,4)]);
+            } else if (phase == 3) {
+                unsigned d=dirs[life_rng_bounded(&w->rng,4)];
+                if (w->sites[i].bonds & d) {
+                    if (life_rng_bounded(&w->rng,64)==0) (void)life_break_bond(w,i,d);
+                } else if (life_rng_bounded(&w->rng,32)==0) (void)life_try_bond(w,i,d);
+            } else if (w->snapshot[i]) control_visit(w,i);
+        }
+        if (profile) {
+            clock_t end=clock();
+            double seconds=(double)(end-t)/CLOCKS_PER_SEC;
+            if (phase==0) profile->transport+=seconds;
+            if (phase==1) profile->diffusion+=seconds;
+            if (phase==2) profile->chemistry+=seconds;
+            if (phase==3) profile->bonds+=seconds;
+            if (phase==4) profile->control+=seconds;
+            t=end;
+        }
+    }
+    if (w->config.phases & LIFE_COLLECTIVE) collective_phase(w);
+    if (w->config.phases & LIFE_STRUCT_COPY) structural_copy_phase(w);
+    if (w->config.flux) {
+        size_t a=life_rng_bounded(&w->rng,(uint32_t)w->count);
+        size_t b=life_rng_bounded(&w->rng,(uint32_t)w->count);
+        uint32_t sub=w->config.substeps;
+        uint32_t add=w->config.flux/sub +
+            (w->history.tick%sub < w->config.flux%sub ? 1u : 0u);
+        uint32_t take=add;
+        if (add > UINT32_MAX-w->sites[a].heat) add=UINT32_MAX-w->sites[a].heat;
+        uint64_t room=UINT64_MAX-w->history.initial_energy-w->history.energy_in;
+        if (add > room) add=(uint32_t)room;
+        (void)life_exchange(w,a,(int64_t)add);
+        if (take > w->sites[b].heat) take=w->sites[b].heat;
+        (void)life_exchange(w,b,-(int64_t)take);
+    }
+    ++w->history.tick;
+    w->in_step = false;
+    return true;
+}
+bool life_validate(const LifeWorld *w) {
+    if (!w || !w->sites || !config_ok(&w->config) ||
+        w->count != (size_t)w->config.width*w->config.height || !(w->rng.inc & 1u) ||
+        !w->history.next_id) return false;
+    bool control=w->config.mode == LIFE_CONTROL;
+    if (control && (!w->lineage || !w->parent || !w->born || !w->snapshot)) return false;
+    uint64_t replicators=0, children=0;
+    for (unsigned g=0;g<4;++g) {
+        if (w->history.offspring[g] > w->history.births-children ||
+            w->history.offspring[g] > w->history.exposure[g]) return false;
+        children+=w->history.offspring[g];
+    }
+    if (children != w->history.births || w->history.mutations > w->history.births) return false;
+    if (control) {
+        if (w->history.births > UINT64_MAX-2 ||
+            w->history.next_id != w->history.births+2 ||
+            w->history.deaths > w->history.births+1) return false;
+    } else if (w->history.next_id != 1 || w->history.births ||
+               w->history.deaths || w->history.mutations) return false;
+    for (size_t i=0;i<w->count;++i) {
+        LifeSite s=w->sites[i];
+        replicators+=s.type == LIFE_R;
+        if (s.type >= LIFE_TYPE_COUNT || s.reserved || (s.bonds & ~15u) ||
+            degree(s.bonds)>life_types[s.type].valence ||
+            (s.type != LIFE_R && s.gene) || (s.type == LIFE_R && (!control || s.gene > 3))) return false;
+        if (control) {
+            if (s.type == LIFE_R) {
+                if (!w->lineage[i] || w->lineage[i] >= w->history.next_id ||
+                    (w->lineage[i] == 1 ? (w->parent[i] != 0 || w->born[i] != 0) : !w->parent[i]) ||
+                    w->parent[i] >= w->lineage[i] || w->born[i] > w->history.tick) return false;
+            } else if (w->lineage[i] || w->parent[i] || w->born[i]) return false;
+        }
+        for (unsigned k=0;k<4;++k) if (s.bonds & dirs[k]) {
+            size_t j;
+            if (!life_neighbor(w,i,dirs[k],&j) ||
+                !(w->sites[j].bonds & opposite(dirs[k])) || !w->sites[j].type) return false;
+        }
+    }
+    if (control && replicators != w->history.births+1-w->history.deaths) return false;
+    return true;
+}
+bool life_balanced(const LifeWorld *w) {
+    LifeTotals t=life_totals(w);
+    const LifeHistory *h=&w->history;
+    return t.mass==h->initial_mass && t.a==h->initial_a && t.b==h->initial_b &&
+        h->energy_in <= UINT64_MAX-h->initial_energy &&
+        h->energy_out <= h->initial_energy+h->energy_in &&
+        t.energy==h->initial_energy+h->energy_in-h->energy_out;
+}
+bool life_events_enable(LifeWorld *w, uint32_t mask) {
+    if (!w) return false;
+    if (!w->events) w->events=calloc(LIFE_EVENT_CAPACITY,sizeof *w->events);
+    if (!w->events) return false;
+    w->event_head=0; w->event_count=0; w->event_total=0;
+    w->event_mask=mask & LIFE_EMASK_ALL;
+    w->events_on=true;
+    return true;
+}
+void life_events_set_mask(LifeWorld *w, uint32_t mask) {
+    if (w) w->event_mask=mask & LIFE_EMASK_ALL;
+}
+void life_events_disable(LifeWorld *w) {
+    if (w) w->events_on=false;
+}
+uint64_t life_events_total(const LifeWorld *w) {
+    return w ? w->event_total : 0;
+}
+size_t life_events_poll(const LifeWorld *w, uint64_t after_seq,
+                        LifeEvent *out, size_t max, uint64_t *next_seq) {
+    if (next_seq) *next_seq=after_seq;
+    if (!w || !out || !max || !w->events || !w->events_on) return 0;
+    uint64_t total=w->event_total;
+    uint64_t first=total>w->event_count ? total-w->event_count : 0;
+    uint64_t start=after_seq>first ? after_seq : first;
+    if (start>=total) {
+        if (next_seq) *next_seq=total>after_seq ? total : after_seq;
+        return 0;
+    }
+    size_t n=(size_t)(total-start);
+    if (n>max) n=max;
+    for (size_t k=0;k<n;++k) {
+        uint64_t seq=start+k;
+        out[k]=w->events[seq % LIFE_EVENT_CAPACITY];
+    }
+    if (next_seq) *next_seq=start+n;
+    return n;
+}
+size_t life_events_recent(const LifeWorld *w, LifeEvent *out, size_t max) {
+    if (!w || !out || !max || !w->events || !w->events_on || !w->event_count) return 0;
+    size_t n=w->event_count<max ? w->event_count : max;
+    uint64_t start=w->event_total-n;
+    for (size_t k=0;k<n;++k)
+        out[k]=w->events[(start+k) % LIFE_EVENT_CAPACITY];
+    return n;
+}
+bool life_groups(LifeWorld *w, LifeGroups *g) {
+    if (!w || !g) return false;
+    if (!w->visited) w->visited=malloc(w->count);
+    if (!w->queue) w->queue=malloc(w->count*sizeof *w->queue);
+    if (!w->visited || !w->queue) return false;
+    memset(w->visited,0,w->count);
+    *g=(LifeGroups){0};
+    for (size_t i=0;i<w->count;++i) {
+        if (!w->sites[i].bonds || w->visited[i]) continue;
+        size_t head=0, tail=0;
+        w->queue[tail++]=(uint32_t)i; w->visited[i]=1;
+        while (head<tail) {
+            size_t a=w->queue[head++];
+            for (unsigned k=0;k<4;++k) if (w->sites[a].bonds & dirs[k]) {
+                size_t b;
+                if (life_neighbor(w,a,dirs[k],&b) && !w->visited[b]) {
+                    w->visited[b]=1; w->queue[tail++]=(uint32_t)b;
+                }
+            }
+        }
+        ++g->groups; g->bonded_sites+=tail;
+        if (tail>g->largest) g->largest=tail;
+    }
+    return true;
+}

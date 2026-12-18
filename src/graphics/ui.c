@@ -1,0 +1,3770 @@
+#include "life.h"
+#include "life_view.h"
+#include "life_scenario.h"
+#include "life_camera.h"
+
+#include <SDL3/SDL.h>
+#ifdef LIFE_TTF
+#include <SDL3_ttf/SDL_ttf.h>
+#endif
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ==========================================================================
+ * Constants and small types
+ * ========================================================================== */
+
+#define UI_MAX_BUTTONS 40
+#define UI_MAX_EFFECTS 160
+#define UI_EVENT_BUFFER 32
+#define UI_POLL_BATCH 256
+#define UI_MAX_EVENTS_SHOWN 24
+#define UI_PI 3.14159265358979323846
+
+typedef enum {
+    BTN_PLAY = 1, BTN_STEP, BTN_RESTART, BTN_SLOW, BTN_FAST,
+    BTN_SCENARIOS, BTN_HELP, BTN_PANEL, BTN_SAVE,
+    BTN_VIEW0, BTN_VIEW1, BTN_VIEW2, BTN_VIEW3,
+    BTN_TAB_ACT, BTN_TAB_DET,
+    BTN_GROUP_SELECT, BTN_GROUP_CLEAR,
+    BTN_PICKER_CLOSE, BTN_HELP_CLOSE, BTN_GUIDE_HIDE, BTN_GUIDE_SHOW
+} ButtonId;
+
+typedef struct {
+    int id;
+    SDL_FRect r;
+    const char *label;
+    const char *tip;
+    const char *key;
+    bool active;
+    bool disabled;
+    bool segment;
+} UiButton;
+
+typedef struct {
+    SDL_FRect topbar, map, panel, status;
+    SDL_FRect btn_play, btn_step, btn_restart, btn_slow, btn_fast, speed_pill;
+    SDL_FRect view_btns[4];
+    SDL_FRect picker_panel, help_panel, picker_close, help_close;
+    SDL_FRect picker_cards[8];
+    int picker_card_count;
+    SDL_FRect tab_act, tab_det;
+    SDL_FRect events_area, details_area;
+    SDL_FRect group_btn, group_clear_btn;
+    SDL_FRect guide_card, guide_hide, guide_show;
+    float topbar_h, row1_h, row2_h, status_h, panel_w, pad;
+    float inspector_h, tabs_y;
+    UiButton buttons[UI_MAX_BUTTONS];
+    int nbuttons;
+    float scale;
+} Layout;
+
+typedef struct {
+    LifeEvent ev;
+    double born;
+    double ttl;
+} VisualEffect;
+
+static double now_seconds(void) {
+    return (double)SDL_GetTicksNS() / 1e9;
+}
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+static float minf(float a, float b) { return a < b ? a : b; }
+static float maxf(float a, float b) { return a > b ? a : b; }
+
+static const SDL_Color COL_BG = {8, 12, 18, 255};
+static const SDL_Color COL_CANVAS = {10, 15, 22, 255};
+static const SDL_Color COL_PANEL = {15, 23, 33, 255};
+static const SDL_Color COL_PANEL2 = {21, 32, 46, 255};
+static const SDL_Color COL_PANEL3 = {27, 41, 58, 255};
+static const SDL_Color COL_BORDER = {39, 55, 74, 255};
+static const SDL_Color COL_TEXT = {231, 238, 247, 255};
+static const SDL_Color COL_MUTED = {149, 167, 187, 255};
+static const SDL_Color COL_DIM = {122, 140, 160, 255};
+static const SDL_Color COL_ACCENT = {56, 189, 248, 255};
+static const SDL_Color COL_ACCENT_DARK = {17, 62, 88, 255};
+static const SDL_Color COL_OK = {52, 211, 153, 255};
+static const SDL_Color COL_WARN = {251, 191, 36, 255};
+static const SDL_Color COL_PINK = {244, 114, 182, 255};
+static const SDL_Color COL_ORANGE = {251, 146, 60, 255};
+static const SDL_Color COL_DARKTEXT = {7, 14, 22, 255};
+
+static SDL_Color rgba(unsigned r, unsigned g, unsigned b, unsigned a) {
+    SDL_Color c = {(Uint8)r, (Uint8)g, (Uint8)b, (Uint8)a};
+    return c;
+}
+static SDL_Color with_alpha(SDL_Color c, unsigned a) {
+    c.a = (Uint8)a; return c;
+}
+static SDL_Color mix_color(SDL_Color a, SDL_Color b, float t) {
+    SDL_Color c = {
+        (Uint8)(a.r + (b.r - a.r) * t),
+        (Uint8)(a.g + (b.g - a.g) * t),
+        (Uint8)(a.b + (b.b - a.b) * t),
+        (Uint8)(a.a + (b.a - a.a) * t)
+    };
+    return c;
+}
+static SDL_Color palette_color(uint32_t v, unsigned alpha) {
+    return rgba((v >> 24u) & 255u, (v >> 16u) & 255u, (v >> 8u) & 255u, alpha);
+}
+
+static double speed_multiplier(int speed) {
+    return (double)(1u << (unsigned)(speed < 0 ? 0 : speed > 6 ? 6 : speed)) / 4.0;
+}
+static const char *speed_name(int speed) {
+    static const char *names[] = {
+        "Muy lenta", "Lenta", "Normal", "Rápida", "Muy rápida", "Intensa", "Máxima"
+    };
+    if (speed < 0) speed = 0;
+    if (speed > 6) speed = 6;
+    return names[speed];
+}
+static const char *type_short(unsigned t) {
+    static const char *names[] = {"Vacío", "A", "B", "C", "R"};
+    return t < LIFE_TYPE_COUNT ? names[t] : "?";
+}
+static const char *type_name(unsigned t) {
+    static const char *names[] = {"Vacío", "Componente A", "Componente B",
+                                  "Componente C", "Replicante R"};
+    return t < LIFE_TYPE_COUNT ? names[t] : "Desconocido";
+}
+static const char *type_desc(unsigned t) {
+    switch (t) {
+    case LIFE_EMPTY: return "Sitio vacío. Puede recibir calor o un componente.";
+    case LIFE_A: return "Componente libre: se mueve si no está enlazado y reacciona con B.";
+    case LIFE_B: return "Componente libre: se mueve si no está enlazado y reacciona con A.";
+    case LIFE_C: return "Producto de A + B. Puede romperse en A + B consumiendo calor.";
+    case LIFE_R: return "Replicante de control: solo existe con copia programada.";
+    default: return "";
+    }
+}
+static SDL_Color type_color(unsigned t) {
+    switch (t) {
+    case LIFE_A: return rgba(79, 195, 247, 255);
+    case LIFE_B: return rgba(255, 183, 77, 255);
+    case LIFE_C: return rgba(129, 199, 132, 255);
+    case LIFE_R: return rgba(229, 115, 204, 255);
+    default: return rgba(24, 36, 52, 255);
+    }
+}
+static const char *direction_name(unsigned d) {
+    switch (d) {
+    case 1: return "N";
+    case 2: return "E";
+    case 4: return "S";
+    case 8: return "O";
+    default: return "?";
+    }
+}
+static const char *scenario_view_name(unsigned v) {
+    static const char *names[] = {"Materia", "Calor", "Energía", "Estructuras"};
+    return v < 4 ? names[v] : "Materia";
+}
+
+/* ==========================================================================
+ * Fonts and cached text rendering
+ * ========================================================================== */
+
+typedef enum {
+    F_SMALL, F_BODY, F_BOLD, F_HEAD, F_HEAD_BOLD, F_TITLE, F_COUNT
+} FontId;
+
+typedef struct {
+    bool ok;
+    double scale;
+    char reg_path[1200], bold_path[1200];
+    bool paths_ready;
+#ifdef LIFE_TTF
+    TTF_Font *f[F_COUNT];
+#endif
+} Fonts;
+
+#define TEXT_CACHE_SIZE 1024
+typedef struct {
+    bool used;
+    uint32_t hash;
+    uint8_t font;
+    SDL_Color color;
+    char text[160];
+    SDL_Texture *tex;
+    int w, h;
+} TextEntry;
+
+typedef struct {
+    TextEntry e[TEXT_CACHE_SIZE];
+    int count;
+    int next_evict; /* clock-hand cursor for bounded replacement */
+} TextCache;
+
+typedef struct {
+    /* SDL objects */
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    int tex_w, tex_h;
+    SDL_Texture *sprites[6]; /* circle, square, diamond, hex ring, ring, dot */
+    SDL_Cursor *cursor_default, *cursor_pointer, *cursor_cross, *cursor_move;
+    int cursor_kind;
+    Fonts fonts;
+    TextCache cache;
+    double scale;
+    int win_w, win_h;
+    /* World and presentation state */
+    LifeWorld *world;
+    const LifeUiOptions *opt;
+    LifeCamera cam;
+    bool camera_ready;
+    bool fit_pending;
+    LifeView view;
+    LifePalette palette;
+    bool palette_valid;
+    uint64_t drawn_tick;
+    bool texture_dirty;
+    bool paused;
+    int speed;
+    bool panel_open;
+    bool guide_open;
+    bool show_picker, picker_can_close;
+    bool show_help;
+    bool details_open; /* sidebar tab: 0 activity, 1 details */
+    double accumulator;
+    uint64_t frame_count;
+    /* Origin for restart */
+    int origin_scenario;
+    LifeConfig origin_config;
+    uint64_t origin_seed;
+    char origin_load_path[2048];
+    LifeWorld origin_world; /* in-memory copy for exact restart after --load */
+    bool origin_world_valid;
+    /* Selection and hover */
+    bool selected, group_mode;
+    size_t sel_index;
+    uint8_t sel_prev_type;
+    uint32_t sel_prev_heat;
+    bool sel_prev_valid;
+    char sel_notice[320];
+    bool sel_has_notice;
+    uint32_t *group_label;
+    size_t group_label_count;
+    uint64_t group_label_tick;
+    bool group_label_valid;
+    uint32_t *bfs_mark;
+    size_t bfs_cap;
+    uint32_t bfs_stamp;
+    uint32_t sel_group_stamp;
+    size_t sel_group_count;
+    bool sel_group_valid;
+    uint32_t *bfs_queue;
+    size_t bfs_queue_cap;
+    bool hover_valid;
+    size_t hover_index;
+    bool mouse_in_map;
+    bool mouse_in_panel;
+    double mouse_x, mouse_y;
+    /* Events */
+    bool events_ready;
+    uint64_t last_seq;
+    VisualEffect effects[UI_MAX_EFFECTS];
+    int effect_count;
+    bool has_focus_event;
+    LifeEvent focus_event;
+    LifeEvent recent[UI_MAX_EVENTS_SHOWN * 2];
+    int recent_count;
+    uint64_t recent_tick;
+    uint64_t recent_total;
+    int event_scroll;
+    bool sel_event_seen;
+    LifeEvent sel_event;
+    /* Statistics cache */
+    bool stats_valid;
+    uint64_t stats_tick;
+    LifeTotals totals;
+    LifeGroups groups;
+    /* Interaction */
+    /* Keyboard focus navigation (Tab / Shift+Tab / Enter). */
+    bool focus_keyboard;
+    int focus_id;
+    int focus_card;
+    bool dragging;
+    bool drag_candidate;
+    bool drag_moved;
+    double drag_last_x, drag_last_y, drag_start_x, drag_start_y;
+    int drag_button;
+    double press_x, press_y;
+    int hot_button;
+    double hot_since;
+    float tooltip_x, tooltip_y;
+    const char *hot_label, *hot_tip, *hot_key;
+    SDL_FRect hot_rect;
+    int details_scroll;
+    int picker_hover_card;
+    char toast[256];
+    double toast_until;
+    bool has_frame;
+    double last_time;
+} App;
+
+#ifdef LIFE_TTF
+static bool file_exists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+static bool find_font_in_dir(const char *dir, const char *name, char *out, size_t cap) {
+    if (!dir || !*dir) return false;
+    int n = snprintf(out, cap, "%s/%s", dir, name);
+    if (n <= 0 || (size_t)n >= cap) return false;
+    return file_exists(out);
+}
+static bool find_fonts(Fonts *fonts) {
+    if (fonts->paths_ready) return true;
+    const char *env = getenv("LIFE_FONT_DIR");
+    char base_copy[900] = "";
+    const char *base = SDL_GetBasePath();
+    if (base) {
+        snprintf(base_copy, sizeof base_copy, "%s", base);
+    }
+    char candidates[12][1536];
+    int nc = 0;
+    if (env && *env) snprintf(candidates[nc++], 1536, "%s", env);
+    snprintf(candidates[nc++], 1536, "assets/fonts");
+    if (*base_copy) {
+        snprintf(candidates[nc++], 1536, "%s../assets/fonts", base_copy);
+        snprintf(candidates[nc++], 1536, "%sassets/fonts", base_copy);
+        snprintf(candidates[nc++], 1536, "%s../share/vida-artificial/fonts", base_copy);
+        snprintf(candidates[nc++], 1536, "%s../share/vida-artificial/assets/fonts", base_copy);
+    }
+    snprintf(candidates[nc++], 1536, "/usr/share/fonts/liberation");
+    snprintf(candidates[nc++], 1536, "/usr/share/fonts/truetype/liberation");
+    snprintf(candidates[nc++], 1536, "/usr/share/fonts/TTF");
+    for (int i = 0; i < nc; ++i) {
+        char reg[1200], bold[1200];
+        if (find_font_in_dir(candidates[i], "LiberationSans-Regular.ttf", reg, sizeof reg) &&
+            find_font_in_dir(candidates[i], "LiberationSans-Bold.ttf", bold, sizeof bold)) {
+            snprintf(fonts->reg_path, sizeof fonts->reg_path, "%s", reg);
+            snprintf(fonts->bold_path, sizeof fonts->bold_path, "%s", bold);
+            fonts->paths_ready = true;
+            return true;
+        }
+    }
+    return false;
+}
+static void text_cache_clear(TextCache *cache);
+static void fonts_close(Fonts *fonts) {
+    if (!fonts->ok) return;
+    for (int i = 0; i < F_COUNT; ++i) {
+        if (fonts->f[i]) { TTF_CloseFont(fonts->f[i]); fonts->f[i] = NULL; }
+    }
+    fonts->ok = false;
+}
+static bool fonts_open(Fonts *fonts, double scale, TextCache *cache) {
+    if (fonts->ok && fabs(fonts->scale - scale) < 0.015) return true;
+    fonts_close(fonts);
+    text_cache_clear(cache);
+    fonts->scale = scale;
+    if (!TTF_WasInit() && !TTF_Init()) return false;
+    if (!find_fonts(fonts)) return false;
+    const double sizes[F_COUNT] = {12.0, 14.0, 14.0, 17.0, 17.0, 22.0};
+    for (int i = 0; i < F_COUNT; ++i) {
+        bool bold = (i == F_BOLD || i == F_HEAD_BOLD || i == F_TITLE);
+        const char *path = bold ? fonts->bold_path : fonts->reg_path;
+        fonts->f[i] = TTF_OpenFont(path, (float)(sizes[i] * scale));
+        if (!fonts->f[i]) {
+            fonts_close(fonts);
+            return false;
+        }
+    }
+    fonts->ok = true;
+    return true;
+}
+#endif
+
+static void text_cache_clear(TextCache *cache) {
+    for (int i = 0; i < TEXT_CACHE_SIZE; ++i) {
+        if (cache->e[i].used && cache->e[i].tex) SDL_DestroyTexture(cache->e[i].tex);
+        cache->e[i].used = false;
+        cache->e[i].tex = NULL;
+    }
+    cache->count = 0;
+    cache->next_evict = 0;
+}
+
+static uint32_t hash_text(uint8_t font, SDL_Color color, const char *text) {
+    uint32_t h = 2166136261u;
+    h = (h ^ font) * 16777619u;
+    h = (h ^ color.r) * 16777619u;
+    h = (h ^ color.g) * 16777619u;
+    h = (h ^ color.b) * 16777619u;
+    h = (h ^ color.a) * 16777619u;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p)
+        h = (h ^ *p) * 16777619u;
+    return h ? h : 1u;
+}
+
+static void text_measure(App *app, FontId font, const char *text, int *w, int *h) {
+    int mw = 0, mh = 0;
+#ifdef LIFE_TTF
+    if (app->fonts.ok && font >= 0 && font < F_COUNT) {
+        TTF_Font *f = app->fonts.f[font];
+        if (TTF_GetStringSize(f, text, strlen(text), &mw, &mh)) {
+            if (w) *w = mw;
+            if (h) *h = mh;
+            return;
+        }
+    }
+#endif
+    (void)font;
+    if (w) *w = (int)(strlen(text) * 7.0 * app->scale);
+    if (h) *h = (int)(11.0 * app->scale);
+}
+static int text_width(App *app, FontId font, const char *text) {
+    int w = 0; text_measure(app, font, text, &w, NULL); return w;
+}
+
+static float draw_text(App *app, FontId font, SDL_Color color, float x, float y, const char *text) {
+    if (!text || !*text) return 0;
+#ifdef LIFE_TTF
+    if (app->fonts.ok && font >= 0 && font < F_COUNT) {
+        if (strlen(text) >= sizeof app->cache.e[0].text) {
+            /* Long strings are rendered directly without caching. */
+            SDL_Surface *surf = TTF_RenderText_Blended(app->fonts.f[font], text, strlen(text), color);
+            if (!surf) return 0;
+            SDL_Texture *tex = SDL_CreateTextureFromSurface(app->renderer, surf);
+            int w = surf->w, h = surf->h;
+            SDL_DestroySurface(surf);
+            if (!tex) return 0;
+            SDL_FRect dst = {x, y, (float)w, (float)h};
+            SDL_RenderTexture(app->renderer, tex, NULL, &dst);
+            SDL_DestroyTexture(tex);
+            return (float)w;
+        }
+        uint32_t key = hash_text((uint8_t)font, color, text);
+        uint32_t idx = key % TEXT_CACHE_SIZE;
+        TextEntry *slot = NULL;
+        for (int probe = 0; probe < TEXT_CACHE_SIZE; ++probe) {
+            TextEntry *e = &app->cache.e[(idx + (uint32_t)probe) % TEXT_CACHE_SIZE];
+            if (!e->used) { slot = e; break; }
+            if (e->hash == key && e->font == (uint8_t)font &&
+                e->color.r == color.r && e->color.g == color.g &&
+                e->color.b == color.b && e->color.a == color.a &&
+                strcmp(e->text, text) == 0) {
+                SDL_FRect dst = {x, y, (float)e->w, (float)e->h};
+                SDL_RenderTexture(app->renderer, e->tex, NULL, &dst);
+                return (float)e->w;
+            }
+        }
+        if (!slot) {
+            /* Cache is full: replace one entry with a clock-hand cursor instead
+               of discarding every glyph texture and causing a frame spike. */
+            slot = &app->cache.e[app->cache.next_evict % TEXT_CACHE_SIZE];
+            app->cache.next_evict = (app->cache.next_evict + 1) % TEXT_CACHE_SIZE;
+            if (slot->used && slot->tex) SDL_DestroyTexture(slot->tex);
+            slot->used = false;
+            slot->tex = NULL;
+            if (app->cache.count > 0) app->cache.count--;
+        }
+        SDL_Surface *surf = TTF_RenderText_Blended(app->fonts.f[font], text, strlen(text), color);
+        if (!surf) return 0;
+        SDL_Texture *tex = SDL_CreateTextureFromSurface(app->renderer, surf);
+        int w = surf->w, h = surf->h;
+        SDL_DestroySurface(surf);
+        if (!tex) return 0;
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        slot->used = true;
+        slot->hash = key;
+        slot->font = (uint8_t)font;
+        slot->color = color;
+        snprintf(slot->text, sizeof slot->text, "%s", text);
+        slot->tex = tex;
+        slot->w = w; slot->h = h;
+        app->cache.count++;
+        SDL_FRect dst = {x, y, (float)w, (float)h};
+        SDL_RenderTexture(app->renderer, tex, NULL, &dst);
+        return (float)w;
+    }
+#endif
+    (void)font;
+    SDL_SetRenderDrawColor(app->renderer, color.r, color.g, color.b, color.a);
+    SDL_RenderDebugText(app->renderer, x, y, text);
+    return (float)text_width(app, font, text);
+}
+
+/* ==========================================================================
+ * Drawing primitives, sprites and wrapped text
+ * ========================================================================== */
+
+static void set_color(App *app, SDL_Color c) {
+    SDL_SetRenderDrawColor(app->renderer, c.r, c.g, c.b, c.a);
+}
+static void fill_rect(App *app, float x, float y, float w, float h, SDL_Color c) {
+    if (w <= 0 || h <= 0) return;
+    set_color(app, c);
+    SDL_FRect r = {x, y, w, h};
+    SDL_RenderFillRect(app->renderer, &r);
+}
+static void fill_round_rect(App *app, SDL_FRect r, float rad, SDL_Color c) {
+    if (r.w <= 0 || r.h <= 0) return;
+    set_color(app, c);
+    rad = minf(rad, minf(r.w, r.h) * 0.5f);
+    if (rad < 0.5f) { SDL_RenderFillRect(app->renderer, &r); return; }
+    int steps = (int)ceilf(rad);
+    SDL_FRect body = {r.x, r.y + rad, r.w, r.h - 2.0f * rad};
+    SDL_RenderFillRect(app->renderer, &body);
+    SDL_FRect mid = {r.x + rad, r.y, r.w - 2.0f * rad, r.h};
+    SDL_RenderFillRect(app->renderer, &mid);
+    for (int i = 0; i < steps; ++i) {
+        float dy = rad - ((float)i + 0.5f);
+        float inside = rad * rad - dy * dy;
+        float dx = inside > 0 ? rad - sqrtf(inside) : rad;
+        SDL_FRect top = {r.x + dx, r.y + (float)i, r.w - 2.0f * dx, 1.0f};
+        SDL_FRect bot = {r.x + dx, r.y + r.h - 1.0f - (float)i, r.w - 2.0f * dx, 1.0f};
+        SDL_RenderFillRect(app->renderer, &top);
+        SDL_RenderFillRect(app->renderer, &bot);
+    }
+}
+static void panel_rect(App *app, SDL_FRect r, float rad, SDL_Color fill, SDL_Color border) {
+    fill_round_rect(app, r, rad, border);
+    SDL_FRect in = {r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f};
+    fill_round_rect(app, in, maxf(rad - 1.0f, 0.0f), fill);
+}
+static void outline_rect(App *app, SDL_FRect r, SDL_Color c, float t) {
+    fill_rect(app, r.x, r.y, r.w, t, c);
+    fill_rect(app, r.x, r.y + r.h - t, r.w, t, c);
+    fill_rect(app, r.x, r.y, t, r.h, c);
+    fill_rect(app, r.x + r.w - t, r.y, t, r.h, c);
+}
+static void draw_line_thick(App *app, float x1, float y1, float x2, float y2,
+                            SDL_Color c, float thickness) {
+    set_color(app, c);
+    if (thickness <= 1.2f) {
+        SDL_RenderLine(app->renderer, x1, y1, x2, y2);
+        return;
+    }
+    float dx = x2 - x1, dy = y2 - y1;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f) return;
+    float nx = -dy / len, ny = dx / len;
+    int layers = (int)ceilf(thickness);
+    for (int i = 0; i < layers; ++i) {
+        float off = (float)i - (float)(layers - 1) * 0.5f;
+        SDL_RenderLine(app->renderer, x1 + nx * off, y1 + ny * off,
+                       x2 + nx * off, y2 + ny * off);
+    }
+}
+static void draw_arrow(App *app, float x1, float y1, float x2, float y2,
+                       SDL_Color c, float thickness, float head) {
+    draw_line_thick(app, x1, y1, x2, y2, c, thickness);
+    float dx = x2 - x1, dy = y2 - y1;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f) return;
+    float ux = dx / len, uy = dy / len;
+    float px = -uy, py = ux;
+    set_color(app, c);
+    for (int i = 0; i < (int)ceilf(thickness); ++i) {
+        float off = (float)i - (float)((int)ceilf(thickness) - 1) * 0.5f;
+        SDL_RenderLine(app->renderer, x2 + px * off, y2 + py * off,
+                       x2 - ux * head + px * (head * 0.55f) + px * off,
+                       y2 - uy * head + py * (head * 0.55f) + py * off);
+        SDL_RenderLine(app->renderer, x2 + px * off, y2 + py * off,
+                       x2 - ux * head - px * (head * 0.55f) + px * off,
+                       y2 - uy * head - py * (head * 0.55f) + py * off);
+    }
+}
+
+static SDL_Texture *make_sprite(App *app, int kind) {
+    const int size = 64;
+    SDL_Surface *surf = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_RGBA32);
+    if (!surf) return NULL;
+    if (!SDL_LockSurface(surf)) { SDL_DestroySurface(surf); return NULL; }
+    Uint32 *pixels = (Uint32 *)surf->pixels;
+    int pitch = surf->pitch / (int)sizeof(Uint32);
+    const float px = 2.0f / (float)size;
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            float nx = ((float)x + 0.5f) / (float)size * 2.0f - 1.0f;
+            float ny = ((float)y + 0.5f) / (float)size * 2.0f - 1.0f;
+            float ax = fabsf(nx), ay = fabsf(ny);
+            float cover = 0.0f;
+            if (kind == 0) { /* circle */
+                float d = 0.88f - sqrtf(nx * nx + ny * ny);
+                cover = clampf(d / px + 0.5f, 0.0f, 1.0f);
+            } else if (kind == 1) { /* rounded square */
+                float mx = ax - 0.72f + 0.18f, my = ay - 0.72f + 0.18f;
+                float sd;
+                if (mx > 0 && my > 0) sd = sqrtf(mx * mx + my * my) - 0.18f;
+                else sd = (mx > my ? mx : my) - 0.18f;
+                cover = clampf(-sd / px + 0.5f, 0.0f, 1.0f);
+            } else if (kind == 2) { /* diamond */
+                float sd = (ax + ay - 0.92f) * 0.7071f;
+                cover = clampf(-sd / px + 0.5f, 0.0f, 1.0f);
+            } else if (kind == 3) { /* hexagon ring for R */
+                float hx = ax * 0.8660254f + ay * 0.5f;
+                float hy = ay;
+                float dout = 0.86f - (hx > hy ? hx : hy);
+                float cx = ax * 0.8660254f + ay * 0.5f;
+                float cin = 0.52f - (cx > ay ? cx : ay);
+                float co = clampf(dout / px + 0.5f, 0.0f, 1.0f);
+                float ci = clampf(cin / px + 0.5f, 0.0f, 1.0f);
+                cover = co * (1.0f - ci);
+            } else if (kind == 4) { /* generic ring */
+                float d = sqrtf(nx * nx + ny * ny);
+                float co = clampf((0.94f - d) / px + 0.5f, 0.0f, 1.0f);
+                float ci = clampf((0.70f - d) / px + 0.5f, 0.0f, 1.0f);
+                cover = co * (1.0f - ci);
+            } else { /* dot */
+                float d = 0.32f - sqrtf(nx * nx + ny * ny);
+                cover = clampf(d / px + 0.5f, 0.0f, 1.0f);
+            }
+            Uint8 a = (Uint8)lroundf(cover * 255.0f);
+            pixels[y * pitch + x] = SDL_MapSurfaceRGBA(surf, 255, 255, 255, a);
+        }
+    }
+    SDL_UnlockSurface(surf);
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(app->renderer, surf);
+    SDL_DestroySurface(surf);
+    if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    return tex;
+}
+static void draw_sprite(App *app, int kind, float cx, float cy, float size,
+                        SDL_Color c, unsigned alpha) {
+    if (kind < 0 || kind >= 6 || !app->sprites[kind] || size <= 0) return;
+    SDL_Texture *t = app->sprites[kind];
+    unsigned a = (unsigned)c.a * alpha / 255u;
+    if (a > 255) a = 255;
+    SDL_SetTextureColorMod(t, c.r, c.g, c.b);
+    SDL_SetTextureAlphaMod(t, (Uint8)a);
+    SDL_FRect dst = {cx - size * 0.5f, cy - size * 0.5f, size, size};
+    SDL_RenderTexture(app->renderer, t, NULL, &dst);
+}
+static int type_shape(unsigned t) {
+    switch (t) {
+    case LIFE_A: return 0;
+    case LIFE_B: return 1;
+    case LIFE_C: return 2;
+    case LIFE_R: return 3;
+    default: return 5;
+    }
+}
+
+/* Draws wrapped text; returns the height consumed. */
+static float draw_wrapped(App *app, FontId font, SDL_Color color, float x, float y,
+                          float max_w, float line_h, const char *text, int max_lines,
+                          bool ellipsis, bool render, int *out_lines) {
+    if (!text) { if (out_lines) *out_lines = 0; return 0; }
+    if (max_w < 8) max_w = 8;
+    if (max_lines < 1) max_lines = 1;
+    int lines = 0;
+    float cy = y;
+    const char *p = text;
+    while (*p && lines < max_lines) {
+        if (*p == '\n') {
+            if (render) draw_text(app, font, color, x, cy, "");
+            lines++; cy += line_h; p++;
+            if (render) { /* empty line has no glyphs */ }
+            continue;
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        char line[512];
+        line[0] = 0;
+        size_t len = 0;
+        bool more = false;
+        while (*p && *p != '\n') {
+            while (*p == ' ') p++;
+            if (!*p || *p == '\n') break;
+            const char *ws = p;
+            while (*p && *p != ' ' && *p != '\n' && *p != '\t') p++;
+            size_t wlen = (size_t)(p - ws);
+            if (wlen == 0) continue;
+            size_t needed = len + (len ? 1u : 0u) + wlen + 1u;
+            if (needed < sizeof line) {
+                char trial[512];
+                size_t tl = len;
+                memcpy(trial, line, len);
+                if (len) trial[tl++] = ' ';
+                memcpy(trial + tl, ws, wlen);
+                tl += wlen;
+                trial[tl] = 0;
+                if (len == 0 || text_width(app, font, trial) <= (int)max_w) {
+                    memcpy(line, trial, tl + 1);
+                    len = tl;
+                    while (*p == ' ') p++;
+                    continue;
+                }
+            }
+            more = true;
+            p = ws;
+            break;
+        }
+        if (more && ellipsis && lines == max_lines - 1) {
+            for (;;) {
+                char trial[520];
+                snprintf(trial, sizeof trial, "%s...", line);
+                if (text_width(app, font, trial) <= (int)max_w || len == 0) {
+                    size_t tl = strlen(trial);
+                    if (tl >= sizeof line) tl = sizeof line - 1;
+                    memcpy(line, trial, tl);
+                    line[tl] = 0;
+                    len = tl;
+                    break;
+                }
+                char *sp = strrchr(line, ' ');
+                if (!sp) { line[0] = 0; len = 0; }
+                else { *sp = 0; len = (size_t)(sp - line); }
+            }
+        }
+        if (render) draw_text(app, font, color, x, cy, line);
+        lines++;
+        cy += line_h;
+        if (!more && *p == '\n') p++;
+    }
+    if (out_lines) *out_lines = lines;
+    return cy - y;
+}
+static float text_block_height(App *app, FontId font, float max_w, float line_h,
+                               const char *text, int max_lines, int *out_lines) {
+    return draw_wrapped(app, font, COL_TEXT, 0, 0, max_w, line_h, text, max_lines,
+                        true, false, out_lines);
+}
+
+/* ==========================================================================
+ * Event descriptions and selection helpers
+ * ========================================================================== */
+
+static void site_xy(const LifeWorld *w, uint32_t index, uint32_t *x, uint32_t *y) {
+    if (!w || !w->config.width) { *x = *y = 0; return; }
+    *x = index % w->config.width;
+    *y = index / w->config.width;
+}
+static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_t cap) {
+    uint32_t x, y, ox, oy;
+    site_xy(w, e->index, &x, &y);
+    site_xy(w, e->other, &ox, &oy);
+    switch (e->type) {
+    case LIFE_EVENT_MOVE:
+        snprintf(buf, cap, "%s se desplazó a (%u, %u)", type_short(e->aux), ox, oy);
+        break;
+    case LIFE_EVENT_REACTION_FORWARD:
+        snprintf(buf, cap, "A + B → C · liberó 1 de calor");
+        break;
+    case LIFE_EVENT_REACTION_REVERSE:
+        snprintf(buf, cap, "C → A + B · consumió 1 de calor");
+        break;
+    case LIFE_EVENT_BOND_FORM:
+        snprintf(buf, cap, "Se formó un enlace con (%u, %u) · calor −1", ox, oy);
+        break;
+    case LIFE_EVENT_BOND_BREAK:
+        snprintf(buf, cap, "Se rompió un enlace con (%u, %u) · calor +1", ox, oy);
+        break;
+    case LIFE_EVENT_BIRTH: {
+        bool mutation = w && e->other < w->count && e->aux < 4 &&
+            w->sites[e->other].type == LIFE_R && w->sites[e->other].gene != e->aux;
+        snprintf(buf, cap, "Nació un replicante R · gen %u%s", e->aux,
+                 mutation ? " (mutación)" : "");
+        break;
+    }
+    case LIFE_EVENT_DEATH:
+        snprintf(buf, cap, "Replicante R → A + B · liberó 1 de calor");
+        break;
+    case LIFE_EVENT_DIFFUSION:
+        snprintf(buf, cap, "Difusión térmica: %u de calor hacia (%u, %u)", e->amount, ox, oy);
+        break;
+    case LIFE_EVENT_EXCHANGE_IN:
+        snprintf(buf, cap, "Entró energía: +%u de calor", e->amount);
+        break;
+    case LIFE_EVENT_EXCHANGE_OUT:
+        snprintf(buf, cap, "Salió energía: −%u de calor", e->amount);
+        break;
+    case LIFE_EVENT_GROUP_MOVE:
+        snprintf(buf, cap, "Grupo de %u sitios se desplazó a (%u, %u)", e->amount, ox, oy);
+        break;
+    case LIFE_EVENT_STRUCT_COPY:
+        snprintf(buf, cap, "Copia estructural: %u sitios enlazados hacia (%u, %u)",
+                 e->amount, ox, oy);
+        break;
+    default:
+        snprintf(buf, cap, "Suceso del motor");
+        break;
+    }
+}
+static void event_balance(const LifeEvent *e, char *buf, size_t cap) {
+    if (e->energy_delta > 0) snprintf(buf, cap, "ΔE = +%lld · entra energía", (long long)e->energy_delta);
+    else if (e->energy_delta < 0) snprintf(buf, cap, "ΔE = %lld · sale energía", (long long)e->energy_delta);
+    else if (e->heat_delta > 0) snprintf(buf, cap, "Calor %+lld · energía total conservada", (long long)e->heat_delta);
+    else if (e->heat_delta < 0) snprintf(buf, cap, "Calor %lld · energía total conservada", (long long)e->heat_delta);
+    else if (e->type == LIFE_EVENT_DIFFUSION) snprintf(buf, cap, "Transferencia interna · calor conservado");
+    else snprintf(buf, cap, "Masa y energía conservadas");
+}
+static SDL_Color event_color(const LifeEvent *e) {
+    switch (e->type) {
+    case LIFE_EVENT_REACTION_FORWARD: return COL_WARN;
+    case LIFE_EVENT_REACTION_REVERSE: return COL_ACCENT;
+    case LIFE_EVENT_BOND_FORM: return COL_ACCENT;
+    case LIFE_EVENT_BOND_BREAK: return COL_ORANGE;
+    case LIFE_EVENT_BIRTH: return COL_PINK;
+    case LIFE_EVENT_DEATH: return COL_ORANGE;
+    case LIFE_EVENT_DIFFUSION: return rgba(255, 170, 80, 255);
+    case LIFE_EVENT_EXCHANGE_IN: return COL_OK;
+    case LIFE_EVENT_EXCHANGE_OUT: return COL_ACCENT;
+    case LIFE_EVENT_GROUP_MOVE: return COL_PINK;
+    case LIFE_EVENT_STRUCT_COPY: return COL_OK;
+    case LIFE_EVENT_MOVE: return type_color(e->aux);
+    default: return COL_TEXT;
+    }
+}
+static double event_ttl(const LifeEvent *e) {
+    switch (e->type) {
+    case LIFE_EVENT_MOVE: return 1.1;
+    case LIFE_EVENT_DIFFUSION: return 0.9;
+    case LIFE_EVENT_BIRTH: return 2.1;
+    case LIFE_EVENT_STRUCT_COPY: return 2.2;
+    case LIFE_EVENT_REACTION_FORWARD:
+    case LIFE_EVENT_REACTION_REVERSE: return 1.9;
+    default: return 1.5;
+    }
+}
+
+static void ensure_bfs(App *app) {
+    size_t n = app->world->count;
+    if (app->bfs_cap != n || !app->bfs_mark) {
+        free(app->bfs_mark);
+        app->bfs_mark = n ? calloc(n, sizeof *app->bfs_mark) : NULL;
+        app->bfs_cap = app->bfs_mark ? n : 0;
+        app->bfs_stamp = 0;
+    }
+    if (app->bfs_queue_cap != n || !app->bfs_queue) {
+        free(app->bfs_queue);
+        app->bfs_queue = n ? calloc(n, sizeof *app->bfs_queue) : NULL;
+        app->bfs_queue_cap = app->bfs_queue ? n : 0;
+    }
+}
+static size_t mark_connected_group(App *app, size_t start, uint32_t *out_stamp) {
+    ensure_bfs(app);
+    if (!app->bfs_mark || !app->bfs_queue || start >= app->world->count) {
+        if (out_stamp) *out_stamp = 0;
+        return 0;
+    }
+    if (++app->bfs_stamp == 0) {
+        memset(app->bfs_mark, 0, app->bfs_cap * sizeof *app->bfs_mark);
+        app->bfs_stamp = 1;
+    }
+    uint32_t stamp = app->bfs_stamp;
+    const LifeWorld *w = app->world;
+    size_t head = 0, tail = 0;
+    app->bfs_queue[tail++] = (uint32_t)start;
+    app->bfs_mark[start] = stamp;
+    static const unsigned dirs[4] = {LIFE_N, LIFE_E, LIFE_S, LIFE_W};
+    while (head < tail) {
+        size_t a = app->bfs_queue[head++];
+        for (unsigned k = 0; k < 4; ++k) {
+            unsigned d = dirs[k];
+            if (!(w->sites[a].bonds & d)) continue;
+            size_t b;
+            if (life_neighbor(w, a, d, &b) && app->bfs_mark[b] != stamp) {
+                app->bfs_mark[b] = stamp;
+                app->bfs_queue[tail++] = (uint32_t)b;
+            }
+        }
+    }
+    if (out_stamp) *out_stamp = stamp;
+    return tail;
+}
+static size_t group_size_at(App *app, size_t start) {
+    if (start >= app->world->count || !app->world->sites[start].bonds) return 1;
+    return mark_connected_group(app, start, NULL);
+}
+static void ensure_group_labels(App *app) {
+    const LifeWorld *w = app->world;
+    size_t n = w->count;
+    if (!app->group_label || app->group_label_count != n) {
+        free(app->group_label);
+        app->group_label = n ? malloc(n * sizeof *app->group_label) : NULL;
+        app->group_label_count = app->group_label ? n : 0;
+        app->group_label_valid = false;
+    }
+    if (!app->group_label) return;
+    if (app->group_label_valid && app->group_label_tick == w->history.tick) return;
+    ensure_bfs(app);
+    if (!app->bfs_queue) { app->group_label_valid = false; return; }
+    for (size_t i = 0; i < n; ++i) app->group_label[i] = UINT32_MAX;
+    uint32_t next = 0;
+    static const unsigned dirs[4] = {LIFE_N, LIFE_E, LIFE_S, LIFE_W};
+    for (size_t i = 0; i < n; ++i) {
+        if (!w->sites[i].bonds || app->group_label[i] != UINT32_MAX) continue;
+        size_t head = 0, tail = 0;
+        app->bfs_queue[tail++] = (uint32_t)i;
+        app->group_label[i] = next;
+        while (head < tail) {
+            size_t a = app->bfs_queue[head++];
+            for (unsigned k = 0; k < 4; ++k) {
+                unsigned d = dirs[k];
+                if (!(w->sites[a].bonds & d)) continue;
+                size_t b;
+                if (life_neighbor(w, a, d, &b) && app->group_label[b] == UINT32_MAX) {
+                    app->group_label[b] = next;
+                    app->bfs_queue[tail++] = (uint32_t)b;
+                }
+            }
+        }
+        ++next;
+    }
+    app->group_label_tick = w->history.tick;
+    app->group_label_valid = true;
+}
+static SDL_Color group_color(uint32_t gid) {
+    static const SDL_Color palette[10] = {
+        {56, 189, 248, 255}, {251, 146, 60, 255}, {52, 211, 153, 255},
+        {192, 132, 252, 255}, {250, 204, 21, 255}, {244, 114, 182, 255},
+        {45, 212, 191, 255}, {248, 113, 113, 255}, {163, 230, 53, 255},
+        {129, 140, 248, 255}
+    };
+    return palette[gid % 10u];
+}
+
+static void set_notice(App *app, const char *msg) {
+    if (msg && *msg) {
+        snprintf(app->sel_notice, sizeof app->sel_notice, "%s", msg);
+        app->sel_has_notice = true;
+    } else {
+        app->sel_notice[0] = 0;
+        app->sel_has_notice = false;
+    }
+}
+static void selection_click(App *app, size_t index) {
+    const LifeWorld *w = app->world;
+    app->selected = true;
+    app->group_mode = false;
+    app->sel_index = index;
+    app->sel_prev_type = w->sites[index].type;
+    app->sel_prev_heat = w->sites[index].heat;
+    app->sel_prev_valid = true;
+    app->sel_group_valid = false;
+    app->sel_event_seen = false;
+    set_notice(app, "");
+    app->has_focus_event = false;
+}
+static void enter_group_selection(App *app) {
+    if (!app->selected || app->sel_index >= app->world->count) return;
+    if (!app->world->sites[app->sel_index].bonds) return;
+    app->group_mode = true;
+    uint32_t stamp = 0;
+    size_t count = mark_connected_group(app, app->sel_index, &stamp);
+    app->sel_group_stamp = stamp;
+    app->sel_group_count = count;
+    app->sel_group_valid = true;
+    app->sel_event_seen = false;
+    set_notice(app, "");
+}
+
+static void refresh_selection_state(App *app, bool stepped) {
+    if (!app->selected || app->sel_index >= app->world->count) return;
+    const LifeWorld *w = app->world;
+    if (app->group_mode) {
+        uint32_t stamp = 0;
+        size_t count = mark_connected_group(app, app->sel_index, &stamp);
+        if (!w->sites[app->sel_index].bonds) {
+            app->group_mode = false;
+            app->sel_group_valid = false;
+            set_notice(app, "El grupo se deshizo: el sitio seleccionado ya no tiene enlaces.");
+        } else {
+            if (app->sel_group_valid && count != app->sel_group_count) {
+                snprintf(app->sel_notice, sizeof app->sel_notice,
+                         "El grupo enlazado cambió: ahora tiene %zu sitios.", count);
+                app->sel_has_notice = true;
+            }
+            app->sel_group_stamp = stamp;
+            app->sel_group_count = count;
+            app->sel_group_valid = true;
+        }
+        app->sel_prev_type = w->sites[app->sel_index].type;
+        app->sel_prev_heat = w->sites[app->sel_index].heat;
+        app->sel_prev_valid = true;
+        app->sel_event_seen = false;
+        return;
+    }
+    const LifeSite s = w->sites[app->sel_index];
+    if (app->sel_event_seen) {
+        const LifeEvent *e = &app->sel_event;
+        uint32_t x, y, ox, oy;
+        site_xy(w, e->index, &x, &y);
+        site_xy(w, e->other, &ox, &oy);
+        (void)x; (void)y;
+        char msg[320] = "";
+        switch (e->type) {
+        case LIFE_EVENT_MOVE:
+            if (e->index == app->sel_index)
+                snprintf(msg, sizeof msg, "El componente %s se desplazó a (%u, %u). Este sitio quedó %s.",
+                         type_short(e->aux), ox, oy, s.type == LIFE_EMPTY ? "vacío" : "ocupado");
+            else
+                snprintf(msg, sizeof msg, "Llegó un componente %s desde (%u, %u).",
+                         type_short(e->aux), ox, oy);
+            break;
+        case LIFE_EVENT_REACTION_FORWARD:
+            if (e->index == app->sel_index)
+                snprintf(msg, sizeof msg, "Reacción aceptada: A + B → C (calor +1).");
+            else
+                snprintf(msg, sizeof msg, "El componente de este sitio se consumió en una reacción con (%u, %u).", ox, oy);
+            break;
+        case LIFE_EVENT_REACTION_REVERSE:
+            if (e->index == app->sel_index)
+                snprintf(msg, sizeof msg, "Reacción inversa: C → A + B (calor −1).");
+            else
+                snprintf(msg, sizeof msg, "Se creó un componente B en este sitio por reacción inversa.");
+            break;
+        case LIFE_EVENT_BOND_FORM:
+            snprintf(msg, sizeof msg, "Se formó un enlace con (%u, %u) (calor −1).", ox, oy);
+            break;
+        case LIFE_EVENT_BOND_BREAK:
+            snprintf(msg, sizeof msg, "Se rompió un enlace con (%u, %u) (calor +1).", ox, oy);
+            break;
+        case LIFE_EVENT_BIRTH:
+            if (e->index == app->sel_index)
+                snprintf(msg, sizeof msg, "Nació un replicante R (gen %u) en este sitio.", e->aux);
+            else
+                snprintf(msg, sizeof msg, "Un replicante R se copió desde este sitio.");
+            break;
+        case LIFE_EVENT_DEATH:
+            if (e->index == app->sel_index)
+                snprintf(msg, sizeof msg, "El replicante R se degradó en A + B (calor +1).");
+            else
+                snprintf(msg, sizeof msg, "Se creó un componente B al degradarse el R de (%u, %u).", ox, oy);
+            break;
+        case LIFE_EVENT_DIFFUSION:
+            if (e->index == app->sel_index)
+                snprintf(msg, sizeof msg, "El calor cedió %u unidades hacia (%u, %u).", e->amount, ox, oy);
+            else
+                snprintf(msg, sizeof msg, "Este sitio recibió %u unidades de calor desde (%u, %u).", e->amount, ox, oy);
+            break;
+        case LIFE_EVENT_EXCHANGE_IN:
+            snprintf(msg, sizeof msg, "Entró energía: +%u de calor.", e->amount);
+            break;
+        case LIFE_EVENT_EXCHANGE_OUT:
+            snprintf(msg, sizeof msg, "Salió energía: −%u de calor.", e->amount);
+            break;
+        case LIFE_EVENT_GROUP_MOVE:
+            snprintf(msg, sizeof msg, "Un grupo enlazado se desplazó cerca de este sitio.");
+            break;
+        case LIFE_EVENT_STRUCT_COPY:
+            snprintf(msg, sizeof msg, "Copia estructural: se formó un grupo de %u sitios a partir de una plantilla.",
+                     e->amount);
+            break;
+        default: break;
+        }
+        set_notice(app, msg);
+    } else if (stepped && app->sel_prev_valid) {
+        if (s.type != app->sel_prev_type) {
+            char msg[256];
+            if (app->sel_prev_type != LIFE_EMPTY && s.type == LIFE_EMPTY)
+                snprintf(msg, sizeof msg, "El componente %s que estaba aquí ya no está (el sitio está vacío).",
+                         type_short(app->sel_prev_type));
+            else if (app->sel_prev_type == LIFE_EMPTY)
+                snprintf(msg, sizeof msg, "Ahora hay un componente %s en este sitio.", type_short(s.type));
+            else
+                snprintf(msg, sizeof msg, "Cambio en el sitio: %s → %s.",
+                         type_short(app->sel_prev_type), type_short(s.type));
+            set_notice(app, msg);
+        } else if (s.heat != app->sel_prev_heat && app->view == LIFE_VIEW_HEAT) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "Calor del sitio: %u → %u.", app->sel_prev_heat, s.heat);
+            set_notice(app, msg);
+        }
+    }
+    app->sel_prev_type = s.type;
+    app->sel_prev_heat = s.heat;
+    app->sel_prev_valid = true;
+    app->sel_event_seen = false;
+}
+
+/* ==========================================================================
+ * Layout
+ * ========================================================================== */
+
+static void layout_button(App *app, Layout *L, int id, SDL_FRect r, const char *label,
+                          const char *tip, const char *key, bool active, bool disabled,
+                          bool segment) {
+    (void)app;
+    if (L->nbuttons >= UI_MAX_BUTTONS) return;
+    UiButton *b = &L->buttons[L->nbuttons++];
+    b->id = id;
+    b->r = r;
+    b->label = label;
+    b->tip = tip;
+    b->key = key;
+    b->active = active;
+    b->disabled = disabled;
+    b->segment = segment;
+}
+static float button_text_width(App *app, const char *label) {
+    return (float)text_width(app, F_BOLD, label);
+}
+static float notice_box_height(App *app, float width) {
+    float s = (float)app->scale;
+    int lines = 0;
+    text_block_height(app, F_SMALL, width - 16.0f * s, 14.0f * s, app->sel_notice, 4, &lines);
+    if (lines < 1) lines = 1;
+    return (float)lines * 14.0f * s + 14.0f * s;
+}
+static int site_desc_lines(App *app, float width, unsigned type) {
+    int lines = 0;
+    text_block_height(app, F_SMALL, width, 16.0f * (float)app->scale,
+                      type_desc(type), 3, &lines);
+    return lines < 1 ? 1 : lines;
+}
+static float inspector_button_y(App *app, Layout *L, float iy, float inner_w) {
+    (void)L;
+    float s = (float)app->scale;
+    float y = iy + 26.0f * s + 34.0f * s;
+    const LifeWorld *w = app->world;
+    if (app->group_mode) {
+        y += 2.0f * 16.0f * s + 6.0f * s; /* group description */
+        if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
+        y += 5.0f * 19.0f * s + 8.0f * s;
+        return y;
+    }
+    unsigned t = app->sel_index < w->count ? w->sites[app->sel_index].type : 0;
+    y += (float)site_desc_lines(app, inner_w, t) * 16.0f * s + 6.0f * s;
+    if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
+    y += 6.0f * 19.0f * s + 8.0f * s;
+    if (t == LIFE_R) y += 3.0f * 16.0f * s + 6.0f * s;
+    return y;
+}
+static float inspector_needed_height(App *app, float inner_w) {
+    float s = (float)app->scale;
+    if (!app->selected) return 138.0f * s;
+    const LifeWorld *w = app->world;
+    if (app->sel_index >= w->count) return 138.0f * s;
+    float y = 26.0f * s + 34.0f * s;
+    if (app->group_mode) {
+        y += 2.0f * 16.0f * s + 6.0f * s;
+        if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
+        y += 5.0f * 19.0f * s + 8.0f * s + 26.0f * s + 8.0f * s;
+        y += 2.0f * 13.5f * s + 4.0f * s;
+        return y + 4.0f * s;
+    }
+    unsigned t = w->sites[app->sel_index].type;
+    y += (float)site_desc_lines(app, inner_w, t) * 16.0f * s + 6.0f * s;
+    if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
+    y += 6.0f * 19.0f * s + 8.0f * s;
+    if (t == LIFE_R) y += 3.0f * 16.0f * s + 6.0f * s;
+    if (w->sites[app->sel_index].bonds) y += 26.0f * s + 8.0f * s;
+    y += 2.0f * 13.5f * s + 4.0f * s;
+    return y + 4.0f * s;
+}
+static void compute_layout(App *app, Layout *L) {
+    memset(L, 0, sizeof *L);
+    float s = (float)app->scale;
+    float W = (float)app->win_w, H = (float)app->win_h;
+    L->scale = s;
+    L->pad = 14.0f * s;
+    L->topbar_h = 96.0f * s;
+    L->row1_h = 52.0f * s;
+    L->row2_h = 44.0f * s;
+    L->status_h = 42.0f * s;
+    float padx = 10.0f * s;
+    float btn_h = 28.0f * s;
+    bool compact = W < 1020.0f * s;
+    float gap = compact ? 6.0f * s : 8.0f * s;
+
+    L->panel_w = app->panel_open ? clampf(W * 0.27f, 292.0f * s, 372.0f * s) : 0.0f;
+    if (L->panel_w > W * 0.46f) L->panel_w = W * 0.46f;
+    L->topbar = (SDL_FRect){0, 0, W, L->topbar_h};
+    L->status = (SDL_FRect){0, H - L->status_h, W, L->status_h};
+    L->panel = (SDL_FRect){W - L->panel_w, L->topbar_h, L->panel_w,
+                           H - L->topbar_h - L->status_h};
+    L->map = (SDL_FRect){0, L->topbar_h, W - L->panel_w,
+                         H - L->topbar_h - L->status_h};
+
+    /* Row 1: right-side buttons, from right to left. */
+    float bx = W - 12.0f * s;
+    float by = (L->row1_h - btn_h) * 0.5f;
+    {
+        const char *labels[3] = {"Inspector", "Ayuda", "Escenarios"};
+        const char *tips[3] = {"Mostrar u ocultar el panel lateral de inspección",
+                               "Abrir la ayuda, los atajos y los límites del modelo",
+                               "Elegir un escenario guiado reproducible"};
+        const char *keys[3] = {"", "F1", ""};
+        int ids[3] = {BTN_PANEL, BTN_HELP, BTN_SCENARIOS};
+        for (int i = 0; i < 3; ++i) {
+            float w = button_text_width(app, labels[i]) + 2.0f * padx;
+            bx -= w;
+            SDL_FRect r = {bx, by, w, btn_h};
+            layout_button(app, L, ids[i], r, labels[i], tips[i], keys[i],
+                          ids[i] == BTN_PANEL && app->panel_open, false, false);
+            bx -= 7.0f * s;
+        }
+    }
+
+    /* Row 2: playback and speed on the left, views and save on the right. */
+    float y2 = L->row1_h + (L->row2_h - btn_h) * 0.5f;
+    float x = 12.0f * s;
+    {
+        const char *play = app->paused ? "Continuar" : "Pausar";
+        float wc = button_text_width(app, "Continuar");
+        float wp = button_text_width(app, "Pausar");
+        float w = maxf(wc, wp) + 2.0f * padx;
+        L->btn_play = (SDL_FRect){x, y2, w, btn_h};
+        layout_button(app, L, BTN_PLAY, L->btn_play, play,
+                      app->paused ? "Reanudar la simulación" : "Pausar la simulación",
+                      "Espacio", !app->paused, false, false);
+        x += w + gap;
+        const char *step = "Paso";
+        w = button_text_width(app, step) + 2.0f * padx;
+        L->btn_step = (SDL_FRect){x, y2, w, btn_h};
+        layout_button(app, L, BTN_STEP, L->btn_step, step,
+                      "Avanzar exactamente un paso (solo en pausa)",
+                      "→", false, !app->paused, false);
+        x += w + gap;
+        const char *restart = "Reiniciar";
+        w = button_text_width(app, restart) + 2.0f * padx;
+        L->btn_restart = (SDL_FRect){x, y2, w, btn_h};
+        layout_button(app, L, BTN_RESTART, L->btn_restart, restart,
+                      "Reiniciar el escenario o mundo inicial con la misma semilla",
+                      "", false, false, false);
+        x += w + (compact ? 10.0f * s : 14.0f * s);
+        float speed_btn_w = 28.0f * s;
+        L->btn_slow = (SDL_FRect){x, y2, speed_btn_w, btn_h};
+        layout_button(app, L, BTN_SLOW, L->btn_slow, "−",
+                      "Reducir la velocidad de simulación", "−", false, app->speed <= 0, false);
+        x += speed_btn_w + 4.0f * s;
+        const char *sp = speed_name(app->speed);
+        float spw_max = 0.0f;
+        for (int i = 0; i < 7; ++i) {
+            float sw = button_text_width(app, speed_name(i));
+            if (sw > spw_max) spw_max = sw;
+        }
+        w = spw_max + 2.0f * 9.0f * s;
+        L->speed_pill = (SDL_FRect){x, y2, w, btn_h};
+        (void)sp;
+        x += w + 4.0f * s;
+        L->btn_fast = (SDL_FRect){x, y2, speed_btn_w, btn_h};
+        layout_button(app, L, BTN_FAST, L->btn_fast, "+",
+                      "Aumentar la velocidad de simulación", "+", false, app->speed >= 6, false);
+    }
+    {
+        const char *save = "Guardar";
+        float w = button_text_width(app, save) + 2.0f * padx;
+        float sx = W - 12.0f * s - w;
+        SDL_FRect r = {sx, y2, w, btn_h};
+        layout_button(app, L, BTN_SAVE, r, save, "Guardar el estado actual en world.life",
+                      "F5", false, false, false);
+        const char *views[4] = {"Materia", "Calor", "Energía", "Estructuras"};
+        const char *vtips[4] = {
+            "Vista de materia: componentes A, B, C, R y enlaces",
+            "Vista de calor: mapa térmico y escala de unidades",
+            "Vista de energía: calor más energía interna y enlaces",
+            "Vista de estructuras: enlaces y grupos conectados"
+        };
+        float vpad = 8.0f * s, vgap = 3.0f * s;
+        float vw[4], total = 0;
+        for (int i = 0; i < 4; ++i) {
+            vw[i] = button_text_width(app, views[i]) + 2.0f * vpad;
+            total += vw[i] + (i ? vgap : 0.0f);
+        }
+        float vx = sx - 12.0f * s - total;
+        for (int i = 0; i < 4; ++i) {
+            SDL_FRect vr = {vx, y2, vw[i], btn_h};
+            L->view_btns[i] = vr;
+            const char *keys[4] = {"1", "2", "3", "4"};
+            layout_button(app, L, BTN_VIEW0 + i, vr, views[i], vtips[i], keys[i],
+                          (int)app->view == i, false, true);
+            vx += vw[i] + vgap;
+        }
+    }
+
+    /* Sidebar content areas. */
+    if (app->panel_open) {
+        float xpad = L->panel.x + L->pad;
+        float y = L->panel.y + L->pad;
+        float inner_w = L->panel.w - 2.0f * L->pad;
+        float title_h = 30.0f * s;
+        float oc_w = button_text_width(app, "Ocultar") + 2.0f * 8.0f * s;
+        SDL_FRect oc = {L->panel.x + L->panel.w - L->pad - oc_w,
+                        y + 2.0f * s, oc_w, 24.0f * s};
+        layout_button(app, L, BTN_PANEL, oc, "Ocultar",
+                      "Plegar el panel lateral", "", false, false, false);
+        float iy = y + title_h + 6.0f * s;
+        float max_h = (L->panel.h - 2.0f * L->pad) * 0.60f;
+        float need = inspector_needed_height(app, inner_w);
+        L->inspector_h = minf(need, max_h);
+        if (L->inspector_h < 80.0f * s) L->inspector_h = 80.0f * s;
+        float tabs_y = iy + L->inspector_h + 8.0f * s;
+        L->tabs_y = tabs_y;
+        float tab_h = 28.0f * s;
+        L->tab_act = (SDL_FRect){xpad, tabs_y, inner_w * 0.5f - 2.0f * s, tab_h};
+        L->tab_det = (SDL_FRect){xpad + inner_w * 0.5f + 2.0f * s, tabs_y,
+                                 inner_w * 0.5f - 2.0f * s, tab_h};
+        layout_button(app, L, BTN_TAB_ACT, L->tab_act, "Actividad",
+                      "Historial reciente de sucesos aceptados por el motor", "", !app->details_open, false, true);
+        layout_button(app, L, BTN_TAB_DET, L->tab_det, "Detalles",
+                      "Valores técnicos del estado simulado", "", app->details_open, false, true);
+        float cy = tabs_y + tab_h + 8.0f * s;
+        float ch = L->panel.y + L->panel.h - L->pad - cy;
+        if (ch < 10.0f * s) ch = 10.0f * s;
+        L->events_area = (SDL_FRect){xpad, cy, inner_w, ch};
+        L->details_area = L->events_area;
+        float max_x = L->panel.x + L->panel.w - L->pad;
+        float iby = inspector_button_y(app, L, iy, inner_w);
+        if (app->selected && !app->group_mode && app->sel_index < app->world->count &&
+            app->world->sites[app->sel_index].bonds) {
+            const char *bl = "Seleccionar grupo enlazado";
+            float bw = minf(button_text_width(app, bl) + 2.0f * 9.0f * s, inner_w);
+            L->group_btn = (SDL_FRect){xpad, iby, bw, 26.0f * s};
+            layout_button(app, L, BTN_GROUP_SELECT, L->group_btn, bl,
+                          "Resaltar todos los sitios conectados por enlaces",
+                          "G", false, false, false);
+        }
+        if (app->group_mode) {
+            L->group_clear_btn = (SDL_FRect){xpad, iby, inner_w, 26.0f * s};
+            layout_button(app, L, BTN_GROUP_CLEAR, L->group_clear_btn, "Volver al sitio seleccionado",
+                          "Dejar de seleccionar el grupo y mantener el sitio",
+                          "", false, false, false);
+        }
+        (void)max_x;
+    }
+
+    /* Guide card over the map. */
+    if (app->origin_scenario >= 0 && L->map.w > 0) {
+        float gw = minf(430.0f * s, L->map.w - 24.0f * s);
+        float gh = 190.0f * s;
+        if (gw < 220.0f * s) gw = maxf(120.0f * s, L->map.w - 24.0f * s);
+        L->guide_card = (SDL_FRect){L->map.x + 12.0f * s, L->map.y + 12.0f * s, gw, gh};
+        if (app->guide_open) {
+            float hw = button_text_width(app, "Ocultar") + 2.0f * 8.0f * s;
+            L->guide_hide = (SDL_FRect){L->guide_card.x + gw - hw - 10.0f * s,
+                                        L->guide_card.y + 9.0f * s, hw, 23.0f * s};
+            layout_button(app, L, BTN_GUIDE_HIDE, L->guide_hide, "Ocultar",
+                          "Ocultar la guía de este escenario", "", false, false, false);
+        } else {
+            L->guide_show = (SDL_FRect){L->map.x + 12.0f * s, L->map.y + 12.0f * s,
+                                        160.0f * s, 27.0f * s};
+            layout_button(app, L, BTN_GUIDE_SHOW, L->guide_show, "Guía del escenario",
+                          "Mostrar la explicación y los objetivos del escenario", "", false, false, false);
+        }
+    }
+
+    /* Modals. */
+    if (app->show_picker) {
+        float pw = minf(W - 28.0f * s, 1160.0f * s);
+        float ph = minf(H - 20.0f * s, 820.0f * s);
+        L->picker_panel = (SDL_FRect){(W - pw) * 0.5f, (H - ph) * 0.5f, pw, ph};
+        float pad = 18.0f * s;
+        float top = L->picker_panel.y + pad + 58.0f * s;
+        float bottom = L->picker_panel.y + L->picker_panel.h - pad - 18.0f * s;
+        float gap = 9.0f * s;
+        float cw = (L->picker_panel.w - 2.0f * pad - gap) * 0.5f;
+        float ch = (bottom - top - 2.0f * gap) / 3.0f;
+        L->picker_card_count = life_scenario_count();
+        if (L->picker_card_count > 8) L->picker_card_count = 8;
+        for (int i = 0; i < L->picker_card_count; ++i) {
+            int col = i % 2, row = i / 2;
+            L->picker_cards[i] = (SDL_FRect){
+                L->picker_panel.x + pad + (float)col * (cw + gap),
+                top + (float)row * (ch + gap), cw, ch
+            };
+        }
+        if (app->picker_can_close) {
+            float bw = button_text_width(app, "Volver") + 2.0f * 10.0f * s;
+            L->picker_close = (SDL_FRect){
+                L->picker_panel.x + L->picker_panel.w - pad - bw,
+                L->picker_panel.y + pad - 2.0f * s, bw, 26.0f * s
+            };
+            layout_button(app, L, BTN_PICKER_CLOSE, L->picker_close, "Volver",
+                          "Cerrar el selector y volver al mundo actual", "Esc", false, false, false);
+        }
+    }
+    if (app->show_help) {
+        float pw = minf(W - 32.0f * s, 960.0f * s);
+        float ph = minf(H - 24.0f * s, 730.0f * s);
+        L->help_panel = (SDL_FRect){(W - pw) * 0.5f, (H - ph) * 0.5f, pw, ph};
+        float pad = 18.0f * s;
+        float bw = button_text_width(app, "Cerrar") + 2.0f * 10.0f * s;
+        L->help_close = (SDL_FRect){
+            L->help_panel.x + L->help_panel.w - pad - bw,
+            L->help_panel.y + pad - 2.0f * s, bw, 26.0f * s
+        };
+        layout_button(app, L, BTN_HELP_CLOSE, L->help_close, "Cerrar",
+                      "Cerrar la ayuda", "Esc", false, false, false);
+    }
+}
+
+static bool rect_contains(SDL_FRect r, float x, float y) {
+    return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+/* ==========================================================================
+ * World lifecycle, event polling and stepping
+ * ========================================================================== */
+
+static void toast(App *app, const char *msg) {
+    snprintf(app->toast, sizeof app->toast, "%s", msg);
+    app->toast_until = now_seconds() + 3.2;
+}
+static void update_event_mask(App *app) {
+    uint32_t mask = LIFE_EMASK_MOVE | LIFE_EMASK_REACTION | LIFE_EMASK_BOND |
+                    LIFE_EMASK_CONTROL | LIFE_EMASK_EXCHANGE | LIFE_EMASK_COLLECTIVE |
+                    LIFE_EMASK_STRUCT;
+    if (app->view == LIFE_VIEW_HEAT || app->view == LIFE_VIEW_ENERGY)
+        mask |= LIFE_EMASK_DIFFUSION;
+    life_events_set_mask(app->world, mask);
+}
+static void reset_after_world_change(App *app, bool fit) {
+    app->selected = false;
+    app->group_mode = false;
+    app->sel_prev_valid = false;
+    app->sel_event_seen = false;
+    app->sel_group_valid = false;
+    app->sel_has_notice = false;
+    app->sel_notice[0] = 0;
+    app->has_focus_event = false;
+    app->effect_count = 0;
+    app->recent_count = 0;
+    app->recent_total = UINT64_MAX;
+    app->recent_tick = UINT64_MAX;
+    app->event_scroll = 0;
+    app->stats_valid = false;
+    app->group_label_valid = false;
+    app->drawn_tick = UINT64_MAX;
+    app->palette_valid = false;
+    app->texture_dirty = true;
+    app->accumulator = 0.0;
+    app->dragging = false;
+    app->drag_candidate = false;
+    app->drag_moved = false;
+    app->sel_event_seen = false;
+    app->focus_keyboard = false;
+    app->focus_id = 0;
+    app->focus_card = -1;
+    if (app->world && app->world->sites) {
+        (void)life_events_enable(app->world, LIFE_EMASK_ALL);
+        app->events_ready = true;
+        app->last_seq = 0;
+        update_event_mask(app);
+    }
+    if (fit) app->fit_pending = true;
+}
+static bool choose_scenario(App *app, int idx) {
+    const LifeScenarioInfo *info = life_scenario_info(idx);
+    if (!info) return false;
+    LifeWorld nw = {0};
+    if (!life_scenario_create(&nw, idx)) return false;
+    life_world_destroy(app->world);
+    *app->world = nw;
+    app->origin_scenario = idx;
+    app->origin_config = app->world->config;
+    app->origin_seed = app->world->history.seed;
+    app->origin_load_path[0] = 0;
+    if (app->origin_world_valid) {
+        life_world_destroy(&app->origin_world);
+        app->origin_world_valid = false;
+    }
+    app->view = (LifeView)info->suggested_view;
+    app->paused = info->start_paused;
+    app->guide_open = true;
+    app->details_open = false;
+    app->show_picker = false;
+    app->show_help = false;
+    reset_after_world_change(app, true);
+    char msg[160];
+    snprintf(msg, sizeof msg, "Escenario abierto: %s", info->name);
+    toast(app, msg);
+    return true;
+}
+static bool restart_world(App *app) {
+    LifeWorld nw = {0};
+    bool ok = false;
+    if (app->origin_scenario >= 0)
+        ok = life_scenario_create(&nw, app->origin_scenario);
+    else if (app->origin_world_valid)
+        ok = life_world_clone(&nw, &app->origin_world);
+    else if (app->origin_load_path[0])
+        ok = life_load(&nw, app->origin_load_path);
+    else
+        ok = life_world_create(&nw, &app->origin_config, app->origin_seed);
+    if (!ok) return false;
+    life_world_destroy(app->world);
+    *app->world = nw;
+    app->paused = true;
+    if (app->origin_scenario >= 0) app->guide_open = true;
+    reset_after_world_change(app, true);
+    toast(app, "Estado inicial restaurado con la misma semilla");
+    return true;
+}
+static void effect_push(App *app, const LifeEvent *ev, double now) {
+    if (app->effect_count >= UI_MAX_EFFECTS) {
+        memmove(&app->effects[0], &app->effects[1],
+                (size_t)(UI_MAX_EFFECTS - 1) * sizeof app->effects[0]);
+        app->effect_count = UI_MAX_EFFECTS - 1;
+    }
+    VisualEffect *fx = &app->effects[app->effect_count++];
+    fx->ev = *ev;
+    fx->born = now;
+    fx->ttl = event_ttl(ev);
+}
+static void poll_events(App *app, bool replace_effects) {
+    if (!app->world) return;
+    if (replace_effects) app->effect_count = 0;
+    LifeEvent buf[UI_POLL_BATCH];
+    uint64_t after = app->last_seq;
+    double now = now_seconds();
+    for (int batch = 0; batch < 128; ++batch) {
+        uint64_t next = after;
+        size_t n = life_events_poll(app->world, after, buf, UI_POLL_BATCH, &next);
+        if (n == 0) { after = next > after ? next : after; break; }
+        for (size_t i = 0; i < n; ++i) {
+            effect_push(app, &buf[i], now);
+            if (app->selected && !app->group_mode &&
+                (buf[i].index == app->sel_index || buf[i].other == app->sel_index)) {
+                app->sel_event = buf[i];
+                app->sel_event_seen = true;
+            }
+        }
+        after = next;
+    }
+    app->last_seq = after;
+}
+static void expire_effects(App *app, double now) {
+    if (app->paused || app->effect_count == 0) return;
+    int w = 0;
+    for (int i = 0; i < app->effect_count; ++i) {
+        if (now - app->effects[i].born < app->effects[i].ttl)
+            app->effects[w++] = app->effects[i];
+    }
+    app->effect_count = w;
+}
+static bool set_view(App *app, LifeView view) {
+    if (view < LIFE_VIEW_MATTER || view > LIFE_VIEW_STRUCTURE) return false;
+    if (app->view != view) {
+        app->view = view;
+        app->texture_dirty = true;
+        app->palette_valid = false;
+        update_event_mask(app);
+    }
+    return true;
+}
+static void step_single(App *app) {
+    app->sel_event_seen = false;
+    if (!life_step(app->world, NULL)) {
+        toast(app, "No se pudo avanzar: límite de tiempo simulado alcanzado");
+        app->paused = true;
+        return;
+    }
+    poll_events(app, true);
+    refresh_selection_state(app, true);
+    app->texture_dirty = true;
+}
+static void run_steps(App *app, unsigned *done) {
+    app->sel_event_seen = false;
+    unsigned steps = 0;
+    while (app->accumulator >= 1.0 && steps < 128) {
+        if (!life_step(app->world, NULL)) {
+            toast(app, "No se pudo avanzar: límite de tiempo simulado alcanzado");
+            app->paused = true;
+            app->accumulator = 0;
+            break;
+        }
+        app->accumulator -= 1.0;
+        ++steps;
+    }
+    if (steps > 0) {
+        if (app->accumulator >= 1.0) app->accumulator = 0;
+        poll_events(app, false);
+        refresh_selection_state(app, true);
+        app->texture_dirty = true;
+    }
+    if (done) *done = steps;
+}
+static void refresh_stats(App *app) {
+    if (!app->world) return;
+    if (app->stats_valid && app->stats_tick == app->world->history.tick) return;
+    app->totals = life_totals(app->world);
+    if (!life_groups(app->world, &app->groups)) {
+        app->groups = (LifeGroups){0};
+    }
+    app->stats_tick = app->world->history.tick;
+    app->stats_valid = true;
+}
+static void refresh_recent(App *app) {
+    if (!app->world) return;
+    uint64_t total = life_events_total(app->world);
+    uint64_t tick = app->world->history.tick;
+    if (app->recent_total == total && app->recent_tick == tick) return;
+    app->recent_count = (int)life_events_recent(app->world, app->recent, UI_MAX_EVENTS_SHOWN * 2);
+    app->recent_total = total;
+    app->recent_tick = tick;
+}
+
+/* ==========================================================================
+ * World rendering (read-only)
+ * ========================================================================== */
+
+static void world_screen_rect(App *app, float *x, float *y, float *w, float *h) {
+    double sx0, sy0, sx1, sy1;
+    life_camera_world_to_screen(&app->cam, 0.0, 0.0, &sx0, &sy0);
+    life_camera_world_to_screen(&app->cam, (double)app->world->config.width,
+                                (double)app->world->config.height, &sx1, &sy1);
+    if (x) *x = (float)sx0;
+    if (y) *y = (float)sy0;
+    if (w) *w = (float)(sx1 - sx0);
+    if (h) *h = (float)(sy1 - sy0);
+}
+static void site_center(App *app, uint32_t idx, float *cx, float *cy) {
+    uint32_t w = app->world->config.width;
+    if (!w) { *cx = *cy = 0; return; }
+    double sx, sy;
+    life_camera_world_to_screen(&app->cam, (double)(idx % w) + 0.5,
+                                (double)(idx / w) + 0.5, &sx, &sy);
+    *cx = (float)sx; *cy = (float)sy;
+}
+static void site_cell_rect(App *app, uint32_t idx, SDL_FRect *r) {
+    double x, y, w, h;
+    if (!life_camera_site_rect(&app->cam, app->world->config.width,
+                               app->world->config.height, idx, &x, &y, &w, &h)) {
+        *r = (SDL_FRect){0, 0, 0, 0};
+        return;
+    }
+    *r = (SDL_FRect){(float)x, (float)y, (float)w, (float)h};
+}
+static bool ensure_texture(App *app) {
+    int ww = (int)app->world->config.width, wh = (int)app->world->config.height;
+    if (app->texture && app->tex_w == ww && app->tex_h == wh) return true;
+    if (app->texture) { SDL_DestroyTexture(app->texture); app->texture = NULL; }
+    app->texture = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_RGBA8888,
+                                     SDL_TEXTUREACCESS_STREAMING, ww, wh);
+    if (!app->texture) return false;
+    SDL_SetTextureScaleMode(app->texture, SDL_SCALEMODE_NEAREST);
+    app->tex_w = ww;
+    app->tex_h = wh;
+    app->texture_dirty = true;
+    return true;
+}
+static bool update_world_texture(App *app) {
+    if (!ensure_texture(app)) return false;
+    uint64_t tick = app->world->history.tick;
+    if (!app->texture_dirty && app->palette_valid && app->palette.view == app->view &&
+        app->drawn_tick == tick) return true;
+    if (!app->palette_valid || app->palette.view != app->view) {
+        life_palette_init(&app->palette, app->view, app->world->config.heat);
+        app->palette_valid = true;
+    }
+    void *pixels = NULL;
+    int pitch = 0;
+    if (!SDL_LockTexture(app->texture, NULL, &pixels, &pitch)) return false;
+    bool ok = pitch > 0 && (size_t)pitch <= SIZE_MAX / app->world->config.height &&
+        life_view_write(&app->palette, app->world, pixels, (size_t)pitch,
+                        (size_t)pitch * app->world->config.height);
+    SDL_UnlockTexture(app->texture);
+    if (!ok) return false;
+    app->drawn_tick = tick;
+    app->texture_dirty = false;
+    return true;
+}
+static void visible_range(App *app, Layout *L, uint32_t *x0, uint32_t *y0,
+                          uint32_t *x1, uint32_t *y1) {
+    double wx0, wy0, wx1, wy1;
+    life_camera_screen_to_world(&app->cam, L->map.x, L->map.y, &wx0, &wy0);
+    life_camera_screen_to_world(&app->cam, L->map.x + L->map.w, L->map.y + L->map.h, &wx1, &wy1);
+    double fx0 = floor(wx0), fy0 = floor(wy0), fx1 = ceil(wx1), fy1 = ceil(wy1);
+    if (fx0 < 0) fx0 = 0;
+    if (fy0 < 0) fy0 = 0;
+    double mw = (double)app->world->config.width, mh = (double)app->world->config.height;
+    if (fx1 > mw) fx1 = mw;
+    if (fy1 > mh) fy1 = mh;
+    if (fx1 <= fx0) fx1 = fx0 + 1;
+    if (fy1 <= fy0) fy1 = fy0 + 1;
+    if (fx0 > mw - 1) fx0 = mw > 0 ? mw - 1 : 0;
+    if (fy0 > mh - 1) fy0 = mh > 0 ? mh - 1 : 0;
+    *x0 = (uint32_t)fx0; *y0 = (uint32_t)fy0;
+    *x1 = (uint32_t)fx1; *y1 = (uint32_t)fy1;
+}
+static void draw_world_grid(App *app, Layout *L, uint32_t x0, uint32_t y0,
+                            uint32_t x1, uint32_t y1, float side) {
+    if (side < 10.0f) return;
+    float s = (float)app->scale;
+    SDL_Color grid = rgba(30, 46, 64, 150);
+    double lx0, ly0, lx1, ly1;
+    life_camera_world_to_screen(&app->cam, 0.0, 0.0, &lx0, &ly0);
+    life_camera_world_to_screen(&app->cam, (double)app->world->config.width,
+                                (double)app->world->config.height, &lx1, &ly1);
+    float top = maxf((float)ly0, L->map.y);
+    float bot = minf((float)ly1, L->map.y + L->map.h);
+    float lef = maxf((float)lx0, L->map.x);
+    float rig = minf((float)lx1, L->map.x + L->map.w);
+    if (bot <= top || rig <= lef) return;
+    set_color(app, grid);
+    for (uint32_t x = x0; x <= x1 && x <= app->world->config.width; ++x) {
+        double sx, sy;
+        life_camera_world_to_screen(&app->cam, (double)x, 0.0, &sx, &sy);
+        if ((float)sx >= lef && (float)sx <= rig)
+            SDL_RenderLine(app->renderer, (float)sx, top, (float)sx, bot);
+    }
+    for (uint32_t y = y0; y <= y1 && y <= app->world->config.height; ++y) {
+        double sx, sy;
+        life_camera_world_to_screen(&app->cam, 0.0, (double)y, &sx, &sy);
+        if ((float)sy >= top && (float)sy <= bot)
+            SDL_RenderLine(app->renderer, lef, (float)sy, rig, (float)sy);
+    }
+    (void)s;
+}
+static void draw_world_links(App *app, Layout *L, uint32_t x0, uint32_t y0,
+                             uint32_t x1, uint32_t y1) {
+    (void)L;
+    const LifeWorld *w = app->world;
+    uint32_t ww = w->config.width, wh = w->config.height;
+    float side = (float)app->cam.scale;
+    bool structure = app->view == LIFE_VIEW_STRUCTURE;
+    if (structure) {
+        if (side < 2.0f) return;
+        ensure_group_labels(app);
+    } else if (app->view == LIFE_VIEW_MATTER) {
+        if (side < 7.0f) return;
+    } else return;
+    bool has_group_mark = app->group_mode && app->bfs_mark && app->sel_group_stamp != 0;
+    for (uint32_t y = y0; y < y1 && y < wh; ++y) {
+        for (uint32_t x = x0; x < x1 && x < ww; ++x) {
+            size_t i = (size_t)y * ww + x;
+            uint8_t bonds = w->sites[i].bonds;
+            if (!bonds) continue;
+            bool selected_member = has_group_mark && i < app->bfs_cap &&
+                                   app->bfs_mark[i] == app->sel_group_stamp;
+            SDL_Color base = COL_BORDER;
+            if (structure) {
+                if (app->group_label && i < app->group_label_count &&
+                    app->group_label[i] != UINT32_MAX)
+                    base = group_color(app->group_label[i]);
+                else base = COL_ACCENT;
+            } else {
+                base = rgba(180, 205, 230, 130);
+            }
+            float thick = structure ? maxf(1.2f, side * 0.16f) : maxf(1.0f, side * 0.07f);
+            if (selected_member) { base = rgba(255, 255, 255, 255); thick = maxf(2.0f, side * 0.20f); }
+            else if (structure) base.a = 215;
+            float cx, cy;
+            site_center(app, (uint32_t)i, &cx, &cy);
+            float half = side * 0.5f;
+            if ((bonds & LIFE_E) && x + 1 < ww) {
+                float nx, ny;
+                site_center(app, (uint32_t)(i + 1), &nx, &ny);
+                draw_line_thick(app, cx, cy, nx, ny, base, thick);
+            } else if ((bonds & LIFE_E) && x + 1 >= ww) {
+                float nx, ny;
+                site_center(app, (uint32_t)((size_t)y * ww), &nx, &ny);
+                draw_line_thick(app, cx, cy, cx + half, cy, base, thick);
+                draw_line_thick(app, nx - half, ny, nx, ny, base, thick);
+            }
+            if ((bonds & LIFE_S) && y + 1 < wh) {
+                float nx, ny;
+                site_center(app, (uint32_t)(i + ww), &nx, &ny);
+                draw_line_thick(app, cx, cy, nx, ny, base, thick);
+            } else if ((bonds & LIFE_S) && y + 1 >= wh) {
+                float nx, ny;
+                site_center(app, (uint32_t)x, &nx, &ny);
+                draw_line_thick(app, cx, cy, cx, cy + half, base, thick);
+                draw_line_thick(app, nx, ny - half, nx, ny, base, thick);
+            }
+        }
+    }
+}
+static void draw_letter_centered(App *app, FontId font, SDL_Color color,
+                                 float cx, float cy, float side, char ch) {
+    char str[2] = {ch, 0};
+    int tw = 0, th = 0;
+    text_measure(app, font, str, &tw, &th);
+    float tx = cx - (float)tw * 0.5f;
+    float ty = cy - (float)th * 0.5f - side * 0.03f;
+    draw_text(app, font, color, tx, ty, str);
+}
+static void draw_world_shapes(App *app, Layout *L, uint32_t x0, uint32_t y0,
+                              uint32_t x1, uint32_t y1, float side) {
+    (void)L;
+    const LifeWorld *w = app->world;
+    uint32_t ww = w->config.width, wh = w->config.height;
+    bool matter = app->view == LIFE_VIEW_MATTER || app->view == LIFE_VIEW_STRUCTURE;
+    if (matter && side < 5.0f) return;
+    bool structure = app->view == LIFE_VIEW_STRUCTURE;
+    bool show_halo = structure;
+    if (structure) ensure_group_labels(app);
+    for (uint32_t y = y0; y < y1 && y < wh; ++y) {
+        for (uint32_t x = x0; x < x1 && x < ww; ++x) {
+            size_t i = (size_t)y * ww + x;
+            LifeSite s = w->sites[i];
+            SDL_FRect cell;
+            site_cell_rect(app, (uint32_t)i, &cell);
+            if (cell.w <= 0) continue;
+            if (!s.type) continue;
+            float cx = cell.x + cell.w * 0.5f, cy = cell.y + cell.h * 0.5f;
+            SDL_Color tc = type_color(s.type);
+            if (matter) {
+                float shape_size = side * (structure ? 0.62f : 0.84f);
+                if (show_halo && s.bonds) {
+                    SDL_Color gc = COL_ACCENT;
+                    if (app->group_label && i < app->group_label_count &&
+                        app->group_label[i] != UINT32_MAX)
+                        gc = group_color(app->group_label[i]);
+                    draw_sprite(app, 4, cx, cy, side * 1.22f, gc, 215);
+                }
+                unsigned alpha = (!structure || s.bonds) ? 255u : 70u;
+                draw_sprite(app, type_shape(s.type), cx, cy, shape_size, tc, alpha);
+                if (s.type == LIFE_R) {
+                    draw_sprite(app, 5, cx, cy, shape_size * 0.34f, tc,
+                                (!structure || s.bonds) ? 240u : 80u);
+                }
+                float letter_min = structure ? 19.0f : 15.0f;
+                if (side >= letter_min && (!structure || s.bonds)) {
+                    char ch = type_short(s.type)[0];
+                    FontId f = side >= 26.0f ? F_HEAD_BOLD : F_BOLD;
+                    draw_letter_centered(app, f, with_alpha(COL_DARKTEXT, 235), cx, cy, side, ch);
+                }
+            } else if (side >= 7.0f) {
+                draw_sprite(app, 4, cx, cy, side * 0.78f, rgba(255, 255, 255, 255), 125);
+            }
+        }
+    }
+}
+static void draw_selection_overlays(App *app, Layout *L, float side) {
+    const LifeWorld *w = app->world;
+    float s = (float)app->scale;
+    if (app->hover_valid && app->hover_index < w->count && !app->dragging) {
+        SDL_FRect cell;
+        site_cell_rect(app, (uint32_t)app->hover_index, &cell);
+        float cx = cell.x + cell.w * 0.5f, cy = cell.y + cell.h * 0.5f;
+        if (side >= 7.0f)
+            draw_sprite(app, 4, cx, cy, side * 1.08f, COL_ACCENT, 220);
+        else
+            outline_rect(app, cell, with_alpha(COL_ACCENT, 200), 2.0f);
+    }
+    if (!app->selected || app->sel_index >= w->count) return;
+    if (app->group_mode && app->bfs_mark && app->sel_group_stamp) {
+        uint32_t x0, y0, x1, y1;
+        visible_range(app, L, &x0, &y0, &x1, &y1);
+        for (uint32_t y = y0; y < y1 && y < w->config.height; ++y) {
+            for (uint32_t x = x0; x < x1 && x < w->config.width; ++x) {
+                size_t i = (size_t)y * w->config.width + x;
+                if (i >= app->bfs_cap || app->bfs_mark[i] != app->sel_group_stamp) continue;
+                SDL_FRect cell;
+                site_cell_rect(app, (uint32_t)i, &cell);
+                outline_rect(app, cell, rgba(255, 255, 255, 235), 2.0f);
+                float cx = cell.x + cell.w * 0.5f, cy = cell.y + cell.h * 0.5f;
+                if (side >= 8.0f)
+                    draw_sprite(app, 4, cx, cy, side * 1.32f, rgba(255, 255, 255, 255), 170);
+            }
+        }
+        SDL_FRect cell;
+        site_cell_rect(app, (uint32_t)app->sel_index, &cell);
+        outline_rect(app, cell, COL_ACCENT, maxf(2.0f, 2.0f * s));
+    } else {
+        SDL_FRect cell;
+        site_cell_rect(app, (uint32_t)app->sel_index, &cell);
+        outline_rect(app, cell, rgba(255, 255, 255, 245), maxf(2.0f, 2.2f * s));
+        float cx = cell.x + cell.w * 0.5f, cy = cell.y + cell.h * 0.5f;
+        if (side >= 7.0f)
+            draw_sprite(app, 4, cx, cy, side * 1.30f, COL_ACCENT, 230);
+        /* Corner brackets make the picked cell clear even at low zoom. */
+        {
+            float arm = maxf(4.0f, side * 0.28f);
+            float t = maxf(2.0f, 2.0f * s);
+            draw_line_thick(app, cell.x, cell.y, cell.x + arm, cell.y, COL_ACCENT, t);
+            draw_line_thick(app, cell.x, cell.y, cell.x, cell.y + arm, COL_ACCENT, t);
+            draw_line_thick(app, cell.x + cell.w, cell.y, cell.x + cell.w - arm, cell.y, COL_ACCENT, t);
+            draw_line_thick(app, cell.x + cell.w, cell.y, cell.x + cell.w, cell.y + arm, COL_ACCENT, t);
+            draw_line_thick(app, cell.x, cell.y + cell.h, cell.x + arm, cell.y + cell.h, COL_ACCENT, t);
+            draw_line_thick(app, cell.x, cell.y + cell.h, cell.x, cell.y + cell.h - arm, COL_ACCENT, t);
+            draw_line_thick(app, cell.x + cell.w, cell.y + cell.h, cell.x + cell.w - arm, cell.y + cell.h, COL_ACCENT, t);
+            draw_line_thick(app, cell.x + cell.w, cell.y + cell.h, cell.x + cell.w, cell.y + cell.h - arm, COL_ACCENT, t);
+        }
+    }
+}
+
+static void draw_event_tag(App *app, Layout *L, float ax, float ay,
+                           const LifeEvent *ev, SDL_Color color, float alpha, bool focused) {
+    char title[256], bal[160];
+    event_title(app->world, ev, title, sizeof title);
+    event_balance(ev, bal, sizeof bal);
+    float s = (float)app->scale;
+    float pad = 8.0f * s;
+    float max_w = minf(320.0f * s, L->map.w - 16.0f * s);
+    if (max_w < 80.0f * s) max_w = maxf(60.0f * s, L->map.w - 16.0f * s);
+    float inner = max_w - 2.0f * pad;
+    int l1 = 0, l2 = 0;
+    float h1 = text_block_height(app, F_SMALL, inner, 14.0f * s, title, focused ? 2 : 1, &l1);
+    float h2 = 0;
+    if (focused) h2 = text_block_height(app, F_SMALL, inner, 14.0f * s, bal, 1, &l2);
+    float tw = (float)text_width(app, F_SMALL, title);
+    if (focused) {
+        int bw = text_width(app, F_SMALL, bal);
+        if ((float)bw > tw) tw = (float)bw;
+    }
+    float box_w = minf(tw + 2.0f * pad, max_w);
+    if (box_w < 60.0f * s) box_w = 60.0f * s;
+    float box_h = h1 + h2 + 2.0f * pad + 2.0f * s;
+    float side = (float)app->cam.scale;
+    float x = ax - box_w * 0.5f;
+    float y = ay - side * 0.65f - box_h - 4.0f * s;
+    x = clampf(x, L->map.x + 6.0f * s, L->map.x + L->map.w - box_w - 6.0f * s);
+    if (y < L->map.y + 6.0f * s) y = ay + side * 0.65f + 4.0f * s;
+    y = clampf(y, L->map.y + 6.0f * s, L->map.y + L->map.h - box_h - 6.0f * s);
+    SDL_FRect r = {x, y, box_w, box_h};
+    fill_round_rect(app, r, 7.0f * s, with_alpha(rgba(8, 14, 22, 255), (unsigned)(alpha * 235.0f)));
+    outline_rect(app, r, with_alpha(color, (unsigned)(alpha * 210.0f)), focused ? 2.0f : 1.0f);
+    SDL_Color tc = with_alpha(COL_TEXT, (unsigned)(alpha * 255.0f));
+    draw_wrapped(app, F_SMALL, tc, x + pad, y + pad, inner, 14.0f * s, title,
+                 focused ? 2 : 1, true, true, NULL);
+    if (focused) {
+        SDL_Color bc = with_alpha(COL_MUTED, (unsigned)(alpha * 255.0f));
+        draw_wrapped(app, F_SMALL, bc, x + pad, y + pad + h1, inner, 14.0f * s, bal,
+                     1, true, true, NULL);
+    }
+}
+static bool event_sites_wrap(const LifeWorld *w, const LifeEvent *ev) {
+    if (!w || ev->index >= w->count || ev->other >= w->count) return false;
+    int ww = (int)w->config.width, wh = (int)w->config.height;
+    if (ww <= 0 || wh <= 0) return false;
+    int ax = (int)(ev->index % (uint32_t)ww), ay = (int)(ev->index / (uint32_t)ww);
+    int bx = (int)(ev->other % (uint32_t)ww), by = (int)(ev->other / (uint32_t)ww);
+    int dx = bx - ax, dy = by - ay;
+    return dx > 1 || dx < -1 || dy > 1 || dy < -1;
+}
+static void draw_event_connector(App *app, uint32_t from, uint32_t to, SDL_Color col,
+                                 float thickness, bool arrow, float head) {
+    const LifeWorld *w = app->world;
+    if (from >= w->count || to >= w->count) return;
+    int ww = (int)w->config.width, wh = (int)w->config.height;
+    int ax = (int)(from % (uint32_t)ww), ay = (int)(from / (uint32_t)ww);
+    int bx = (int)(to % (uint32_t)ww), by = (int)(to / (uint32_t)ww);
+    float x1, y1, x2, y2;
+    site_center(app, from, &x1, &y1);
+    site_center(app, to, &x2, &y2);
+    float half = (float)app->cam.scale * 0.5f;
+    int dx = bx - ax, dy = by - ay;
+    if (dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1) {
+        if (arrow) draw_arrow(app, x1, y1, x2, y2, col, thickness, head);
+        else draw_line_thick(app, x1, y1, x2, y2, col, thickness);
+        return;
+    }
+    if (dx > 1 || dx < -1) {
+        float dir = dx < 0 ? 1.0f : -1.0f; /* wrap move direction in world x */
+        if (arrow) {
+            draw_arrow(app, x1, y1, x1 + dir * half, y1, col, thickness, head);
+            draw_arrow(app, x2 - dir * half, y2, x2, y2, col, thickness, head);
+        } else {
+            draw_line_thick(app, x1, y1, x1 + dir * half, y1, col, thickness);
+            draw_line_thick(app, x2 - dir * half, y2, x2, y2, col, thickness);
+        }
+    } else {
+        float dir = dy < 0 ? 1.0f : -1.0f;
+        if (arrow) {
+            draw_arrow(app, x1, y1, x1, y1 + dir * half, col, thickness, head);
+            draw_arrow(app, x2, y2 - dir * half, x2, y2, col, thickness, head);
+        } else {
+            draw_line_thick(app, x1, y1, x1, y1 + dir * half, col, thickness);
+            draw_line_thick(app, x2, y2 - dir * half, x2, y2, col, thickness);
+        }
+    }
+    (void)wh;
+}
+static void draw_event_effect(App *app, Layout *L, const LifeEvent *ev,
+                              float alpha, bool focused, bool allow_tag) {
+    const LifeWorld *w = app->world;
+    if (!w || ev->index >= w->count) return;
+    float side = (float)app->cam.scale;
+    SDL_Color col = event_color(ev);
+    col = with_alpha(col, (unsigned)(255.0f * alpha));
+    float x1, y1, x2, y2;
+    site_center(app, ev->index, &x1, &y1);
+    if (ev->other < w->count) site_center(app, ev->other, &x2, &y2);
+    else { x2 = x1; y2 = y1; }
+    float lw = focused ? maxf(2.6f, side * 0.16f) : maxf(1.5f, side * 0.08f);
+    bool show_tag = focused;
+    switch (ev->type) {
+    case LIFE_EVENT_MOVE:
+        draw_event_connector(app, ev->index, ev->other, col, lw * 0.8f, true,
+                             maxf(5.0f, side * 0.26f));
+        if (focused) draw_sprite(app, 4, x1, y1, side * 0.95f, col, (unsigned)(alpha * 160.0f));
+        break;
+    case LIFE_EVENT_REACTION_FORWARD:
+    case LIFE_EVENT_REACTION_REVERSE:
+        draw_event_connector(app, ev->index, ev->other,
+                             with_alpha(col, (unsigned)(alpha * 170.0f)), lw * 0.6f, false, 0);
+        draw_sprite(app, 4, x1, y1, side * (focused ? 1.55f : 1.42f), col, (unsigned)(alpha * 235.0f));
+        draw_sprite(app, 5, x1, y1, side * 0.34f, col, (unsigned)(alpha * 255.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_BOND_FORM:
+        draw_event_connector(app, ev->index, ev->other, col, lw * 1.2f, false, 0);
+        draw_sprite(app, 4, (x1 + x2) * 0.5f, (y1 + y2) * 0.5f, side * 0.55f, col,
+                    (unsigned)(alpha * 235.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_BOND_BREAK: {
+        if (event_sites_wrap(w, ev)) {
+            draw_event_connector(app, ev->index, ev->other, col, lw * 1.1f, false, 0);
+        } else {
+            float dx = x2 - x1, dy = y2 - y1;
+            float a = 0.30f, b = 0.70f;
+            draw_line_thick(app, x1, y1, x1 + dx * a, y1 + dy * a, col, lw * 1.1f);
+            draw_line_thick(app, x1 + dx * b, y1 + dy * b, x2, y2, col, lw * 1.1f);
+            float mx = (x1 + x2) * 0.5f, my = (y1 + y2) * 0.5f;
+            float q = side * 0.16f;
+            draw_line_thick(app, mx - q, my - q, mx + q, my + q, col, lw);
+            draw_line_thick(app, mx - q, my + q, mx + q, my - q, col, lw);
+        }
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    }
+    case LIFE_EVENT_BIRTH:
+        draw_event_connector(app, ev->other, ev->index, col, lw, true,
+                             maxf(6.0f, side * 0.34f));
+        draw_sprite(app, 4, x1, y1, side * (focused ? 1.75f : 1.6f), col, (unsigned)(alpha * 235.0f));
+        draw_sprite(app, 3, x1, y1, side * 0.78f, col, (unsigned)(alpha * 255.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_DEATH:
+        draw_event_connector(app, ev->index, ev->other, col, lw * 0.7f, false, 0);
+        draw_sprite(app, 4, x1, y1, side * 1.35f, col, (unsigned)(alpha * 230.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_DIFFUSION:
+        draw_event_connector(app, ev->index, ev->other, col, maxf(1.4f, lw * 0.65f), true,
+                             maxf(4.0f, side * 0.22f));
+        break;
+    case LIFE_EVENT_EXCHANGE_IN:
+    case LIFE_EVENT_EXCHANGE_OUT: {
+        draw_sprite(app, 4, x1, y1, side * 1.5f, col, (unsigned)(alpha * 235.0f));
+        float dir = ev->type == LIFE_EVENT_EXCHANGE_IN ? -1.0f : 1.0f;
+        float ax = x1, ay = y1 + dir * side * 1.5f;
+        float bx = x1, by = y1 + dir * side * 0.55f;
+        draw_arrow(app, ax, ay, bx, by, col, lw, maxf(5.0f, side * 0.28f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    }
+    case LIFE_EVENT_GROUP_MOVE:
+        draw_event_connector(app, ev->index, ev->other, col, lw, true, maxf(6.0f, side * 0.3f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_STRUCT_COPY:
+        draw_event_connector(app, ev->index, ev->other, col, lw, true, maxf(6.0f, side * 0.3f));
+        draw_sprite(app, 4, x1, y1, side * 1.35f, col, (unsigned)(alpha * 190.0f));
+        draw_sprite(app, 4, x2, y2, side * (focused ? 1.75f : 1.60f), col,
+                    (unsigned)(alpha * 235.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    default:
+        draw_sprite(app, 4, x1, y1, side * 1.3f, col, (unsigned)(alpha * 220.0f));
+        show_tag = focused;
+        break;
+    }
+    if (show_tag && alpha > 0.15f) {
+        float tx = x1, ty = y1;
+        if (ev->type == LIFE_EVENT_DIFFUSION) { tx = (x1 + x2) * 0.5f; ty = (y1 + y2) * 0.5f; }
+        draw_event_tag(app, L, tx, ty, ev, col, alpha, focused);
+    }
+}
+static void draw_world_effects(App *app, Layout *L, double now) {
+    int start = app->effect_count - 16;
+    if (start < 0) start = 0;
+    bool allow_tag = (app->effect_count - start) <= 6;
+    for (int i = start; i < app->effect_count; ++i) {
+        const VisualEffect *fx = &app->effects[i];
+        float alpha = 1.0f;
+        if (!app->paused) {
+            double age = now - fx->born;
+            if (age >= fx->ttl) continue;
+            alpha = 1.0f - (float)(age / fx->ttl);
+            alpha = clampf(alpha, 0.0f, 1.0f);
+        }
+        draw_event_effect(app, L, &fx->ev, alpha, false, allow_tag);
+    }
+    if (app->has_focus_event) draw_event_effect(app, L, &app->focus_event, 1.0f, true, true);
+}
+static void draw_world(App *app, Layout *L, double now) {
+    fill_rect(app, L->map.x, L->map.y, L->map.w, L->map.h, COL_CANVAS);
+    SDL_Rect clip = {(int)floorf(L->map.x), (int)floorf(L->map.y),
+                     (int)ceilf(L->map.w), (int)ceilf(L->map.h)};
+    if (clip.w < 1) clip.w = 1;
+    if (clip.h < 1) clip.h = 1;
+    SDL_SetRenderClipRect(app->renderer, &clip);
+    float side = (float)app->cam.scale;
+    bool matter = app->view == LIFE_VIEW_MATTER || app->view == LIFE_VIEW_STRUCTURE;
+    if (update_world_texture(app)) {
+        float wx, wy, ww, wh;
+        world_screen_rect(app, &wx, &wy, &ww, &wh);
+        SDL_FRect dst = {wx, wy, ww, wh};
+        if (matter && side >= 5.0f) {
+            fill_rect(app, wx, wy, ww, wh, rgba(12, 20, 31, 255));
+        } else {
+            SDL_RenderTexture(app->renderer, app->texture, NULL, &dst);
+        }
+        uint32_t x0, y0, x1, y1;
+        visible_range(app, L, &x0, &y0, &x1, &y1);
+        if (matter && side >= 10.0f)
+            draw_world_grid(app, L, x0, y0, x1, y1, side);
+        draw_world_links(app, L, x0, y0, x1, y1);
+        draw_world_shapes(app, L, x0, y0, x1, y1, side);
+        draw_selection_overlays(app, L, side);
+        draw_world_effects(app, L, now);
+        if (side >= 2.0f) {
+            outline_rect(app, (SDL_FRect){wx, wy, ww, wh}, with_alpha(COL_BORDER, 200), 1.0f);
+        }
+    }
+    SDL_SetRenderClipRect(app->renderer, NULL);
+}
+
+/* ==========================================================================
+ * Chrome drawing: buttons, top bar, legend, guide
+ * ========================================================================== */
+
+static void draw_button(App *app, Layout *L, const UiButton *b, bool hovered) {
+    bool focused = app->focus_keyboard && app->focus_id == b->id && !b->disabled;
+    float s = L->scale;
+    SDL_Color fill, border, textc;
+    if (b->disabled) {
+        fill = with_alpha(COL_PANEL2, 140);
+        border = with_alpha(COL_BORDER, 120);
+        textc = with_alpha(COL_DIM, 190);
+    } else if (b->segment) {
+        if (b->active) {
+            fill = hovered ? mix_color(COL_ACCENT_DARK, COL_ACCENT, 0.16f) : COL_ACCENT_DARK;
+            border = COL_ACCENT;
+            textc = COL_ACCENT;
+        } else {
+            fill = hovered ? COL_PANEL3 : COL_PANEL2;
+            border = hovered ? COL_ACCENT : COL_BORDER;
+            textc = hovered ? COL_TEXT : COL_MUTED;
+        }
+    } else if (b->id == BTN_PLAY) {
+        fill = hovered ? rgba(125, 211, 252, 255) : COL_ACCENT;
+        border = fill;
+        textc = COL_DARKTEXT;
+    } else if (b->active) {
+        fill = hovered ? mix_color(COL_ACCENT_DARK, COL_ACCENT, 0.18f) : COL_ACCENT_DARK;
+        border = COL_ACCENT;
+        textc = COL_ACCENT;
+    } else {
+        fill = hovered ? COL_PANEL3 : COL_PANEL2;
+        border = hovered ? COL_ACCENT : COL_BORDER;
+        textc = COL_TEXT;
+    }
+    panel_rect(app, b->r, 7.0f * s, fill, border);
+    if (focused) {
+        SDL_FRect ring = {b->r.x - 2.0f * s, b->r.y - 2.0f * s,
+                          b->r.w + 4.0f * s, b->r.h + 4.0f * s};
+        outline_rect(app, ring, COL_TEXT, 2.0f * s);
+    }
+    int tw = 0, th = 0;
+    text_measure(app, F_BOLD, b->label, &tw, &th);
+    float tx = b->r.x + (b->r.w - (float)tw) * 0.5f;
+    float ty = b->r.y + (b->r.h - (float)th) * 0.5f;
+    draw_text(app, F_BOLD, textc, tx, ty, b->label);
+}
+static void draw_topbar(App *app, Layout *L) {
+    float s = L->scale;
+    fill_rect(app, L->topbar.x, L->topbar.y, L->topbar.w, L->topbar.h, COL_PANEL);
+    fill_rect(app, L->topbar.x, L->topbar.y + L->topbar.h - 1.0f, L->topbar.w, 1.0f, COL_BORDER);
+    bool compact = app->win_w < 1020.0 * app->scale;
+    int title_w = 0, title_h = 0, sub_w = 0, sub_h = 0;
+    text_measure(app, F_TITLE, "Vida artificial", &title_w, &title_h);
+    text_measure(app, F_SMALL, "Laboratorio de materia y energía", &sub_w, &sub_h);
+    float total_h = compact ? (float)title_h : (float)(title_h + sub_h + 1);
+    float ty = (L->row1_h - total_h) * 0.5f;
+    if (ty < 2.0f * s) ty = 2.0f * s;
+    float bx = 14.0f * s;
+    draw_text(app, F_TITLE, COL_TEXT, bx, ty, "Vida artificial");
+    if (!compact) {
+        draw_text(app, F_SMALL, COL_MUTED, bx + 1.0f * s,
+                  ty + (float)title_h, "Laboratorio de materia y energía");
+    }
+    float brand_w = compact ? (float)title_w
+        : (float)(title_w > sub_w ? title_w : sub_w);
+
+    /* Right limit from the top-row buttons. */
+    float right_limit = (float)app->win_w - 12.0f * s;
+    for (int i = 0; i < L->nbuttons; ++i) {
+        const UiButton *b = &L->buttons[i];
+        if (b->r.y < L->topbar_h && b->r.x < right_limit &&
+            (b->id == BTN_SCENARIOS || b->id == BTN_HELP || b->id == BTN_PANEL))
+            right_limit = b->r.x;
+    }
+    float x = bx + brand_w + 18.0f * s;
+    float limit = right_limit - 8.0f * s;
+    float pill_h = 27.0f * s;
+    float py = (L->row1_h - pill_h) * 0.5f;
+    const char *status = app->paused ? "En pausa" : "En ejecución";
+    SDL_Color sc = app->paused ? COL_WARN : COL_OK;
+    int stw = text_width(app, F_BOLD, "En ejecución");
+    int stw2 = text_width(app, F_BOLD, "En pausa");
+    if (stw2 > stw) stw = stw2;
+    float sw = (float)stw + 30.0f * s;
+    if (x + sw <= limit) {
+        panel_rect(app, (SDL_FRect){x, py, sw, pill_h}, pill_h * 0.5f,
+                   mix_color(COL_PANEL, sc, 0.16f), mix_color(COL_PANEL, sc, 0.55f));
+        draw_sprite(app, 5, x + 13.0f * s, py + pill_h * 0.5f, 10.0f * s, sc, 255);
+        int th = 0; text_measure(app, F_BOLD, status, NULL, &th);
+        draw_text(app, F_BOLD, sc, x + 22.0f * s, py + (pill_h - (float)th) * 0.5f, status);
+        x += sw + 9.0f * s;
+    }
+    char label[64], value[64];
+    snprintf(label, sizeof label, "%s", compact ? "Tiempo:" : "Tiempo simulado:");
+    snprintf(value, sizeof value, " %" PRIu64 "%s", app->world->history.tick,
+             app->world->history.tick == 1 ? " paso" : " pasos");
+    int lw = text_width(app, F_BOLD, label), vw = text_width(app, F_BOLD, value);
+    if (x + (float)(lw + vw) <= limit) {
+        int th = 0; text_measure(app, F_BOLD, label, NULL, &th);
+        float tyy = py + (pill_h - (float)th) * 0.5f;
+        draw_text(app, F_BOLD, COL_MUTED, x, tyy, label);
+        draw_text(app, F_BOLD, COL_TEXT, x + (float)lw, tyy, value);
+        x += (float)(lw + vw) + 16.0f * s;
+    }
+    char sp[64];
+    snprintf(sp, sizeof sp, "%s", speed_name(app->speed));
+    if (sp[0] >= 'A' && sp[0] <= 'Z') sp[0] = (char)(sp[0] - 'A' + 'a');
+    char spd[96];
+    snprintf(spd, sizeof spd, "Velocidad %s", sp);
+    int spw = text_width(app, F_BOLD, spd);
+    if (x + (float)spw <= limit) {
+        int th = 0; text_measure(app, F_BOLD, spd, NULL, &th);
+        draw_text(app, F_BOLD, COL_MUTED, x, py + (pill_h - (float)th) * 0.5f, spd);
+    }
+    /* Speed pill in row 2 (the label itself is not a button). */
+    {
+        SDL_FRect pr = L->speed_pill;
+        panel_rect(app, pr, 7.0f * s, COL_PANEL, COL_BORDER);
+        int tw = 0, th = 0;
+        text_measure(app, F_BOLD, speed_name(app->speed), &tw, &th);
+        draw_text(app, F_BOLD, COL_TEXT, pr.x + (pr.w - (float)tw) * 0.5f,
+                  pr.y + (pr.h - (float)th) * 0.5f, speed_name(app->speed));
+    }
+}
+static void legend_shape(App *app, float *x, float yc, unsigned type, const char *label,
+                         float s, float limit) {
+    float tw = (float)text_width(app, F_BODY, label);
+    float need = 15.0f * s + 5.0f * s + tw + 12.0f * s;
+    if (*x + need > limit) return;
+    if (type == LIFE_EMPTY) {
+        SDL_FRect r = {*x + 1.0f * s, yc - 6.0f * s, 12.0f * s, 12.0f * s};
+        fill_round_rect(app, r, 2.5f * s, rgba(16, 24, 34, 255));
+        outline_rect(app, r, COL_BORDER, 1.0f);
+    } else {
+        draw_sprite(app, type_shape(type), *x + 7.5f * s, yc, 15.0f * s, type_color(type), 255);
+        if (type == LIFE_R) draw_sprite(app, 5, *x + 7.5f * s, yc, 4.5f * s, type_color(type), 255);
+    }
+    int th = 0; text_measure(app, F_BODY, label, NULL, &th);
+    draw_text(app, F_BODY, COL_TEXT, *x + 20.0f * s, yc - (float)th * 0.5f, label);
+    *x += need;
+}
+static void draw_statusbar(App *app, Layout *L) {
+    float s = L->scale;
+    fill_rect(app, L->status.x, L->status.y, L->status.w, L->status.h, COL_PANEL);
+    fill_rect(app, L->status.x, L->status.y, L->status.w, 1.0f, COL_BORDER);
+    float yc = L->status.y + L->status.h * 0.5f;
+    char zoom[80];
+    snprintf(zoom, sizeof zoom, "Zoom: %.1f px/sitio", app->cam.scale);
+    int zw = text_width(app, F_SMALL, zoom), zh = 0;
+    text_measure(app, F_SMALL, zoom, NULL, &zh);
+    draw_text(app, F_SMALL, COL_MUTED, (float)app->win_w - 12.0f * s - (float)zw,
+              yc - (float)zh * 0.5f, zoom);
+    float limit = (float)app->win_w - 24.0f * s - (float)zw - 16.0f * s;
+    float x = 12.0f * s;
+    if (app->view == LIFE_VIEW_MATTER) {
+        legend_shape(app, &x, yc, LIFE_EMPTY, "Vacío", s, limit);
+        legend_shape(app, &x, yc, LIFE_A, "A", s, limit);
+        legend_shape(app, &x, yc, LIFE_B, "B", s, limit);
+        legend_shape(app, &x, yc, LIFE_C, "C", s, limit);
+        legend_shape(app, &x, yc, LIFE_R, "R (control)", s, limit);
+        const char *link = "Enlace";
+        float need = 22.0f * s + (float)text_width(app, F_BODY, link) + 12.0f * s;
+        if (x + need <= limit) {
+            draw_line_thick(app, x + 2.0f * s, yc, x + 19.0f * s, yc, rgba(190, 215, 240, 220), 2.0f * s);
+            draw_sprite(app, 5, x + 2.0f * s, yc, 7.0f * s, type_color(LIFE_A), 255);
+            draw_sprite(app, 5, x + 19.0f * s, yc, 7.0f * s, type_color(LIFE_B), 255);
+            int th = 0; text_measure(app, F_BODY, link, NULL, &th);
+            draw_text(app, F_BODY, COL_TEXT, x + 24.0f * s, yc - (float)th * 0.5f, link);
+            x += need;
+        }
+    } else if (app->view == LIFE_VIEW_STRUCTURE) {
+        float need = 4.0f * 16.0f * s + 6.0f * s + (float)text_width(app, F_BODY, "Tipo") + 12.0f * s;
+        if (x + need <= limit) {
+            unsigned types[4] = {LIFE_A, LIFE_B, LIFE_C, LIFE_R};
+            for (int i = 0; i < 4; ++i)
+                draw_sprite(app, type_shape(types[i]), x + (8.0f + 16.0f * (float)i) * s,
+                            yc, 14.0f * s, type_color(types[i]), 255);
+            int th = 0; text_measure(app, F_BODY, "Tipo", NULL, &th);
+            draw_text(app, F_BODY, COL_TEXT, x + 70.0f * s, yc - (float)th * 0.5f, "Tipo");
+            x += need;
+        }
+        const char *lbl = "Enlace";
+        need = 22.0f * s + (float)text_width(app, F_BODY, lbl) + 12.0f * s;
+        if (x + need <= limit) {
+            draw_line_thick(app, x + 2.0f * s, yc, x + 19.0f * s, yc, COL_ACCENT, 2.0f * s);
+            int th = 0; text_measure(app, F_BODY, lbl, NULL, &th);
+            draw_text(app, F_BODY, COL_TEXT, x + 24.0f * s, yc - (float)th * 0.5f, lbl);
+            x += need;
+        }
+        lbl = "Color = grupo";
+        need = 16.0f * s + (float)text_width(app, F_BODY, lbl) + 12.0f * s;
+        if (x + need <= limit) {
+            draw_sprite(app, 4, x + 7.5f * s, yc, 16.0f * s, group_color(2), 230);
+            int th = 0; text_measure(app, F_BODY, lbl, NULL, &th);
+            draw_text(app, F_BODY, COL_TEXT, x + 20.0f * s, yc - (float)th * 0.5f, lbl);
+            x += need;
+        }
+    } else {
+        bool energy = app->view == LIFE_VIEW_ENERGY;
+        const char *title = energy ? "Energía por sitio" : "Calor por sitio";
+        int tw = text_width(app, F_BODY, title);
+        float need = (float)tw + 8.0f * s;
+        int th = 0; text_measure(app, F_BODY, title, NULL, &th);
+        if (x + need <= limit) {
+            draw_text(app, F_BODY, COL_TEXT, x, yc - (float)th * 0.5f, title);
+            x += need;
+        }
+        uint32_t scale_max = app->palette_valid ? app->palette.scale : (uint32_t)app->world->config.heat;
+        if (scale_max < 12) scale_max = 12;
+        if (energy) scale_max += 7;
+        char vmax[32];
+        snprintf(vmax, sizeof vmax, "≥ %u", scale_max);
+        const char *zero = "0";
+        int zw0 = text_width(app, F_SMALL, zero);
+        int vw = text_width(app, F_SMALL, vmax);
+        float bar_w = 150.0f * s;
+        need = (float)zw0 + 5.0f * s + bar_w + 5.0f * s + (float)vw + 12.0f * s;
+        if (x + need <= limit) {
+            draw_text(app, F_SMALL, COL_MUTED, x, yc - 8.0f * s, zero);
+            x += (float)zw0 + 5.0f * s;
+            float bh = 11.0f * s, by = yc - bh * 0.5f;
+            int segs = 48;
+            for (int i = 0; i < segs; ++i) {
+                uint32_t idx = 0;
+                if (app->palette_valid && app->palette.entries) {
+                    idx = (uint32_t)((uint64_t)i * app->palette.entries / (uint64_t)(segs - 1));
+                    if (idx > app->palette.entries) idx = app->palette.entries;
+                    SDL_Color c = palette_color(app->palette.colors[idx], 255);
+                    fill_rect(app, x + bar_w * (float)i / (float)segs, by,
+                              bar_w / (float)segs + 1.0f, bh, c);
+                }
+            }
+            outline_rect(app, (SDL_FRect){x, by, bar_w, bh}, with_alpha(COL_BORDER, 180), 1.0f);
+            x += bar_w + 5.0f * s;
+            draw_text(app, F_SMALL, COL_MUTED, x, yc - 8.0f * s, vmax);
+            x += (float)vw + 10.0f * s;
+        }
+        const char *note = energy ? "calor + interna + enlace (E/S)" : "unidades enteras por sitio";
+        int nw = text_width(app, F_SMALL, note);
+        if (x + (float)nw <= limit) {
+            draw_text(app, F_SMALL, COL_DIM, x, yc - 8.0f * s, note);
+        }
+    }
+}
+static void draw_guide_card(App *app, Layout *L) {
+    if (app->origin_scenario < 0 || !app->guide_open) return;
+    const LifeScenarioInfo *info = life_scenario_info(app->origin_scenario);
+    if (!info) return;
+    float s = L->scale;
+    SDL_FRect r = L->guide_card;
+    panel_rect(app, r, 10.0f * s, rgba(15, 23, 33, 243), COL_BORDER);
+    fill_rect(app, r.x + 1.0f, r.y + 10.0f * s, 3.0f * s, r.h - 20.0f * s, COL_ACCENT);
+    SDL_Rect clip = {(int)r.x, (int)r.y, (int)r.w, (int)r.h};
+    SDL_SetRenderClipRect(app->renderer, &clip);
+    float pad = 12.0f * s;
+    float x = r.x + pad, y = r.y + pad;
+    float inner = r.w - 2.0f * pad - 74.0f * s;
+    if (inner < 80.0f * s) inner = r.w - 2.0f * pad;
+    int lines = 0;
+    float h = draw_wrapped(app, F_BOLD, COL_TEXT, x, y, inner, 17.0f * s, info->name,
+                           2, true, false, &lines);
+    draw_wrapped(app, F_BOLD, COL_TEXT, x, y, inner, 17.0f * s, info->name,
+                 2, true, true, NULL);
+    y += h + 3.0f * s;
+    h = draw_wrapped(app, F_SMALL, COL_MUTED, x, y, r.w - 2.0f * pad, 14.0f * s,
+                     info->summary, 3, true, true, NULL);
+    y += h + 3.0f * s;
+    char obj[512];
+    snprintf(obj, sizeof obj, "Objetivo: %s", info->objective);
+    h = draw_wrapped(app, F_SMALL, COL_TEXT, x, y, r.w - 2.0f * pad, 14.0f * s,
+                     obj, 3, true, true, NULL);
+    y += h + 3.0f * s;
+    char meta[160];
+    snprintf(meta, sizeof meta, "Semilla fija %" PRIu64 " · Vista: %s · Empieza en pausa",
+             info->seed, scenario_view_name(info->suggested_view));
+    draw_wrapped(app, F_SMALL, COL_ACCENT, x, y, r.w - 2.0f * pad, 13.0f * s,
+                 meta, 1, true, true, NULL);
+    SDL_SetRenderClipRect(app->renderer, NULL);
+}
+
+/* ==========================================================================
+ * Sidebar: inspector, activity and technical details
+ * ========================================================================== */
+
+static void draw_pill_text(App *app, float x, float y, float h, const char *text,
+                           SDL_Color fg, SDL_Color bg, SDL_Color border) {
+    float s = (float)app->scale;
+    int tw = text_width(app, F_SMALL, text), th = 0;
+    text_measure(app, F_SMALL, text, NULL, &th);
+    float w = (float)tw + 14.0f * s;
+    panel_rect(app, (SDL_FRect){x, y, w, h}, h * 0.5f, bg, border);
+    draw_text(app, F_SMALL, fg, x + 7.0f * s, y + (h - (float)th) * 0.5f, text);
+}
+static float pill_text_width(App *app, const char *text, float h) {
+    (void)h;
+    return (float)text_width(app, F_SMALL, text) + 14.0f * (float)app->scale;
+}
+static void draw_stat_row(App *app, float x, float y, float w, float h,
+                          const char *label, const char *value) {
+    float s = (float)app->scale;
+    int lh = 0, vh = 0;
+    text_measure(app, F_SMALL, label, NULL, &lh);
+    text_measure(app, F_BODY, value, NULL, &vh);
+    draw_text(app, F_SMALL, COL_MUTED, x, y + (h - (float)lh) * 0.5f, label);
+    float vx = x + w * 0.43f;
+    float avail = x + w - vx;
+    draw_wrapped(app, F_BODY, COL_TEXT, vx, y + (h - (float)vh) * 0.5f, avail,
+                 16.0f * s, value, 1, true, true, NULL);
+    fill_rect(app, x, y + h - 1.0f, w, 1.0f, with_alpha(COL_BORDER, 70));
+}
+static void draw_notice_box(App *app, float x, float y, float w) {
+    float s = (float)app->scale;
+    float nh = notice_box_height(app, w);
+    SDL_FRect r = {x, y, w, nh};
+    panel_rect(app, r, 6.0f * s, rgba(64, 48, 12, 255), with_alpha(COL_WARN, 170));
+    draw_wrapped(app, F_SMALL, rgba(255, 236, 190, 255), x + 8.0f * s, y + 7.0f * s,
+                 w - 16.0f * s, 14.0f * s, app->sel_notice, 4, true, true, NULL);
+}
+static void draw_sidebar(App *app, Layout *L) {
+    if (!app->panel_open) return;
+    float s = L->scale;
+    SDL_FRect p = L->panel;
+    fill_rect(app, p.x, p.y, p.w, p.h, COL_PANEL);
+    fill_rect(app, p.x, p.y, 1.0f, p.h, COL_BORDER);
+    float pad = L->pad;
+    draw_text(app, F_HEAD_BOLD, COL_TEXT, p.x + pad, p.y + pad - 2.0f * s, "Inspector");
+    float x = p.x + pad;
+    float inner = p.w - 2.0f * pad;
+    float iy = p.y + pad + 36.0f * s;
+    /* Inspector block */
+    {
+        SDL_Rect clip = {(int)x, (int)iy, (int)inner, (int)L->inspector_h};
+        SDL_SetRenderClipRect(app->renderer, &clip);
+        float y = iy;
+        if (!app->selected || app->sel_index >= app->world->count) {
+            draw_text(app, F_BOLD, COL_TEXT, x, y, "Nada seleccionado");
+            y += 26.0f * s;
+            const char *msg = "Haz clic en un sitio del mundo para inspeccionarlo. Arrastra para desplazar y usa la rueda para acercar el zoom.";
+            y += draw_wrapped(app, F_SMALL, COL_MUTED, x, y, inner, 16.0f * s, msg, 4, true, true, NULL);
+            y += 6.0f * s;
+            if (app->hover_valid && app->hover_index < app->world->count) {
+                uint32_t hx, hy;
+                site_xy(app->world, (uint32_t)app->hover_index, &hx, &hy);
+                unsigned t = app->world->sites[app->hover_index].type;
+                char buf[160];
+                snprintf(buf, sizeof buf, "Bajo el cursor: (%u, %u) · %s", hx, hy, type_name(t));
+                draw_wrapped(app, F_SMALL, COL_ACCENT, x, y, inner, 15.0f * s, buf, 2, true, true, NULL);
+            } else {
+                draw_wrapped(app, F_SMALL, COL_DIM, x, y, inner, 15.0f * s,
+                             "Pasa el cursor sobre el mapa para ver coordenadas y una descripción breve.", 2, true, true, NULL);
+            }
+        } else if (app->group_mode) {
+            const LifeWorld *w = app->world;
+            char head[80];
+            uint32_t sx, sy;
+            site_xy(w, (uint32_t)app->sel_index, &sx, &sy);
+            snprintf(head, sizeof head, "Grupo enlazado");
+            draw_text(app, F_HEAD_BOLD, COL_TEXT, x, y, head);
+            char badge[96] = "Selección de grupo";
+            float bw = pill_text_width(app, badge, 20.0f * s);
+            draw_pill_text(app, x + inner - bw, y + 1.0f * s, 20.0f * s, badge,
+                           COL_ACCENT, mix_color(COL_PANEL2, COL_ACCENT, 0.16f),
+                           mix_color(COL_PANEL2, COL_ACCENT, 0.50f));
+            y += 26.0f * s;
+            y += draw_wrapped(app, F_SMALL, COL_MUTED, x, y, inner, 16.0f * s,
+                              "Sitios unidos por enlaces. El contorno blanco marca a todos los miembros.", 2, true, true, NULL);
+            y += 6.0f * s;
+            if (app->sel_has_notice) {
+                draw_notice_box(app, x, y, inner);
+                y += notice_box_height(app, inner) + 6.0f * s;
+            }
+            unsigned counts[LIFE_TYPE_COUNT] = {0};
+            uint64_t heat = 0, energy = 0, links = 0;
+            if (app->bfs_mark) {
+                for (size_t i = 0; i < w->count; ++i) {
+                    if (app->bfs_mark[i] != app->sel_group_stamp) continue;
+                    LifeSite site = w->sites[i];
+                    if (site.type < LIFE_TYPE_COUNT) counts[site.type]++;
+                    heat += site.heat;
+                    energy += (uint64_t)site.heat + life_types[site.type].internal;
+                    links += !!(site.bonds & LIFE_E) + !!(site.bonds & LIFE_S);
+                }
+            }
+            energy += links;
+            char val[160];
+            snprintf(val, sizeof val, "%zu", app->sel_group_count);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Sitios enlazados", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "A %u · B %u · C %u · R %u",
+                     counts[LIFE_A], counts[LIFE_B], counts[LIFE_C], counts[LIFE_R]);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Composición", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64 " u.", heat);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Calor total", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64 " u.", energy);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Energía total", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64, links);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Enlaces", val); y += 19.0f * s;
+            y += 8.0f * s;
+            y += 26.0f * s + 8.0f * s;
+            draw_wrapped(app, F_SMALL, COL_DIM, x, y, inner, 13.5f * s,
+                         "Selección de grupo: sigue a los sitios conectados mientras el grupo exista.", 2, true, true, NULL);
+            (void)sx; (void)sy;
+        } else {
+            const LifeWorld *w = app->world;
+            LifeSite site = w->sites[app->sel_index];
+            uint32_t sx, sy;
+            site_xy(w, (uint32_t)app->sel_index, &sx, &sy);
+            char head[96];
+            snprintf(head, sizeof head, "Sitio (%u, %u)", sx, sy);
+            draw_text(app, F_HEAD_BOLD, COL_TEXT, x, y, head);
+            const char *badge = "Posición fija";
+            float bw = pill_text_width(app, badge, 20.0f * s);
+            draw_pill_text(app, x + inner - bw, y + 1.0f * s, 20.0f * s, badge,
+                           COL_ACCENT, mix_color(COL_PANEL2, COL_ACCENT, 0.16f),
+                           mix_color(COL_PANEL2, COL_ACCENT, 0.50f));
+            y += 26.0f * s;
+            draw_sprite(app, type_shape(site.type), x + 13.0f * s, y + 16.0f * s,
+                        26.0f * s, type_color(site.type), 255);
+            if (site.type == LIFE_R)
+                draw_sprite(app, 5, x + 13.0f * s, y + 16.0f * s, 8.0f * s, type_color(site.type), 255);
+            int nh = 0; text_measure(app, F_BOLD, type_name(site.type), NULL, &nh);
+            draw_text(app, F_BOLD, COL_TEXT, x + 32.0f * s, y + (34.0f * s - (float)nh) * 0.5f,
+                      type_name(site.type));
+            y += 34.0f * s;
+            y += draw_wrapped(app, F_SMALL, COL_MUTED, x, y, inner, 16.0f * s,
+                              type_desc(site.type), 3, true, true, NULL);
+            y += 6.0f * s;
+            if (app->sel_has_notice) {
+                draw_notice_box(app, x, y, inner);
+                y += notice_box_height(app, inner) + 6.0f * s;
+            }
+            const LifeTypeInfo *ti = &life_types[site.type];
+            char val[160];
+            snprintf(val, sizeof val, "%u", ti->mass);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Masa", val); y += 19.0f * s;
+            if (site.type == LIFE_EMPTY) snprintf(val, sizeof val, "—");
+            else snprintf(val, sizeof val, "A: %u · B: %u", ti->a, ti->b);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Composición", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%u u.", site.heat);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Calor", val); y += 19.0f * s;
+            unsigned links_local = !!(site.bonds & LIFE_E) + !!(site.bonds & LIFE_S);
+            uint64_t site_energy = (uint64_t)site.heat + ti->internal + links_local;
+            snprintf(val, sizeof val, "%" PRIu64 " u.", site_energy);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Energía (sitio)", val); y += 19.0f * s;
+            if (site.bonds) {
+                char dirs[32] = "";
+                static const unsigned order[4] = {LIFE_N, LIFE_E, LIFE_S, LIFE_W};
+                for (int i = 0; i < 4; ++i) {
+                    if (!(site.bonds & order[i])) continue;
+                    if (*dirs) strncat(dirs, ", ", sizeof dirs - strlen(dirs) - 1);
+                    strncat(dirs, direction_name(order[i]), sizeof dirs - strlen(dirs) - 1);
+                }
+                snprintf(val, sizeof val, "%u (%s)", (unsigned)(!!(site.bonds & 1) + !!(site.bonds & 2) +
+                         !!(site.bonds & 4) + !!(site.bonds & 8)), dirs);
+            } else snprintf(val, sizeof val, "Ninguno");
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Enlaces", val); y += 19.0f * s;
+            if (site.bonds) {
+                size_t gs = group_size_at(app, app->sel_index);
+                snprintf(val, sizeof val, "%zu sitios", gs);
+            } else snprintf(val, sizeof val, "—");
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Grupo", val); y += 19.0f * s;
+            y += 8.0f * s;
+            if (site.type == LIFE_R && w->lineage && w->parent && w->born) {
+                char l1[128], l2[160], l3[160];
+                snprintf(l1, sizeof l1, "Linaje: ID %" PRIu64, w->lineage[app->sel_index]);
+                if (w->born[app->sel_index] == 0)
+                    snprintf(l2, sizeof l2, "Progenitor: %" PRIu64 " · inicial", w->parent[app->sel_index]);
+                else
+                    snprintf(l2, sizeof l2, "Progenitor: %" PRIu64 " · nace t=%" PRIu64,
+                             w->parent[app->sel_index], w->born[app->sel_index]);
+                snprintf(l3, sizeof l3, "Gen %u · bit 0: %s · bit 1 neutral", site.gene,
+                         (site.gene & 1) ? "A caliente (≥4)" : "A frío (<4)");
+                draw_wrapped(app, F_SMALL, COL_TEXT, x, y, inner, 16.0f * s, l1, 1, true, true, NULL);
+                y += 16.0f * s;
+                draw_wrapped(app, F_SMALL, COL_TEXT, x, y, inner, 16.0f * s, l2, 1, true, true, NULL);
+                y += 16.0f * s;
+                draw_wrapped(app, F_SMALL, COL_MUTED, x, y, inner, 16.0f * s, l3, 1, true, true, NULL);
+                y += 16.0f * s + 6.0f * s;
+            }
+            if (site.bonds) y += 26.0f * s + 8.0f * s;
+            draw_wrapped(app, F_SMALL, COL_DIM, x, y, inner, 13.5f * s,
+                         "Selección de posición fija: si el componente se mueve o desaparece, el aviso aparece aquí.", 2, true, true, NULL);
+        }
+        SDL_SetRenderClipRect(app->renderer, NULL);
+    }
+    /* Tab content */
+    SDL_FRect area = L->events_area;
+    if (area.h > 4.0f * s) {
+        SDL_Rect clip = {(int)area.x, (int)area.y, (int)area.w, (int)area.h};
+        SDL_SetRenderClipRect(app->renderer, &clip);
+        if (!app->details_open) {
+            refresh_recent(app);
+            if (app->recent_count == 0) {
+                draw_wrapped(app, F_SMALL, COL_MUTED, area.x, area.y + 4.0f * s, area.w, 16.0f * s,
+                             "Aún no hay sucesos. Pulsa Continuar o Paso para que el motor registre lo que ocurre.", 4, true, true, NULL);
+            } else {
+                float row_h = 46.0f * s;
+                int visible = (int)(area.h / row_h);
+                if (visible < 1) visible = 1;
+                int max_scroll = app->recent_count > visible ? app->recent_count - visible : 0;
+                if (app->event_scroll > max_scroll) app->event_scroll = max_scroll;
+                if (app->event_scroll < 0) app->event_scroll = 0;
+                for (int i = 0; i < visible; ++i) {
+                    int idx = app->recent_count - 1 - app->event_scroll - i;
+                    if (idx < 0) break;
+                    LifeEvent ev = app->recent[idx];
+                    SDL_FRect row = {area.x, area.y + (float)i * row_h, area.w, row_h - 4.0f * s};
+                    if (row.y + row.h > area.y + area.h + 0.5f) break;
+                    bool focused = app->has_focus_event && app->focus_event.seq == ev.seq;
+                    bool hovered = rect_contains(row, (float)app->mouse_x, (float)app->mouse_y);
+                    SDL_Color fill = focused ? COL_ACCENT_DARK : hovered ? COL_PANEL3 : rgba(19, 29, 42, 255);
+                    SDL_Color border = focused ? COL_ACCENT : hovered ? COL_BORDER : rgba(33, 48, 66, 255);
+                    panel_rect(app, row, 6.0f * s, fill, border);
+                    SDL_Color ec = event_color(&ev);
+                    fill_round_rect(app, (SDL_FRect){row.x + 5.0f * s, row.y + 8.0f * s,
+                                                     3.0f * s, row.h - 16.0f * s}, 1.5f * s, ec);
+                    char title[256], meta[192], bal[64];
+                    event_title(app->world, &ev, title, sizeof title);
+                    uint32_t ex, ey;
+                    site_xy(app->world, ev.index, &ex, &ey);
+                    if (ev.energy_delta != 0)
+                        snprintf(bal, sizeof bal, "ΔE %+lld", (long long)ev.energy_delta);
+                    else if (ev.heat_delta != 0)
+                        snprintf(bal, sizeof bal, "calor %+lld · E const.", (long long)ev.heat_delta);
+                    else if (ev.type == LIFE_EVENT_DIFFUSION)
+                        snprintf(bal, sizeof bal, "calor conservado");
+                    else
+                        snprintf(bal, sizeof bal, "energía conservada");
+                    snprintf(meta, sizeof meta, "t=%" PRIu64 " · (%u, %u) · %s",
+                             ev.tick, ex, ey, bal);
+                    float tx = row.x + 13.0f * s;
+                    float tw = row.w - 20.0f * s;
+                    draw_wrapped(app, F_SMALL, COL_TEXT, tx, row.y + 5.0f * s, tw,
+                                 15.0f * s, title, 1, true, true, NULL);
+                    draw_wrapped(app, F_SMALL, COL_MUTED, tx, row.y + 22.0f * s, tw,
+                                 14.0f * s, meta, 1, true, true, NULL);
+                }
+                if (app->recent_count > visible) {
+                    float tr_x = area.x + area.w - 4.0f * s;
+                    float tr_y = area.y + 4.0f * s;
+                    float tr_h = area.h - 8.0f * s;
+                    fill_round_rect(app, (SDL_FRect){tr_x, tr_y, 2.5f * s, tr_h}, 1.0f * s,
+                                    with_alpha(COL_BORDER, 120));
+                    float frac = (float)visible / (float)app->recent_count;
+                    float th = maxf(12.0f * s, tr_h * frac);
+                    float tpos = max_scroll > 0 ? (float)app->event_scroll / (float)max_scroll : 0;
+                    fill_round_rect(app, (SDL_FRect){tr_x, tr_y + (tr_h - th) * tpos, 2.5f * s, th},
+                                    1.0f * s, with_alpha(COL_ACCENT, 190));
+                }
+            }
+        } else {
+            refresh_stats(app);
+            const LifeWorld *w = app->world;
+            const LifeHistory *h = &w->history;
+            struct { char label[32]; char value[200]; } rows[24];
+            int nr = 0;
+            char hashbuf[32] = "";
+            uint64_t hv = life_hash(w);
+            snprintf(hashbuf, sizeof hashbuf, "%016" PRIx64, hv);
+            double vt = (double)h->tick / (double)(w->config.substeps ? w->config.substeps : 1);
+            snprintf(rows[nr].label, 32, "Tick exacto"); snprintf(rows[nr].value, 200, "%" PRIu64, h->tick); nr++;
+            snprintf(rows[nr].label, 32, "Tiempo virtual"); snprintf(rows[nr].value, 200, "%.2f u.t.", vt); nr++;
+            snprintf(rows[nr].label, 32, "Pasos por unidad"); snprintf(rows[nr].value, 200, "%u", w->config.substeps); nr++;
+            snprintf(rows[nr].label, 32, "Velocidad exacta"); snprintf(rows[nr].value, 200, "%s (%.2f×)",
+                     speed_name(app->speed), speed_multiplier(app->speed)); nr++;
+            snprintf(rows[nr].label, 32, "Modo"); snprintf(rows[nr].value, 200, "%s",
+                     w->config.mode == LIFE_CONTROL ? "Control de copia" : "Disperso"); nr++;
+            snprintf(rows[nr].label, 32, "Borde"); snprintf(rows[nr].value, 200, "%s",
+                     w->config.boundary == LIFE_PERIODIC ? "Periódico" : "Cerrado"); nr++;
+            {
+                char phases[200] = "";
+                const struct { unsigned bit; const char *name; } names[] = {
+                    {LIFE_TRANSPORT, "transporte"}, {LIFE_DIFFUSION, "difusión"},
+                    {LIFE_REACTIONS, "reacciones"}, {LIFE_BONDS, "enlaces"},
+                    {LIFE_COLLECTIVE, "colectivo"}, {LIFE_STRUCT_COPY, "copia estructural"}
+                };
+                for (size_t pi = 0; pi < sizeof names / sizeof *names; ++pi) {
+                    if (!(w->config.phases & names[pi].bit)) continue;
+                    if (*phases) strncat(phases, ", ", sizeof phases - strlen(phases) - 1);
+                    strncat(phases, names[pi].name, sizeof phases - strlen(phases) - 1);
+                }
+                snprintf(rows[nr].label, 32, "Fases");
+                snprintf(rows[nr].value, 200, "%s", phases[0] ? phases : "ninguna");
+                nr++;
+            }
+            snprintf(rows[nr].label, 32, "Semilla"); snprintf(rows[nr].value, 200, "%" PRIu64, h->seed); nr++;
+            snprintf(rows[nr].label, 32, "Masa total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.mass); nr++;
+            snprintf(rows[nr].label, 32, "Energía total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.energy); nr++;
+            snprintf(rows[nr].label, 32, "Calor total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.heat); nr++;
+            snprintf(rows[nr].label, 32, "Enlaces"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.bonds); nr++;
+            snprintf(rows[nr].label, 32, "Grupos enlazados"); snprintf(rows[nr].value, 200, "%" PRIu64 " (mayor %" PRIu64 ")",
+                     app->groups.groups, app->groups.largest); nr++;
+            snprintf(rows[nr].label, 32, "Réplicas R"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.replicators); nr++;
+            snprintf(rows[nr].label, 32, "Energía inicial"); snprintf(rows[nr].value, 200, "%" PRIu64, h->initial_energy); nr++;
+            snprintf(rows[nr].label, 32, "Entradas / salidas"); snprintf(rows[nr].value, 200, "+%" PRIu64 " / −%" PRIu64,
+                     h->energy_in, h->energy_out); nr++;
+            snprintf(rows[nr].label, 32, "Hash de estado"); snprintf(rows[nr].value, 200, "%s", hashbuf); nr++;
+            float row_h = 18.0f * s;
+            int visible = (int)(area.h / row_h);
+            if (visible < 1) visible = 1;
+            int max_scroll = nr > visible ? nr - visible : 0;
+            if (app->details_scroll > max_scroll) app->details_scroll = max_scroll;
+            if (app->details_scroll < 0) app->details_scroll = 0;
+            for (int i = 0; i < visible; ++i) {
+                int idx = app->details_scroll + i;
+                if (idx >= nr) break;
+                float y = area.y + (float)i * row_h;
+                float lw = (float)text_width(app, F_SMALL, rows[idx].label);
+                int lh = 0; text_measure(app, F_SMALL, rows[idx].label, NULL, &lh);
+                draw_text(app, F_SMALL, COL_MUTED, area.x, y + (row_h - (float)lh) * 0.5f, rows[idx].label);
+                float vx = area.x + lw + 8.0f * s;
+                float vw = area.x + area.w - vx;
+                if (vw < 20.0f * s) vx = area.x, vw = area.w;
+                int vh = 0; text_measure(app, F_SMALL, rows[idx].value, NULL, &vh);
+                draw_wrapped(app, F_SMALL, COL_TEXT, vx, y + (row_h - (float)vh) * 0.5f,
+                             vw, 14.0f * s, rows[idx].value, 1, true, true, NULL);
+                fill_rect(app, area.x, y + row_h - 1.0f, area.w, 1.0f, with_alpha(COL_BORDER, 55));
+            }
+            if (nr > visible) {
+                float tr_x = area.x + area.w - 4.0f * s;
+                float tr_y = area.y + 4.0f * s;
+                float tr_h = area.h - 8.0f * s;
+                fill_round_rect(app, (SDL_FRect){tr_x, tr_y, 2.5f * s, tr_h}, 1.0f * s,
+                                with_alpha(COL_BORDER, 120));
+                float frac = (float)visible / (float)nr;
+                float th = maxf(12.0f * s, tr_h * frac);
+                float tpos = max_scroll > 0 ? (float)app->details_scroll / (float)max_scroll : 0;
+                fill_round_rect(app, (SDL_FRect){tr_x, tr_y + (tr_h - th) * tpos, 2.5f * s, th},
+                                1.0f * s, with_alpha(COL_ACCENT, 190));
+            }
+        }
+        SDL_SetRenderClipRect(app->renderer, NULL);
+    }
+}
+
+/* ==========================================================================
+ * Modals, hover tooltips and toasts
+ * ========================================================================== */
+
+static void draw_picker(App *app, Layout *L) {
+    float s = L->scale;
+    fill_rect(app, 0, 0, (float)app->win_w, (float)app->win_h, rgba(4, 8, 13, 208));
+    SDL_FRect p = L->picker_panel;
+    panel_rect(app, p, 14.0f * s, COL_PANEL, COL_BORDER);
+    float pad = 18.0f * s;
+    draw_text(app, F_TITLE, COL_TEXT, p.x + pad, p.y + pad - 4.0f * s, "Elige un escenario");
+    draw_wrapped(app, F_SMALL, COL_MUTED, p.x + pad, p.y + pad + 28.0f * s,
+                 p.w - 2.0f * pad - 90.0f * s, 15.0f * s,
+                 "Configuraciones reproducibles con semilla fija para observar reglas concretas. Sirven para enseñar el modelo; no son organismos vivos ni evidencia de replicación espontánea.",
+                 2, true, true, NULL);
+    app->picker_hover_card = -1;
+    for (int i = 0; i < L->picker_card_count; ++i) {
+        const LifeScenarioInfo *info = life_scenario_info(i);
+        if (!info) continue;
+        SDL_FRect c = L->picker_cards[i];
+        bool hovered = rect_contains(c, (float)app->mouse_x, (float)app->mouse_y);
+        if (hovered) app->picker_hover_card = i;
+        bool focused = app->focus_keyboard && app->focus_card == i;
+        SDL_Color border = (hovered || focused) ? COL_ACCENT : COL_BORDER;
+        SDL_Color fill = hovered ? mix_color(COL_PANEL2, COL_PANEL3, 0.55f) : COL_PANEL2;
+        panel_rect(app, c, 10.0f * s, fill, border);
+        if (hovered) {
+            SDL_FRect inner = {c.x + 1.0f, c.y + 1.0f, c.w - 2.0f, c.h - 2.0f};
+            outline_rect(app, inner, with_alpha(COL_ACCENT, 130), 1.0f);
+        }
+        if (focused) {
+            SDL_FRect ring = {c.x - 2.0f * s, c.y - 2.0f * s,
+                              c.w + 4.0f * s, c.h + 4.0f * s};
+            outline_rect(app, ring, COL_TEXT, 2.0f * s);
+        }
+        float cpad = 10.0f * s;
+        float x = c.x + cpad, y = c.y + cpad;
+        float bw = 22.0f * s, bh = 20.0f * s;
+        panel_rect(app, (SDL_FRect){x, y + 1.0f * s, bw, bh}, 5.0f * s,
+                   COL_ACCENT_DARK, COL_ACCENT);
+        char num[16];
+        snprintf(num, sizeof num, "%d", i + 1);
+        int nw = text_width(app, F_SMALL, num), nh = 0;
+        text_measure(app, F_SMALL, num, NULL, &nh);
+        draw_text(app, F_SMALL, COL_ACCENT, x + (bw - (float)nw) * 0.5f,
+                  y + 1.0f * s + (bh - (float)nh) * 0.5f, num);
+        float tx = x + bw + 8.0f * s;
+        float tw = c.w - cpad - (tx - c.x);
+        int tl = 0;
+        float th = text_block_height(app, F_BOLD, tw, 16.0f * s, info->name, 2, &tl);
+        draw_wrapped(app, F_BOLD, COL_TEXT, tx, y, tw, 16.0f * s, info->name, 2, true, true, NULL);
+        y += th + 4.0f * s;
+        float meta_y = c.y + c.h - cpad - 15.0f * s;
+        char meta[160];
+        snprintf(meta, sizeof meta, "Semilla %" PRIu64 " · Vista: %s · En pausa",
+                 info->seed, scenario_view_name(info->suggested_view));
+        int mw = text_width(app, F_SMALL, meta);
+        float meta_avail = c.w - 2.0f * cpad - 54.0f * s;
+        if ((float)mw > meta_avail) {
+            snprintf(meta, sizeof meta, "Semilla %" PRIu64 " · %s", info->seed,
+                     scenario_view_name(info->suggested_view));
+        }
+        draw_text(app, F_SMALL, COL_ACCENT, x, meta_y, meta);
+        const char *open = "Abrir →";
+        int ow = text_width(app, F_SMALL, open);
+        draw_text(app, F_SMALL, hovered ? COL_TEXT : COL_MUTED,
+                  c.x + c.w - cpad - (float)ow, meta_y, open);
+        char obj[512];
+        snprintf(obj, sizeof obj, "Objetivo: %s", info->objective);
+        float line_h = 13.5f * s;
+        int obj_lines = 0;
+        float obj_h = text_block_height(app, F_SMALL, c.w - 2.0f * cpad, line_h,
+                                        obj, 2, &obj_lines);
+        float obj_y = meta_y - 4.0f * s - obj_h;
+        float sum_avail = obj_y - 4.0f * s - y;
+        int sum_lines = (int)(sum_avail / line_h);
+        if (sum_lines < 1) sum_lines = 1;
+        if (sum_lines > 4) sum_lines = 4;
+        SDL_Rect clip = {(int)c.x, (int)c.y, (int)c.w, (int)c.h};
+        SDL_SetRenderClipRect(app->renderer, &clip);
+        draw_wrapped(app, F_SMALL, COL_MUTED, x, y, c.w - 2.0f * cpad, line_h,
+                     info->summary, sum_lines, true, true, NULL);
+        draw_wrapped(app, F_SMALL, rgba(205, 218, 233, 255), x, obj_y,
+                     c.w - 2.0f * cpad, line_h, obj, 2, true, true, NULL);
+        SDL_SetRenderClipRect(app->renderer, NULL);
+    }
+    const char *foot = "Cada escenario parte de una semilla fija y puede avanzarse paso a paso o reiniciarse exactamente. Tab y Enter también permiten abrir una tarjeta.";
+    draw_wrapped(app, F_SMALL, COL_DIM, p.x + pad, p.y + p.h - pad - 14.0f * s,
+                 p.w - 2.0f * pad, 14.0f * s, foot, 1, true, true, NULL);
+}
+static void help_section(App *app, const char *title, const char *body,
+                         float x, float *y, float w, float bottom) {
+    float s = (float)app->scale;
+    if (*y + 18.0f * s > bottom) return;
+    draw_text(app, F_BOLD, COL_ACCENT, x, *y, title);
+    *y += 19.0f * s;
+    int lines = 0;
+    float h = text_block_height(app, F_SMALL, w, 14.5f * s, body, 24, &lines);
+    if (*y + h > bottom) {
+        int fit = (int)((bottom - *y) / (14.5f * s));
+        if (fit < 1) fit = 1;
+        draw_wrapped(app, F_SMALL, COL_TEXT, x, *y, w, 14.5f * s, body, fit, true, true, NULL);
+        *y = bottom;
+        return;
+    }
+    draw_wrapped(app, F_SMALL, COL_TEXT, x, *y, w, 14.5f * s, body, 24, true, true, NULL);
+    *y += h + 7.0f * s;
+}
+static void draw_help(App *app, Layout *L) {
+    float s = L->scale;
+    fill_rect(app, 0, 0, (float)app->win_w, (float)app->win_h, rgba(4, 8, 13, 208));
+    SDL_FRect p = L->help_panel;
+    panel_rect(app, p, 14.0f * s, COL_PANEL, COL_BORDER);
+    float pad = 18.0f * s;
+    draw_text(app, F_TITLE, COL_TEXT, p.x + pad, p.y + pad - 4.0f * s, "Ayuda y guía rápida");
+    float top = p.y + pad + 36.0f * s;
+    float bottom = p.y + p.h - pad - 16.0f * s;
+    float inner_w = p.w - 2.0f * pad;
+    float gap = 24.0f * s;
+    float col_w = (inner_w - gap) * 0.5f;
+    SDL_Rect clip = {(int)p.x, (int)p.y, (int)p.w, (int)p.h};
+    SDL_SetRenderClipRect(app->renderer, &clip);
+    if (col_w >= 190.0f * s) {
+        float y1 = top, y2 = top;
+        float x1 = p.x + pad, x2 = p.x + pad + col_w + gap;
+        help_section(app, "Qué representa el mundo",
+            "Cuadrícula 2D de materia y energía abstractas. Cada sitio guarda como máximo un componente (A, B, C o R), una cantidad entera de calor y enlaces ortogonales. Las unidades son ficticias: no es un modelo físico calibrado.",
+            x1, &y1, col_w, bottom);
+        help_section(app, "Lenguaje visual",
+            "Vacío: fondo oscuro.\nA: círculo azul · B: cuadrado ámbar.\nC: rombo verde · R: anillo hexagonal magenta.\nEnlaces: líneas entre centros. En Estructuras, el color de cada grupo conectado distingue agrupaciones. Las formas y letras permiten reconocer componentes sin depender solo del color.",
+            x1, &y1, col_w, bottom);
+        help_section(app, "Vistas (teclas 1–4)",
+            "1 Materia: componentes y enlaces.\n2 Calor: mapa térmico y escala de unidades.\n3 Energía: calor + energía interna + enlace contado en su origen E/S.\n4 Estructuras: enlaces y grupos conectados.",
+            x1, &y1, col_w, bottom);
+        help_section(app, "Límites del modelo",
+            "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia; la copia estructural (--structural-copy) es una fase experimental opcional, desactivada por defecto. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
+            x1, &y1, col_w, bottom);
+        help_section(app, "Controles",
+            "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–4: cambiar de vista.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
+            x2, &y2, col_w, bottom);
+        help_section(app, "Selección e inspector",
+            "El clic selecciona una posición fija del mundo, no una entidad móvil. El inspector muestra tipo, masa, composición, calor, energía, enlaces y linaje cuando corresponde. Si el componente se mueve, cambia o desaparece, aparece un aviso. En un sitio enlazado puedes seleccionar todo su grupo conectado.",
+            x2, &y2, col_w, bottom);
+        help_section(app, "Sucesos e historial",
+            "Cada operación aceptada por el motor (desplazamiento, reacción, enlace, nacimiento, difusión, intercambio) se registra en el historial reciente con tiempo, posición y balance. El mapa la resalta brevemente. Haz clic en una fila del historial para pausar y fijar el suceso en el mapa. Los efectos no inventan interacciones.",
+            x2, &y2, col_w, bottom);
+        help_section(app, "Escenarios",
+            "Los escenarios son configuraciones preparadas con semilla fija para observar reglas concretas. Empiezan en pausa; puedes avanzar con Paso, continuar o reiniciar exactamente. No fabrican organismos ni replicación espontánea.",
+            x2, &y2, col_w, bottom);
+    } else {
+        float y1 = top;
+        help_section(app, "Controles",
+            "Espacio: pausar o continuar · →: avanzar un paso · 1–4: vistas · +/-: velocidad · Rueda: zoom · Arrastrar: desplazar · Clic: seleccionar · F: encuadrar · F5: guardar · F1: ayuda · Tab: recorrer controles · Enter/Espacio: activar · Esc: cerrar o soltar foco.",
+            p.x + pad, &y1, inner_w, bottom);
+        help_section(app, "Modelo y límites",
+            "Materia y energía abstractas. A círculo azul, B cuadrado ámbar, C rombo verde, R anillo magenta. Los grupos enlazados no son organismos; R solo existe en el control programado. La selección sigue una posición fija y avisa si el componente cambia o se mueve.",
+            p.x + pad, &y1, inner_w, bottom);
+    }
+    draw_wrapped(app, F_SMALL, COL_DIM, p.x + pad, p.y + p.h - pad - 11.0f * s,
+                 inner_w, 13.0f * s,
+                 "Las flechas y destellos del mapa corresponden a sucesos aceptados por el motor. Pulsa F1 o Esc para cerrar.",
+                 1, true, true, NULL);
+    SDL_SetRenderClipRect(app->renderer, NULL);
+}
+static void draw_world_hover_tooltip(App *app, Layout *L) {
+    if (!app->hover_valid || app->dragging || app->show_picker || app->show_help) return;
+    if (app->hover_index >= app->world->count) return;
+    if (app->guide_open && rect_contains(L->guide_card, (float)app->mouse_x, (float)app->mouse_y)) return;
+    const LifeWorld *w = app->world;
+    LifeSite s = w->sites[app->hover_index];
+    uint32_t x, y;
+    site_xy(w, (uint32_t)app->hover_index, &x, &y);
+    char l1[128], l2[160];
+    snprintf(l1, sizeof l1, "(%u, %u) · %s", x, y, type_name(s.type));
+    const char *brief = "Sitio vacío";
+    switch (s.type) {
+    case LIFE_A: brief = "Libre: se mueve y reacciona con B"; break;
+    case LIFE_B: brief = "Libre: se mueve y reacciona con A"; break;
+    case LIFE_C: brief = "Producto de A + B"; break;
+    case LIFE_R: brief = "Replicante de control (copia programada)"; break;
+    default: break;
+    }
+    if (s.bonds) snprintf(l2, sizeof l2, "%s · enlazado", brief);
+    else snprintf(l2, sizeof l2, "%s", brief);
+    float sc = (float)app->scale;
+    float pad = 8.0f * sc;
+    float max_w = 260.0f * sc;
+    int w1 = text_width(app, F_SMALL, l1), w2 = text_width(app, F_SMALL, l2);
+    if ((float)w2 > max_w) w2 = (int)max_w;
+    float bw = (float)(w1 > w2 ? w1 : w2) + 2.0f * pad;
+    if (bw > max_w + 2.0f * pad) bw = max_w + 2.0f * pad;
+    float bh = 2.0f * 15.0f * sc + 2.0f * pad;
+    float tx = (float)app->mouse_x + 16.0f * sc;
+    float ty = (float)app->mouse_y + 18.0f * sc;
+    tx = clampf(tx, L->map.x + 4.0f * sc, L->map.x + L->map.w - bw - 4.0f * sc);
+    if (ty + bh > L->map.y + L->map.h - 4.0f * sc)
+        ty = (float)app->mouse_y - bh - 10.0f * sc;
+    ty = clampf(ty, L->map.y + 4.0f * sc, L->map.y + L->map.h - bh - 4.0f * sc);
+    SDL_FRect r = {tx, ty, bw, bh};
+    panel_rect(app, r, 6.0f * sc, rgba(9, 15, 23, 242), COL_BORDER);
+    draw_wrapped(app, F_SMALL, COL_TEXT, tx + pad, ty + pad, bw - 2.0f * pad,
+                 15.0f * sc, l1, 1, true, true, NULL);
+    draw_wrapped(app, F_SMALL, COL_MUTED, tx + pad, ty + pad + 15.0f * sc,
+                 bw - 2.0f * pad, 14.0f * sc, l2, 1, true, true, NULL);
+}
+static void draw_tooltip(App *app, double now) {
+    if (!app->hot_button || !app->hot_tip || now - app->hot_since < 0.35) return;
+    float s = (float)app->scale;
+    SDL_FRect br = app->hot_rect;
+    int tw = 0, th = 0;
+    const char *title = app->hot_label ? app->hot_label : "";
+    text_measure(app, F_BOLD, title, &tw, &th);
+    float pad = 9.0f * s;
+    float max_w = 300.0f * s;
+    int tip_lines = 0;
+    float tip_h = text_block_height(app, F_SMALL, max_w, 14.5f * s, app->hot_tip, 3, &tip_lines);
+    float key_h = app->hot_key && *app->hot_key ? 17.0f * s : 0;
+    float key_w = app->hot_key && *app->hot_key ? (float)text_width(app, F_SMALL, app->hot_key) + 10.0f * s : 0;
+    float body_w = 0;
+    if (app->hot_tip) {
+        /* Compute the natural width up to max_w using the first lines. */
+        body_w = minf((float)text_width(app, F_SMALL, app->hot_tip), max_w);
+    }
+    if (key_w > body_w) body_w = key_w;
+    if ((float)tw > body_w) body_w = (float)tw;
+    float bw = body_w + 2.0f * pad;
+    if (bw < 90.0f * s) bw = 90.0f * s;
+    float bh = (float)th + tip_h + key_h + 2.0f * pad + 3.0f * s;
+    float x = clampf(br.x, 6.0f * s, (float)app->win_w - bw - 6.0f * s);
+    float y = br.y + br.h + 7.0f * s;
+    if (y + bh > (float)app->win_h - 6.0f * s) y = br.y - bh - 7.0f * s;
+    if (y < 4.0f * s) y = 4.0f * s;
+    SDL_FRect r = {x, y, bw, bh};
+    panel_rect(app, r, 7.0f * s, rgba(10, 16, 24, 248), COL_BORDER);
+    float cy = y + pad;
+    draw_text(app, F_BOLD, COL_TEXT, x + pad, cy, title);
+    cy += (float)th + 2.0f * s;
+    if (app->hot_tip) {
+        draw_wrapped(app, F_SMALL, COL_MUTED, x + pad, cy, max_w, 14.5f * s,
+                     app->hot_tip, 3, true, true, NULL);
+        cy += tip_h + 2.0f * s;
+    }
+    if (app->hot_key && *app->hot_key) {
+        int kw = text_width(app, F_SMALL, app->hot_key), kh = 0;
+        text_measure(app, F_SMALL, app->hot_key, NULL, &kh);
+        SDL_FRect kr = {x + pad, cy, (float)kw + 10.0f * s, 17.0f * s};
+        panel_rect(app, kr, 4.0f * s, COL_PANEL2, COL_BORDER);
+        draw_text(app, F_SMALL, COL_ACCENT, x + pad + 5.0f * s,
+                  cy + (17.0f * s - (float)kh) * 0.5f, app->hot_key);
+    }
+}
+static void draw_toast(App *app, Layout *L, double now) {
+    if (now >= app->toast_until || !app->toast[0]) return;
+    float s = L->scale;
+    int tw = text_width(app, F_BODY, app->toast), th = 0;
+    text_measure(app, F_BODY, app->toast, NULL, &th);
+    float pad = 11.0f * s;
+    float bw = (float)tw + 2.0f * pad;
+    float bh = (float)th + 2.0f * 8.0f * s;
+    float x = L->map.x + L->map.w - bw - 12.0f * s;
+    float y = L->map.y + L->map.h - bh - 12.0f * s;
+    if (x < L->map.x + 6.0f * s) x = L->map.x + 6.0f * s;
+    SDL_FRect r = {x, y, bw, bh};
+    panel_rect(app, r, 8.0f * s, rgba(12, 22, 32, 245), with_alpha(COL_ACCENT, 190));
+    draw_text(app, F_BODY, COL_TEXT, x + pad, y + 8.0f * s, app->toast);
+}
+
+/* ==========================================================================
+ * Input handling, hover and main loop
+ * ========================================================================== */
+
+static const UiButton *hit_button_filtered(const Layout *L, float x, float y, int mode) {
+    for (int i = L->nbuttons - 1; i >= 0; --i) {
+        const UiButton *b = &L->buttons[i];
+        bool modal_btn = b->id == BTN_PICKER_CLOSE || b->id == BTN_HELP_CLOSE;
+        if (mode == 0 && modal_btn) continue;
+        if (mode == 1 && b->id != BTN_PICKER_CLOSE) continue;
+        if (mode == 2 && b->id != BTN_HELP_CLOSE) continue;
+        if (rect_contains(b->r, x, y)) return b;
+    }
+    return NULL;
+}
+static void apply_cursor(App *app, int kind) {
+    if (kind == app->cursor_kind) return;
+    SDL_Cursor *c = NULL;
+    if (kind == 1) c = app->cursor_pointer;
+    else if (kind == 2) c = app->cursor_cross;
+    else if (kind == 3) c = app->cursor_move;
+    else c = app->cursor_default;
+    if (c) SDL_SetCursor(c);
+    app->cursor_kind = kind;
+}
+static void update_hover(App *app, Layout *L, double now) {
+    float mx = (float)app->mouse_x, my = (float)app->mouse_y;
+    int mode = app->show_picker ? 1 : app->show_help ? 2 : 0;
+    const UiButton *hit = hit_button_filtered(L, mx, my, mode);
+    const UiButton *prev = NULL;
+    int prev_id = app->hot_button;
+    SDL_FRect prev_rect = app->hot_rect;
+    if (hit) {
+        int hot = hit->id;
+        bool changed = hot != prev_id ||
+            fabsf(hit->r.x - prev_rect.x) > 0.5f || fabsf(hit->r.y - prev_rect.y) > 0.5f ||
+            fabsf(hit->r.w - prev_rect.w) > 0.5f || fabsf(hit->r.h - prev_rect.h) > 0.5f;
+        if (changed) app->hot_since = now;
+        app->hot_button = hot;
+        app->hot_label = hit->label;
+        app->hot_tip = hit->tip;
+        app->hot_key = hit->key;
+        app->hot_rect = hit->r;
+        (void)prev;
+    } else {
+        app->hot_button = 0;
+        app->hot_label = NULL; app->hot_tip = NULL; app->hot_key = NULL;
+    }
+    app->hover_valid = false;
+    app->mouse_in_map = false;
+    app->mouse_in_panel = false;
+    bool card_hover = false;
+    if (!mode) {
+        bool over_guide = app->guide_open && app->origin_scenario >= 0 &&
+                          rect_contains(L->guide_card, mx, my);
+        if (rect_contains(L->map, mx, my) && !over_guide) {
+            app->mouse_in_map = true;
+            size_t idx = 0;
+            if (life_camera_hit(&app->cam, app->world->config.width,
+                                app->world->config.height, mx, my, &idx)) {
+                app->hover_valid = true;
+                app->hover_index = idx;
+            }
+        }
+        if (app->panel_open && rect_contains(L->panel, mx, my)) app->mouse_in_panel = true;
+    } else if (mode == 1) {
+        for (int i = 0; i < L->picker_card_count; ++i)
+            if (rect_contains(L->picker_cards[i], mx, my)) { card_hover = true; break; }
+    }
+    int cursor = 0;
+    if (app->dragging) cursor = 3;
+    else if (hit || card_hover) cursor = 1;
+    else if (!mode && app->mouse_in_map) cursor = 2;
+    apply_cursor(app, cursor);
+}
+static void click_event_row(App *app, Layout *L, float x, float y, bool *clock_reset) {
+    if (!app->panel_open || app->details_open) return;
+    if (!rect_contains(L->events_area, x, y)) return;
+    float s = L->scale;
+    float row_h = 46.0f * s;
+    int i = (int)((y - L->events_area.y) / row_h);
+    if (i < 0) return;
+    refresh_recent(app);
+    int visible = (int)(L->events_area.h / row_h);
+    if (visible < 1) visible = 1;
+    int max_scroll = app->recent_count > visible ? app->recent_count - visible : 0;
+    if (app->event_scroll > max_scroll) app->event_scroll = max_scroll;
+    if (app->event_scroll < 0) app->event_scroll = 0;
+    if (i >= visible) return;
+    int idx = app->recent_count - 1 - app->event_scroll - i;
+    if (idx < 0 || idx >= app->recent_count) return;
+    LifeEvent ev = app->recent[idx];
+    if (app->has_focus_event && app->focus_event.seq == ev.seq) {
+        app->has_focus_event = false;
+    } else {
+        app->focus_event = ev;
+        app->has_focus_event = true;
+    }
+    app->paused = true;
+    app->accumulator = 0;
+    if (clock_reset) *clock_reset = true;
+}
+static void activate_button(App *app, int id, double now, bool *clock_reset) {
+    (void)now;
+    switch (id) {
+    case BTN_PLAY:
+        app->paused = !app->paused;
+        app->accumulator = 0;
+        *clock_reset = true;
+        break;
+    case BTN_STEP:
+        if (app->paused) step_single(app);
+        break;
+    case BTN_RESTART:
+        if (!restart_world(app)) toast(app, "No se pudo reiniciar el estado inicial");
+        app->accumulator = 0;
+        *clock_reset = true;
+        break;
+    case BTN_SLOW:
+        if (app->speed > 0) app->speed--;
+        break;
+    case BTN_FAST:
+        if (app->speed < 6) app->speed++;
+        break;
+    case BTN_SCENARIOS:
+        app->show_picker = true;
+        app->picker_can_close = true;
+        app->show_help = false;
+        app->paused = true;
+        app->accumulator = 0;
+        app->focus_keyboard = false;
+        app->focus_id = 0;
+        app->focus_card = -1;
+        *clock_reset = true;
+        break;
+    case BTN_HELP:
+        app->show_help = true;
+        app->show_picker = false;
+        app->paused = true;
+        app->accumulator = 0;
+        app->focus_keyboard = false;
+        app->focus_id = 0;
+        app->focus_card = -1;
+        *clock_reset = true;
+        break;
+    case BTN_PANEL:
+        app->panel_open = !app->panel_open;
+        break;
+    case BTN_SAVE:
+        if (life_save(app->world, "world.life")) toast(app, "Guardado en world.life");
+        else toast(app, "No se pudo guardar world.life");
+        break;
+    case BTN_VIEW0: case BTN_VIEW1: case BTN_VIEW2: case BTN_VIEW3:
+        set_view(app, (LifeView)(id - BTN_VIEW0));
+        break;
+    case BTN_TAB_ACT:
+        app->details_open = false;
+        break;
+    case BTN_TAB_DET:
+        app->details_open = true;
+        break;
+    case BTN_GROUP_SELECT:
+        enter_group_selection(app);
+        break;
+    case BTN_GROUP_CLEAR:
+        app->group_mode = false;
+        app->sel_group_valid = false;
+        app->sel_prev_type = app->world->sites[app->sel_index].type;
+        app->sel_prev_heat = app->world->sites[app->sel_index].heat;
+        app->sel_prev_valid = true;
+        set_notice(app, "");
+        break;
+    case BTN_PICKER_CLOSE:
+        if (app->picker_can_close) app->show_picker = false;
+        app->focus_keyboard = false;
+        app->focus_card = -1;
+        break;
+    case BTN_HELP_CLOSE:
+        app->show_help = false;
+        app->focus_keyboard = false;
+        app->focus_id = 0;
+        break;
+    case BTN_GUIDE_HIDE:
+        app->guide_open = false;
+        break;
+    case BTN_GUIDE_SHOW:
+        app->guide_open = true;
+        break;
+    default:
+        break;
+    }
+}
+static void pan_camera(App *app, double dx, double dy) {
+    life_camera_pan_pixels(&app->cam, dx, dy);
+    life_camera_clamp(&app->cam, app->world->config.width, app->world->config.height,
+                      &app->cam.center_x, &app->cam.center_y);
+}
+static void focus_cycle_buttons(App *app, const Layout *L, int delta) {
+    int ids[UI_MAX_BUTTONS];
+    float xs[UI_MAX_BUTTONS], ys[UI_MAX_BUTTONS];
+    int n = 0;
+    for (int i = 0; i < L->nbuttons; ++i) {
+        const UiButton *b = &L->buttons[i];
+        if (b->disabled) continue;
+        bool duplicate = false;
+        for (int j = 0; j < n; ++j) if (ids[j] == b->id) { duplicate = true; break; }
+        if (duplicate) continue;
+        ids[n] = b->id; xs[n] = b->r.x; ys[n] = b->r.y; ++n;
+    }
+    for (int i = 1; i < n; ++i) {
+        int id = ids[i];
+        float x = xs[i], y = ys[i];
+        int j = i - 1;
+        while (j >= 0 && (ys[j] > y + 0.5f || (fabsf(ys[j] - y) <= 0.5f && xs[j] > x))) {
+            ids[j + 1] = ids[j]; xs[j + 1] = xs[j]; ys[j + 1] = ys[j];
+            --j;
+        }
+        ids[j + 1] = id; xs[j + 1] = x; ys[j + 1] = y;
+    }
+    if (n == 0) {
+        app->focus_keyboard = false;
+        app->focus_id = 0;
+        return;
+    }
+    int current = -1;
+    if (app->focus_keyboard) {
+        for (int i = 0; i < n; ++i) if (ids[i] == app->focus_id) { current = i; break; }
+    }
+    int next;
+    if (current < 0) next = delta > 0 ? 0 : n - 1;
+    else next = (current + (delta > 0 ? 1 : -1) + n) % n;
+    app->focus_keyboard = true;
+    app->focus_id = ids[next];
+    app->focus_card = -1;
+}
+static void process_event(App *app, Layout *L, SDL_Event *e, double now,
+                          bool *clock_reset, bool *running) {
+    float s = L->scale;
+    if (e->type == SDL_EVENT_QUIT || e->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+        *running = false;
+        return;
+    }
+    if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        app->dragging = false;
+        app->drag_candidate = false;
+        return;
+    }
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {
+        SDL_Keycode key = e->key.key;
+        bool shift = (e->key.mod & SDL_KMOD_SHIFT) != 0;
+        if (key == SDLK_TAB) {
+            if (app->show_picker) {
+                int count = L->picker_card_count;
+                if (count > 0) {
+                    int cur = app->focus_keyboard ? app->focus_card : -1;
+                    if (shift) cur = cur <= 0 ? count - 1 : cur - 1;
+                    else cur = cur < 0 || cur + 1 >= count ? 0 : cur + 1;
+                    app->focus_keyboard = true;
+                    app->focus_card = cur;
+                    app->focus_id = 0;
+                }
+            } else if (app->show_help) {
+                app->focus_keyboard = true;
+                app->focus_id = BTN_HELP_CLOSE;
+                app->focus_card = -1;
+            } else {
+                focus_cycle_buttons(app, L, shift ? -1 : 1);
+            }
+            return;
+        }
+        if (app->show_picker) {
+            if (key == SDLK_ESCAPE) {
+                if (app->picker_can_close) {
+                    app->show_picker = false;
+                    app->focus_keyboard = false;
+                    app->focus_card = -1;
+                } else {
+                    *running = false;
+                }
+            } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
+                if (app->focus_keyboard && app->focus_card >= 0 &&
+                    app->focus_card < L->picker_card_count)
+                    choose_scenario(app, app->focus_card);
+            } else if (key >= SDLK_1 && key <= SDLK_9) {
+                int idx = (int)(key - SDLK_1);
+                if (idx < life_scenario_count()) choose_scenario(app, idx);
+            }
+            return;
+        }
+        if (app->show_help) {
+            if (key == SDLK_ESCAPE || key == SDLK_F1 || key == SDLK_H) {
+                app->show_help = false;
+                app->focus_keyboard = false;
+                app->focus_id = 0;
+            } else if ((key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) &&
+                       app->focus_keyboard && app->focus_id == BTN_HELP_CLOSE) {
+                app->show_help = false;
+                app->focus_keyboard = false;
+                app->focus_id = 0;
+            }
+            return;
+        }
+        if (app->focus_keyboard &&
+            (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
+            bool handled = false;
+            for (int i = 0; i < L->nbuttons; ++i) {
+                const UiButton *b = &L->buttons[i];
+                if (b->id == app->focus_id && !b->disabled) {
+                    activate_button(app, b->id, now, clock_reset);
+                    handled = true;
+                    break;
+                }
+            }
+            if (handled) return;
+            app->focus_keyboard = false;
+            app->focus_id = 0;
+        }
+        switch (key) {
+        case SDLK_ESCAPE:
+            if (app->focus_keyboard) {
+                app->focus_keyboard = false;
+                app->focus_id = 0;
+                app->focus_card = -1;
+            } else {
+                *running = false;
+            }
+            break;
+        case SDLK_SPACE:
+            app->paused = !app->paused;
+            app->accumulator = 0;
+            *clock_reset = true;
+            break;
+        case SDLK_RIGHT:
+            if (app->paused) step_single(app);
+            break;
+        case SDLK_1: set_view(app, LIFE_VIEW_MATTER); break;
+        case SDLK_2: set_view(app, LIFE_VIEW_HEAT); break;
+        case SDLK_3: set_view(app, LIFE_VIEW_ENERGY); break;
+        case SDLK_4: set_view(app, LIFE_VIEW_STRUCTURE); break;
+        case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS:
+            if (app->speed < 6) app->speed++;
+            break;
+        case SDLK_MINUS: case SDLK_KP_MINUS:
+            if (app->speed > 0) app->speed--;
+            break;
+        case SDLK_F:
+            app->fit_pending = true;
+            break;
+        case SDLK_F5:
+            if (life_save(app->world, "world.life")) toast(app, "Guardado en world.life");
+            else toast(app, "No se pudo guardar world.life");
+            break;
+        case SDLK_F1: case SDLK_H:
+            app->show_help = true;
+            app->paused = true;
+            app->accumulator = 0;
+            *clock_reset = true;
+            break;
+        case SDLK_G:
+            if (app->selected && !app->group_mode &&
+                app->sel_index < app->world->count &&
+                app->world->sites[app->sel_index].bonds)
+                enter_group_selection(app);
+            break;
+        default: break;
+        }
+        return;
+    }
+    if (e->type != SDL_EVENT_MOUSE_MOTION && e->type != SDL_EVENT_MOUSE_BUTTON_DOWN &&
+        e->type != SDL_EVENT_MOUSE_BUTTON_UP && e->type != SDL_EVENT_MOUSE_WHEEL)
+        return;
+    if (!SDL_ConvertEventToRenderCoordinates(app->renderer, e)) return;
+    if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        float mx = e->motion.x, my = e->motion.y;
+        app->mouse_x = mx; app->mouse_y = my;
+        double dx = mx - app->drag_last_x, dy = my - app->drag_last_y;
+        if (app->drag_candidate && (e->motion.state & SDL_BUTTON_LMASK)) {
+            if (!app->dragging) {
+                double tx = mx - app->press_x, ty = my - app->press_y;
+                if (tx * tx + ty * ty > (4.0 * s) * (4.0 * s)) {
+                    app->dragging = true;
+                    app->drag_moved = true;
+                }
+            }
+        }
+        if (app->dragging) {
+            pan_camera(app, dx, dy);
+            app->drag_last_x = mx; app->drag_last_y = my;
+        } else {
+            app->drag_last_x = mx; app->drag_last_y = my;
+        }
+        return;
+    }
+    if (e->type == SDL_EVENT_MOUSE_WHEEL) {
+        float mx = e->wheel.mouse_x, my = e->wheel.mouse_y;
+        app->mouse_x = mx; app->mouse_y = my;
+        if (app->show_picker || app->show_help) return;
+        if (app->panel_open && rect_contains(L->events_area, mx, my)) {
+            if (app->details_open) {
+                app->details_scroll += e->wheel.y > 0 ? -2 : 2;
+                if (app->details_scroll < 0) app->details_scroll = 0;
+            } else {
+                app->event_scroll += e->wheel.y > 0 ? -1 : 1;
+                if (app->event_scroll < 0) app->event_scroll = 0;
+            }
+            return;
+        }
+        bool over_guide = app->guide_open && app->origin_scenario >= 0 &&
+                          rect_contains(L->guide_card, mx, my);
+        if (rect_contains(L->map, mx, my) && !over_guide) {
+            if (e->wheel.y > 0) life_camera_zoom_at(&app->cam, 1.25, mx, my);
+            else if (e->wheel.y < 0) life_camera_zoom_at(&app->cam, 0.8, mx, my);
+            life_camera_clamp(&app->cam, app->world->config.width, app->world->config.height,
+                              &app->cam.center_x, &app->cam.center_y);
+        }
+        return;
+    }
+    float mx = e->button.x, my = e->button.y;
+    app->mouse_x = mx; app->mouse_y = my;
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        app->focus_keyboard = false;
+        app->focus_id = 0;
+        app->focus_card = -1;
+        int mode = app->show_picker ? 1 : app->show_help ? 2 : 0;
+        const UiButton *hit = hit_button_filtered(L, mx, my, mode);
+        if (hit) {
+            if (!hit->disabled) activate_button(app, hit->id, now, clock_reset);
+            return;
+        }
+        if (mode == 1) {
+            for (int i = 0; i < L->picker_card_count; ++i) {
+                if (rect_contains(L->picker_cards[i], mx, my)) {
+                    choose_scenario(app, i);
+                    return;
+                }
+            }
+            if (app->picker_can_close && !rect_contains(L->picker_panel, mx, my))
+                app->show_picker = false;
+            return;
+        }
+        if (mode == 2) {
+            if (!rect_contains(L->help_panel, mx, my)) app->show_help = false;
+            return;
+        }
+        if (e->button.button == SDL_BUTTON_LEFT && app->panel_open &&
+            !app->details_open && rect_contains(L->events_area, mx, my)) {
+            click_event_row(app, L, mx, my, clock_reset);
+            return;
+        }
+        if (rect_contains(L->map, mx, my)) {
+            bool over_guide = app->guide_open && app->origin_scenario >= 0 &&
+                              rect_contains(L->guide_card, mx, my);
+            if (over_guide) return;
+            if (e->button.button == SDL_BUTTON_LEFT) {
+                app->drag_candidate = true;
+                app->drag_moved = false;
+                app->drag_button = SDL_BUTTON_LEFT;
+                app->press_x = mx; app->press_y = my;
+                app->drag_last_x = mx; app->drag_last_y = my;
+            } else if (e->button.button == SDL_BUTTON_MIDDLE ||
+                       e->button.button == SDL_BUTTON_RIGHT) {
+                app->dragging = true;
+                app->drag_button = e->button.button;
+                app->drag_last_x = mx; app->drag_last_y = my;
+            }
+        }
+        return;
+    }
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (e->button.button == SDL_BUTTON_LEFT && app->drag_candidate) {
+            bool was_click = !app->drag_moved && !app->dragging;
+            app->drag_candidate = false;
+            app->dragging = false;
+            app->drag_button = 0;
+            if (was_click) {
+                bool over_guide = app->guide_open && app->origin_scenario >= 0 &&
+                                  rect_contains(L->guide_card, mx, my);
+                size_t idx = 0;
+                if (rect_contains(L->map, mx, my) && !over_guide &&
+                    life_camera_hit(&app->cam, app->world->config.width,
+                                    app->world->config.height, mx, my, &idx)) {
+                    selection_click(app, idx);
+                } else if (rect_contains(L->map, mx, my) && !over_guide) {
+                    app->selected = false;
+                    app->group_mode = false;
+                    app->has_focus_event = false;
+                    app->sel_has_notice = false;
+                }
+            }
+        } else if (app->dragging && e->button.button == app->drag_button) {
+            app->dragging = false;
+            app->drag_button = 0;
+        }
+        return;
+    }
+}
+
+int life_graphics_info(void) {
+    int version = SDL_GetVersion();
+    printf("SDL %d.%d.%d\nVideo drivers:", SDL_VERSIONNUM_MAJOR(version),
+           SDL_VERSIONNUM_MINOR(version), SDL_VERSIONNUM_MICRO(version));
+    for (int i = 0; i < SDL_GetNumVideoDrivers(); ++i) printf(" %s", SDL_GetVideoDriver(i));
+    printf("\nRender drivers:");
+    for (int i = 0; i < SDL_GetNumRenderDrivers(); ++i) printf(" %s", SDL_GetRenderDriver(i));
+    puts("");
+    return 0;
+}
+
+static void app_cleanup(App *app) {
+    text_cache_clear(&app->cache);
+#ifdef LIFE_TTF
+    fonts_close(&app->fonts);
+    if (TTF_WasInit()) TTF_Quit();
+#endif
+    for (int i = 0; i < 6; ++i) if (app->sprites[i]) SDL_DestroyTexture(app->sprites[i]);
+    SDL_Cursor *cursors[4] = {app->cursor_default, app->cursor_pointer,
+                              app->cursor_cross, app->cursor_move};
+    for (int i = 0; i < 4; ++i) if (cursors[i]) SDL_DestroyCursor(cursors[i]);
+    if (app->texture) SDL_DestroyTexture(app->texture);
+    if (app->origin_world_valid) life_world_destroy(&app->origin_world);
+    free(app->group_label);
+    free(app->bfs_mark);
+    free(app->bfs_queue);
+}
+
+int life_ui(LifeWorld *w, const LifeUiOptions *options) {
+    (void)SDL_SetAppMetadata("Vida artificial", "0.3.0", "org.lifeartificial.Simulator");
+    if (options->video_driver && !SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER,
+            options->video_driver, SDL_HINT_OVERRIDE)) {
+        fprintf(stderr, "SDL video driver: %s\n", SDL_GetError());
+        return 1;
+    }
+    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    fprintf(stderr, "SDL video: %s\n", SDL_GetCurrentVideoDriver());
+    App app;
+    memset(&app, 0, sizeof app);
+    app.world = w;
+    app.opt = options;
+    app.panel_open = true;
+    app.speed = 2;
+    app.tooltip_x = app.tooltip_y = 0;
+    app.picker_hover_card = -1;
+    app.focus_card = -1;
+    SDL_Window *window = NULL;
+    SDL_Renderer *renderer = NULL;
+    int result = 1;
+    window = SDL_CreateWindow("Vida artificial — Laboratorio de materia y energía", 1360, 860,
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window) goto cleanup;
+    (void)SDL_SetWindowMinimumSize(window, 820, 560);
+    app.window = window;
+    renderer = SDL_CreateRenderer(window, options->software ? "software" : NULL);
+    if (!renderer && !options->software) renderer = SDL_CreateRenderer(window, "software");
+    if (!renderer) goto cleanup;
+    app.renderer = renderer;
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    const char *renderer_name = SDL_GetRendererName(renderer);
+    fprintf(stderr, "SDL renderer: %s\n", renderer_name ? renderer_name : "unknown");
+    (void)SDL_SetRenderVSync(renderer, 1);
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &app.win_w, &app.win_h)) goto cleanup;
+    app.scale = clampf(minf((float)app.win_w / 1360.0f, (float)app.win_h / 860.0f), 0.9f, 1.6f);
+    app.scale = roundf(app.scale * 20.0f) / 20.0f;
+    if (!fonts_open(&app.fonts, app.scale, &app.cache)) {
+        fprintf(stderr, "SDL_ttf: no se pudo cargar Liberation Sans; se usará texto básico\n");
+    }
+    for (int i = 0; i < 6; ++i) app.sprites[i] = make_sprite(&app, i);
+    app.cursor_default = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+    app.cursor_pointer = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+    app.cursor_cross = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
+    app.cursor_move = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_MOVE);
+    app.cursor_kind = -1;
+    apply_cursor(&app, 0);
+    life_camera_init(&app.cam, 0, 0, 1, 1, 0.05, 64.0);
+    app.camera_ready = false;
+    app.origin_scenario = -1;
+    app.origin_config = w->config;
+    app.origin_seed = w->history.seed;
+    app.view = LIFE_VIEW_MATTER;
+    app.paused = false;
+    app.details_open = false;
+    app.details_scroll = 0;
+    if (options->load_path && *options->load_path) {
+        snprintf(app.origin_load_path, sizeof app.origin_load_path, "%s", options->load_path);
+        if (life_world_clone(&app.origin_world, w)) app.origin_world_valid = true;
+    }
+    int sc = options->scenario_id ? life_scenario_find(options->scenario_id) : -1;
+    if (sc >= 0) {
+        const LifeScenarioInfo *info = life_scenario_info(sc);
+        app.origin_scenario = sc;
+        app.origin_config = w->config;
+        app.origin_seed = w->history.seed;
+        app.view = info ? (LifeView)info->suggested_view : LIFE_VIEW_MATTER;
+        app.paused = info ? info->start_paused : true;
+        app.guide_open = true;
+        reset_after_world_change(&app, true);
+    } else if ((options->load_path && *options->load_path) || options->frame_limit ||
+               options->skip_picker) {
+        app.guide_open = false;
+        reset_after_world_change(&app, true);
+    } else {
+        app.show_picker = true;
+        app.picker_can_close = false;
+        app.paused = true;
+        app.guide_open = false;
+        reset_after_world_change(&app, true);
+    }
+    Layout L;
+    compute_layout(&app, &L);
+    life_camera_resize(&app.cam, L.map.x, L.map.y, L.map.w, L.map.h);
+    life_camera_fit(&app.cam, w->config.width, w->config.height);
+    app.camera_ready = true;
+    app.fit_pending = false;
+    uint64_t last_ns = SDL_GetTicksNS();
+    bool running = true;
+    uint64_t frames = 0;
+    while (running) {
+        double now = now_seconds();
+        uint64_t now_ns = SDL_GetTicksNS();
+        double dt = (double)(now_ns - last_ns) / 1e9;
+        last_ns = now_ns;
+        if (dt < 0) dt = 0;
+        if (dt > 0.25) dt = 0.25;
+        bool saw_event = false;
+        bool clock_reset = false;
+
+        int wait_ms = 0;
+        if (app.paused && !options->frame_limit) {
+            wait_ms = (app.hot_button && now - app.hot_since < 0.4) ? 40 : 90;
+            if (now < app.toast_until) wait_ms = 60;
+        }
+        SDL_Event e;
+        if (wait_ms > 0) {
+            if (SDL_WaitEventTimeout(&e, wait_ms)) {
+                saw_event = true;
+                process_event(&app, &L, &e, now, &clock_reset, &running);
+                while (SDL_PollEvent(&e)) {
+                    saw_event = true;
+                    process_event(&app, &L, &e, now, &clock_reset, &running);
+                }
+            }
+        } else {
+            while (SDL_PollEvent(&e)) {
+                saw_event = true;
+                process_event(&app, &L, &e, now, &clock_reset, &running);
+            }
+        }
+        if (!running) break;
+
+        /* Keep output size, typography, layout and camera viewport in sync. */
+        int nw = 0, nh = 0;
+        if (!SDL_GetCurrentRenderOutputSize(renderer, &nw, &nh)) break;
+        if (nw != app.win_w || nh != app.win_h) {
+            app.win_w = nw; app.win_h = nh;
+            saw_event = true;
+        }
+        float new_scale = clampf(minf((float)app.win_w / 1360.0f, (float)app.win_h / 860.0f),
+                                 0.9f, 1.6f);
+        new_scale = roundf(new_scale * 20.0f) / 20.0f;
+        if (fabs(new_scale - app.scale) > 0.01) {
+            app.scale = new_scale;
+            (void)fonts_open(&app.fonts, app.scale, &app.cache);
+            saw_event = true;
+        }
+        compute_layout(&app, &L);
+        life_camera_resize(&app.cam, L.map.x, L.map.y, L.map.w, L.map.h);
+        if (!app.camera_ready || app.fit_pending) {
+            life_camera_fit(&app.cam, w->config.width, w->config.height);
+            app.camera_ready = true;
+            app.fit_pending = false;
+            saw_event = true;
+        } else {
+            life_camera_clamp(&app.cam, w->config.width, w->config.height,
+                              &app.cam.center_x, &app.cam.center_y);
+        }
+        update_hover(&app, &L, now);
+
+        if (app.paused) {
+            app.accumulator = 0;
+        } else if (!app.show_picker && !app.show_help) {
+            if (clock_reset) dt = 0;
+            app.accumulator += dt * 30.0 * speed_multiplier(app.speed) * w->config.substeps;
+            unsigned done = 0;
+            run_steps(&app, &done);
+            if (done) saw_event = true;
+        }
+        expire_effects(&app, now);
+        if (app.toast[0] && now >= app.toast_until) {
+            app.toast[0] = 0;
+            saw_event = true;
+        }
+
+        bool need_draw = saw_event || app.texture_dirty || app.drawn_tick != w->history.tick ||
+                         !app.paused || options->frame_limit || app.toast[0] != 0 ||
+                         (app.hot_button && now - app.hot_since < 0.4) ||
+                         app.show_picker || app.show_help || app.dragging;
+        if (!need_draw) {
+            if (options->frame_limit) { /* fall through and draw */ }
+            else continue;
+        }
+
+        set_color(&app, COL_BG);
+        SDL_RenderClear(renderer);
+        draw_world(&app, &L, now);
+        draw_guide_card(&app, &L);
+        draw_world_hover_tooltip(&app, &L);
+        draw_topbar(&app, &L);
+        draw_statusbar(&app, &L);
+        draw_sidebar(&app, &L);
+        bool modal = app.show_picker || app.show_help;
+        int mode = app.show_picker ? 1 : app.show_help ? 2 : 0;
+        for (int i = 0; i < L.nbuttons; ++i) {
+            const UiButton *b = &L.buttons[i];
+            bool modal_btn = b->id == BTN_PICKER_CLOSE || b->id == BTN_HELP_CLOSE;
+            if (modal_btn) continue;
+            bool hovered = rect_contains(b->r, (float)app.mouse_x, (float)app.mouse_y) &&
+                           app.hot_button == b->id;
+            draw_button(&app, &L, b, hovered);
+        }
+        if (app.show_picker) draw_picker(&app, &L);
+        if (app.show_help) draw_help(&app, &L);
+        if (modal) {
+            for (int i = 0; i < L.nbuttons; ++i) {
+                const UiButton *b = &L.buttons[i];
+                bool modal_btn = (mode == 1 && b->id == BTN_PICKER_CLOSE) ||
+                                 (mode == 2 && b->id == BTN_HELP_CLOSE);
+                if (!modal_btn) continue;
+                bool hovered = rect_contains(b->r, (float)app.mouse_x, (float)app.mouse_y) &&
+                               app.hot_button == b->id;
+                draw_button(&app, &L, b, hovered);
+            }
+        }
+        draw_toast(&app, &L, now);
+        draw_tooltip(&app, now);
+        SDL_RenderPresent(renderer);
+        if (options->frame_limit && ++frames >= options->frame_limit) running = false;
+        if (running && !app.paused) {
+            uint64_t frame_ns = UINT64_C(1000000000) / options->fps;
+            uint64_t spent = SDL_GetTicksNS() - now_ns;
+            if (spent < frame_ns) {
+                uint64_t ms = (frame_ns - spent + 999999u) / 1000000u;
+                if (ms) SDL_Delay((Uint32)ms);
+            }
+        }
+    }
+    result = 0;
+cleanup:
+    if (result) fprintf(stderr, "SDL: %s\n", SDL_GetError());
+    app_cleanup(&app);
+    if (renderer) SDL_DestroyRenderer(renderer);
+    if (window) SDL_DestroyWindow(window);
+    SDL_Quit();
+    return result;
+}
