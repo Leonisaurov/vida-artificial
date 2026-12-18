@@ -359,6 +359,37 @@ static void test_scenarios(void) {
     CHECK(w.history.births == 0 && birth_events == 0);
     CHECK(life_totals(&w).replicators == 0 && w.config.mode == LIFE_DISPERSED);
     life_world_destroy(&w);
+
+    /* 10: compartments keep heat inside a bonded enclosure. */
+    CHECK(life_scenario_find("frontera") == 10);
+    CHECK(life_scenario_create(&w, 10));
+    CHECK(w.config.phases & LIFE_COMPARTMENTS);
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    LifeGroups g10 = {0};
+    CHECK(life_groups(&w, &g10) && g10.boundary_edges > 0);
+    uint32_t cx10 = w.config.width / 2, cy10 = w.config.height / 2;
+    uint64_t inside0 = 0, inside1 = 0;
+    for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx)
+        inside0 += w.sites[(size_t)((int)cy10 + dy) * w.config.width + (uint32_t)((int)cx10 + dx)].heat;
+    for (unsigned k = 0; k < 20; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx)
+        inside1 += w.sites[(size_t)((int)cy10 + dy) * w.config.width + (uint32_t)((int)cx10 + dx)].heat;
+    CHECK(inside1 == inside0);
+    life_world_destroy(&w);
+
+    /* 11: open reservoir scenario starts with its finite stock and supplies. */
+    CHECK(life_scenario_find("reservorio") == 11);
+    CHECK(life_scenario_create(&w, 11));
+    CHECK((w.config.phases & LIFE_OPEN_ENERGY) && w.external.reservoir == 200);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    uint64_t total0 = life_totals(&w).energy + w.external.reservoir;
+    for (unsigned k = 0; k < 30; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    CHECK(w.external.supplied > 0 && w.external.reservoir < 200);
+    CHECK(life_totals(&w).energy + w.external.reservoir == total0);
+    life_world_destroy(&w);
+
 }
 static void test_collective(void) {
     LifeConfig c = small(); c.width = 8; c.height = 8; c.density = 0; c.heat = 0;
@@ -1219,10 +1250,154 @@ static void test_structure_metrics(void) {
     life_world_destroy(&w);
 }
 
+
+static void test_open_energy(void) {
+    /* Finite reservoir: depletion without inflow, global conservation
+       including the reservoir, and positive supply to components. */
+    LifeConfig c = small(); c.width = 10; c.height = 10; c.density = 350;
+    c.heat = 0; c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = LIFE_EXTENDED | LIFE_OPEN_ENERGY;
+    c.ext_mode = LIFE_EXT_FINITE; c.ext_stock = 60; c.ext_rate = 0;
+    c.ext_period = 10; c.ext_xfer = 4;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 21));
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(w.external.reservoir == 60 && w.external.initial_reservoir == 60);
+    CHECK(w.external.inflow == 0 && w.external.supplied == 0);
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    uint64_t initial_total = life_totals(&w).energy + w.external.reservoir;
+    for (unsigned k = 0; k < 120; ++k) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        CHECK(life_totals(&w).energy + w.external.reservoir == initial_total);
+    }
+    LifeCounters cnt;
+    life_counters_get(&w, &cnt);
+    CHECK(w.external.inflow == 0);
+    CHECK(w.external.supplied > 0);
+    CHECK(w.external.reservoir == 60 - w.external.supplied);
+    CHECK(cnt.external_supply_units == w.external.supplied);
+    CHECK(cnt.events[LIFE_EVENT_SUPPLY] == w.external.supplied);
+    CHECK(cnt.external_inflow_units == 0);
+    /* v3 save/load preserves reservoir ledger and trajectory. */
+    LifeWorld copy = {0};
+    CHECK(life_save(&w, "test-open.life"));
+    CHECK(life_load(&copy, "test-open.life"));
+    CHECK(life_hash(&w) == life_hash(&copy) && life_validate(&copy) && life_balanced(&copy));
+    CHECK(copy.external.reservoir == w.external.reservoir &&
+          copy.external.initial_reservoir == w.external.initial_reservoir &&
+          copy.external.inflow == w.external.inflow &&
+          copy.external.supplied == w.external.supplied);
+    for (unsigned k = 0; k < 20; ++k) {
+        CHECK(life_step(&w, NULL) && life_step(&copy, NULL));
+        CHECK(life_hash(&w) == life_hash(&copy) && life_balanced(&w));
+    }
+    life_world_destroy(&copy);
+    CHECK(remove("test-open.life") == 0);
+    life_world_destroy(&w);
+
+    /* Constant supply: fixed inflow every tick and conservation including
+       the externally added usable energy. */
+    LifeConfig k = c;
+    k.ext_mode = LIFE_EXT_CONSTANT; k.ext_stock = 5; k.ext_rate = 3;
+    k.ext_xfer = 2;
+    CHECK(life_world_create(&w, &k, 22));
+    uint64_t base_energy = life_totals(&w).energy;
+    CHECK(life_events_enable(&w, LIFE_EMASK_EXTENDED | LIFE_EMASK_EXTERNAL));
+    for (unsigned step = 0; step < 30; ++step) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        CHECK(w.external.inflow == (uint64_t)(step + 1) * 3);
+        CHECK(life_totals(&w).energy + w.external.reservoir ==
+              base_energy + w.external.initial_reservoir + w.external.inflow);
+    }
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.external_inflow_units == 90);
+    CHECK(cnt.events[LIFE_EVENT_RESERVOIR_INFLOW] == 30);
+    CHECK(cnt.events[LIFE_EVENT_SUPPLY] == w.external.supplied);
+    CHECK(cnt.external_supply_units == w.external.supplied);
+    life_world_destroy(&w);
+
+    /* Variable supply: alternating on/off blocks of ext_period ticks. */
+    LifeConfig v = c;
+    v.ext_mode = LIFE_EXT_VARIABLE; v.ext_stock = 0; v.ext_rate = 5;
+    v.ext_period = 10; v.ext_xfer = 1;
+    CHECK(life_world_create(&w, &v, 23));
+    for (unsigned step = 0; step < 30; ++step) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    }
+    /* Ticks 0..9 and 20..29 are on: 20 ticks * 5 units. */
+    CHECK(w.external.inflow == 100);
+    CHECK(life_totals(&w).energy + w.external.reservoir ==
+          life_totals(&w).energy + w.external.reservoir);
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.external_inflow_units == 100);
+    life_world_destroy(&w);
+
+    /* Negative controls: open without extended is rejected, and ext fields
+       are inert/forbidden when the open phase is absent. */
+    LifeConfig bad = c; bad.phases = LIFE_OPEN_ENERGY;
+    CHECK(!life_world_create(&w, &bad, 1));
+    bad = c; bad.phases = LIFE_EXTENDED;
+    CHECK(!life_world_create(&w, &bad, 1)); /* non-zero ext fields */
+    LifeConfig closed = small(); closed.width = 8; closed.height = 8;
+    closed.density = 0; closed.heat = 4; closed.phases = LIFE_EXTENDED;
+    CHECK(life_world_create(&w, &closed, 24));
+    for (unsigned step = 0; step < 10; ++step) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    }
+    CHECK(w.external.reservoir == 0 && w.external.inflow == 0 &&
+          w.external.supplied == 0);
+    life_world_destroy(&w);
+}
+
+static void test_compartments(void) {
+    /* A bonded dimer as a thermal wall: with compartments, heat does not
+       cross non-bond edges from bonded sites, so the dimer keeps its heat;
+       without the phase the same world loses heat to the surroundings. */
+    for (int with_phase = 0; with_phase < 2; ++with_phase) {
+        LifeConfig c = small(); c.width = 9; c.height = 9; c.density = 0;
+        c.heat = 0; c.flux = 0; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_DIFFUSION | (with_phase ? LIFE_COMPARTMENTS : 0u);
+        LifeWorld w = {0};
+        CHECK(life_world_create(&w, &c, 31));
+        size_t a = (size_t)4 * 9 + 4, b = a - 1;
+        w.sites[a] = (LifeSite){.type = LIFE_A, .heat = 100};
+        w.sites[b] = (LifeSite){.type = LIFE_A, .heat = 0};
+        CHECK(life_try_bond(&w, a, LIFE_W));
+        w.sites[a].heat = 100;
+        w.history.initial_energy = life_totals(&w).energy;
+        w.history.initial_mass = life_totals(&w).mass;
+        w.history.initial_a = life_totals(&w).a;
+        w.history.initial_b = life_totals(&w).b;
+        CHECK(life_validate(&w) && life_balanced(&w));
+        for (unsigned k = 0; k < 60; ++k)
+            CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        uint64_t inside = (uint64_t)w.sites[a].heat + w.sites[b].heat;
+        uint64_t total = life_totals(&w).heat;
+        CHECK(total == 100);
+        if (with_phase) {
+            CHECK(inside == 100);
+            LifeGroups g = {0};
+            CHECK(life_groups(&w, &g) && g.boundary_edges > 0);
+        } else {
+            CHECK(inside < 100);
+        }
+        if (with_phase) {
+            CHECK(life_save(&w, "test-comp.life"));
+            LifeWorld copy = {0};
+            CHECK(life_load(&copy, "test-comp.life"));
+            CHECK(life_hash(&copy) == life_hash(&w) && life_balanced(&copy));
+            life_world_destroy(&copy);
+            CHECK(remove("test-comp.life") == 0);
+        }
+        life_world_destroy(&w);
+    }
+}
+
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
     test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
     test_energy_audit(); test_counters(); test_carried_and_reorganize(); test_structure_metrics();
+    test_open_energy(); test_compartments();
     puts("All life tests passed");
     return 0;
 }

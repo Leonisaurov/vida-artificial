@@ -83,6 +83,22 @@ static const LifeScenarioInfo infos[] = {
         "Explora la formación de ramas y ciclos, observa la carga en la vista Carga (5) y compara con la química base usando la misma semilla y condiciones.",
         "La química extendida es un modelo diseñado y opcional: no demuestra evolución ni vida por sí sola.",
         20260002u, 0u, true, LIFE_SCENARIO_EXPERIMENTAL
+    },
+    {
+        "frontera",
+        "Frontera térmica: compartimentos enlazados",
+        "Un anillo de componentes C enlazados rodea un interior caliente. Con la fase de compartimentos, las aristas que no son enlace y tocan un sitio enlazado bloquean la difusión: el anillo actúa como pared térmica.",
+        "Avanza unos pasos y observa que el calor del interior permanece retenido. Compara con el mismo mundo sin compartimentos (difusión libre) para ver escapar el calor.",
+        "Vista Estructuras (4): las líneas turquesa marcan las aristas bloqueadas de la frontera. El calor se conserva dentro del compartimento.",
+        61u, 1u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "reservorio",
+        "Reservorio externo de energía útil",
+        "Universo abierto con un reservorio finito de 200 unidades de energía útil. El reservorio transfiere carga a componentes químicos (nunca calor); la carga financia enlaces, reacciones y movimiento, y el reservorio se agota.",
+        "Avanza y abre Detalles: observa cómo disminuyen el reservorio y las unidades transferidas mientras la energía total del mundo más el reservorio se conserva. Cambia a la vista Carga (5).",
+        "La energía entra solo como carga útil desde el reservorio; el calor disperso nunca se convierte de vuelta en carga. Prueba --supply-mode constant o variable en la CLI para comparar.",
+        67u, 4u, true, LIFE_SCENARIO_GUIDED
     }
 };
 
@@ -145,6 +161,19 @@ static LifeConfig scenario_config(int index) {
         c.width = 64; c.height = 64; c.density = 450; c.heat = 12;
         c.mutation = 25; c.phases = LIFE_ALL | LIFE_EXTENDED; c.boundary = LIFE_PERIODIC;
         break;
+    case 10:
+        c.width = 26; c.height = 16; c.density = 0; c.heat = 0;
+        c.mutation = 0; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_DIFFUSION | LIFE_COMPARTMENTS;
+        break;
+    case 11:
+        c.width = 26; c.height = 16; c.density = 450; c.heat = 6;
+        c.mutation = 25; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_ALL | LIFE_EXTENDED | LIFE_OPEN_ENERGY |
+                   LIFE_CARRIED | LIFE_COLLECTIVE | LIFE_REORGANIZE;
+        c.ext_mode = LIFE_EXT_FINITE; c.ext_stock = 200; c.ext_rate = 0;
+        c.ext_period = 100; c.ext_xfer = 4;
+        break;
     default: break;
     }
     return c;
@@ -178,7 +207,7 @@ bool life_scenario_create(LifeWorld *w, int index) {
     if (!w || index < 0 || index >= life_scenario_count()) return false;
     LifeConfig c = scenario_config(index);
     const LifeScenarioInfo *info = &infos[index];
-    if (index == 0 || index == 5 || index == 8 || index == 9)
+    if (index == 0 || index == 5 || index == 8 || index == 9 || index == 11)
         return life_world_create(w, &c, info->seed);
     if (!begin_empty(w, &c, info->seed)) return false;
     if (index == 1) {
@@ -248,6 +277,27 @@ bool life_scenario_create(LifeWorld *w, int index) {
         set_cell(w, 15, 9, LIFE_A, 5);
         set_cell(w, 16, 9, LIFE_B, 5);
         set_cell(w, 14, 9, LIFE_C, 5);
+    } else if (index == 10) {
+        /* Bonded C ring (7x7 perimeter) enclosing a hot 5x5 interior. */
+        uint32_t cx = c.width / 2, cy = c.height / 2;
+        for (int dy = -3; dy <= 3; ++dy) for (int dx = -3; dx <= 3; ++dx) {
+            if (dx != -3 && dx != 3 && dy != -3 && dy != 3) continue;
+            set_cell(w, (uint32_t)((int)cx + dx), (uint32_t)((int)cy + dy), LIFE_C, 8);
+        }
+        for (int dy = -3; dy <= 3; ++dy) for (int dx = -3; dx <= 3; ++dx) {
+            if (dx != -3 && dx != 3 && dy != -3 && dy != 3) continue;
+            uint32_t x = (uint32_t)((int)cx + dx), y = (uint32_t)((int)cy + dy);
+            size_t i = (size_t)y * c.width + x;
+            if (dx < 3) (void)life_try_bond(w, i, LIFE_E);
+            if (dy < 3) (void)life_try_bond(w, i, LIFE_S);
+        }
+        /* Keep wall heat low after paying for bonds; interior stores heat. */
+        for (int dy = -3; dy <= 3; ++dy) for (int dx = -3; dx <= 3; ++dx) {
+            if (dx != -3 && dx != 3 && dy != -3 && dy != 3) continue;
+            w->sites[(size_t)((int)cy + dy) * c.width + (uint32_t)((int)cx + dx)].heat = 1;
+        }
+        for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx)
+            set_cell(w, (uint32_t)((int)cx + dx), (uint32_t)((int)cy + dy), LIFE_EMPTY, 80);
     } else if (index == 7) {
         /* Charged A-B dimer (moves paying charge), plus D that relaxes to C
            and stores charge next to free components with no heat. */

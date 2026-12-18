@@ -25,6 +25,7 @@ static uint32_t event_mask_for(uint8_t type) {
     case LIFE_EVENT_DISCHARGE: case LIFE_EVENT_RELAX: return LIFE_EMASK_EXTENDED;
     case LIFE_EVENT_REWIRE: return LIFE_EMASK_REORG;
     case LIFE_EVENT_CARRY: return LIFE_EMASK_CARRY;
+    case LIFE_EVENT_SUPPLY: case LIFE_EVENT_RESERVOIR_INFLOW: return LIFE_EMASK_EXTERNAL;
     default: return 0;
     }
 }
@@ -61,12 +62,20 @@ static bool config_ok(const LifeConfig *c) {
         c->density <= 1000 && c->mutation <= 1000 && c->heat <= 1000000 && c->flux <= 1000000 &&
         (c->substeps == 1 || c->substeps == 2 || c->substeps == 4) &&
         !(c->phases & ~(unsigned)(LIFE_ALL | LIFE_COLLECTIVE | LIFE_STRUCT_COPY |
-                                  LIFE_EXTENDED | LIFE_CARRIED | LIFE_REORGANIZE)) &&
+                                  LIFE_EXTENDED | LIFE_CARRIED | LIFE_REORGANIZE |
+                                  LIFE_OPEN_ENERGY | LIFE_COMPARTMENTS)) &&
         (c->mode == LIFE_DISPERSED || c->mode == LIFE_CONTROL) &&
-        (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED);
+        (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED) &&
+        (!!(c->phases & LIFE_OPEN_ENERGY) <= !!(c->phases & LIFE_EXTENDED)) &&
+        (c->ext_mode <= LIFE_EXT_VARIABLE) &&
+        (!(c->phases & LIFE_OPEN_ENERGY) ||
+         (c->ext_period >= 1 && c->ext_period <= 1000000 &&
+          c->ext_rate <= 1000000 && c->ext_xfer <= 4096)) &&
+        ((c->phases & LIFE_OPEN_ENERGY) ||
+         (!c->ext_mode && !c->ext_stock && !c->ext_rate && !c->ext_period && !c->ext_xfer));
 }
 LifeConfig life_default_config(void) {
-    LifeConfig c = {256,256,450,12,25,LIFE_ALL,0,1,LIFE_DISPERSED,LIFE_PERIODIC};
+    LifeConfig c = {256,256,450,12,25,LIFE_ALL,0,1,LIFE_DISPERSED,LIFE_PERIODIC,0,0,0,0,0};
     return c;
 }
 bool life_neighbor(const LifeWorld *w, size_t i, unsigned d, size_t *out) {
@@ -125,6 +134,7 @@ bool life_world_clone(LifeWorld *dst, const LifeWorld *src) {
     dst->rng = src->rng;
     dst->history = src->history;
     dst->counters = src->counters;
+    dst->external = src->external;
     memcpy(dst->sites, src->sites, src->count * sizeof *dst->sites);
     if (src->config.mode == LIFE_CONTROL) {
         memcpy(dst->lineage, src->lineage, src->count * sizeof *dst->lineage);
@@ -155,6 +165,10 @@ bool life_world_create(LifeWorld *w, const LifeConfig *c, uint64_t seed) {
     w->history.initial_mass = t.mass;
     w->history.initial_a = t.a;
     w->history.initial_b = t.b;
+    if (c->phases & LIFE_OPEN_ENERGY) {
+        w->external.initial_reservoir = c->ext_stock;
+        w->external.reservoir = c->ext_stock;
+    }
     return true;
 }
 LifeTotals life_totals(const LifeWorld *w) {
@@ -308,6 +322,11 @@ static void visit_diffusion(LifeWorld *w, size_t i) {
     size_t j;
     unsigned d=dirs[life_rng_bounded(&w->rng,4)];
     if (!life_neighbor(w,i,d,&j)) return;
+    /* Compartments: a bonded group is a thermal wall; heat crosses only
+       bonds or edges with no bonded endpoint. */
+    if ((w->config.phases & LIFE_COMPARTMENTS) &&
+        !(w->sites[i].bonds & d) &&
+        (w->sites[i].bonds || w->sites[j].bonds)) return;
     uint32_t a=w->sites[i].heat, b=w->sites[j].heat;
     if (a > b) {
         uint32_t q=(a-b)/(4u*w->config.substeps);
@@ -725,6 +744,44 @@ static void reorganization_phase(LifeWorld *w) {
         reorganization_visit(w, i);
     }
 }
+/* Optional open universe: an external usable-energy reservoir. Inflow is
+   added to the reservoir according to ext_mode (finite: none, constant:
+   ext_rate per tick, variable: ext_rate on alternating blocks of ext_period
+   ticks). Supply moves up to ext_xfer units per tick from the reservoir into
+   the usable charge of random chemical components (never R), respecting
+   LIFE_CHARGE_MAX. Reservoir stock and all transfers are tracked so global
+   usable+thermal energy including the reservoir is conserved. */
+static void external_phase(LifeWorld *w) {
+    LifeExternal *e = &w->external;
+    const LifeConfig *c = &w->config;
+    if (!(c->phases & LIFE_OPEN_ENERGY)) return;
+    uint32_t add = 0;
+    if (c->ext_mode == LIFE_EXT_CONSTANT) add = c->ext_rate;
+    else if (c->ext_mode == LIFE_EXT_VARIABLE &&
+             ((w->history.tick / c->ext_period) % 2u) == 0) add = c->ext_rate;
+    if (add) {
+        uint64_t room = UINT64_MAX - e->reservoir;
+        if ((uint64_t)add > room) add = (uint32_t)room;
+        if (add) {
+            e->reservoir += add;
+            e->inflow += add;
+            w->counters.external_inflow_units += add;
+            record_event(w, LIFE_EVENT_RESERVOIR_INFLOW, 0, 0, 0,
+                         (int64_t)add, add, 0);
+        }
+    }
+    for (uint32_t k = 0; k < c->ext_xfer && e->reservoir > 0; ++k) {
+        size_t i = life_rng_bounded(&w->rng, (uint32_t)w->count);
+        LifeSite *s = &w->sites[i];
+        if (!s->type || s->type == LIFE_R || s->type >= LIFE_TYPE_COUNT) continue;
+        if (s->charge >= LIFE_CHARGE_MAX) continue;
+        ++s->charge;
+        --e->reservoir;
+        ++e->supplied;
+        ++w->counters.external_supply_units;
+        record_event(w, LIFE_EVENT_SUPPLY, i, i, 0, 0, 1, 0);
+    }
+}
 bool life_step(LifeWorld *w, LifeProfile *profile) {
     if (!w || !w->sites || w->history.tick == UINT64_MAX) return false;
     clock_t t=0;
@@ -800,6 +857,14 @@ bool life_step(LifeWorld *w, LifeProfile *profile) {
             extra_t = end;
         }
     }
+    if (w->config.phases & LIFE_OPEN_ENERGY) {
+        external_phase(w);
+        if (profile) {
+            clock_t end = clock();
+            profile->external += (double)(end - extra_t) / CLOCKS_PER_SEC;
+            extra_t = end;
+        }
+    }
     if (w->config.flux) {
         size_t a=life_rng_bounded(&w->rng,(uint32_t)w->count);
         size_t b=life_rng_bounded(&w->rng,(uint32_t)w->count);
@@ -838,6 +903,15 @@ bool life_validate(const LifeWorld *w) {
     } else if (w->history.next_id != 1 || w->history.births ||
                w->history.deaths || w->history.mutations) return false;
     const bool extended = (w->config.phases & LIFE_EXTENDED) != 0;
+    const bool open = (w->config.phases & LIFE_OPEN_ENERGY) != 0;
+    if (open) {
+        if (w->external.initial_reservoir != w->config.ext_stock ||
+            w->external.supplied > w->external.initial_reservoir + w->external.inflow ||
+            w->external.reservoir !=
+                w->external.initial_reservoir + w->external.inflow - w->external.supplied)
+            return false;
+    } else if (w->external.initial_reservoir || w->external.reservoir ||
+               w->external.inflow || w->external.supplied) return false;
     for (size_t i=0;i<w->count;++i) {
         LifeSite s=w->sites[i];
         replicators+=s.type == LIFE_R;
@@ -865,10 +939,19 @@ bool life_validate(const LifeWorld *w) {
 bool life_balanced(const LifeWorld *w) {
     LifeTotals t=life_totals(w);
     const LifeHistory *h=&w->history;
+    const LifeExternal *e=&w->external;
+    if (e->initial_reservoir > UINT64_MAX-h->initial_energy ||
+        e->inflow > UINT64_MAX-h->energy_in) return false;
+    uint64_t initial = h->initial_energy + e->initial_reservoir;
+    uint64_t inflow = h->energy_in + e->inflow;
+    if (inflow > UINT64_MAX-initial || h->energy_out > initial+inflow ||
+        t.energy > UINT64_MAX-e->reservoir) return false;
+    /* Reservoir ledger and global conservation including the reservoir. */
+    if (e->supplied > e->initial_reservoir + e->inflow ||
+        e->reservoir != e->initial_reservoir + e->inflow - e->supplied)
+        return false;
     return t.mass==h->initial_mass && t.a==h->initial_a && t.b==h->initial_b &&
-        h->energy_in <= UINT64_MAX-h->initial_energy &&
-        h->energy_out <= h->initial_energy+h->energy_in &&
-        t.energy==h->initial_energy+h->energy_in-h->energy_out;
+        t.energy + e->reservoir == initial + inflow - h->energy_out;
 }
 bool life_events_enable(LifeWorld *w, uint32_t mask) {
     if (!w) return false;
@@ -1002,6 +1085,18 @@ bool life_groups(LifeWorld *w, LifeGroups *g) {
         for (size_t k = 0; k < nsig; ++k)
             if (k == 0 || sigs[k] != sigs[k-1]) g->diverse_signatures++;
         free(sigs);
+    }
+    /* Edges that the compartments rule treats as thermal walls: not a bond
+       and at least one endpoint belongs to a bonded group. */
+    for (size_t i = 0; i < w->count; ++i) {
+        for (unsigned q = 0; q < 2; ++q) {
+            unsigned d = q == 0 ? LIFE_E : LIFE_S;
+            size_t j;
+            if (!life_neighbor(w, i, d, &j)) continue;
+            bool bond = (w->sites[i].bonds & d) != 0;
+            if (!bond && (w->sites[i].bonds || w->sites[j].bonds))
+                g->boundary_edges++;
+        }
     }
     return true;
 }

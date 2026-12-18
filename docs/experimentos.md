@@ -210,6 +210,63 @@ python3 experiments/extended_chemistry.py --binary build-linux/life-sim \
 
 **Lectura honesta (resultados negativos incluidos):** la química extendida reduce el número de grupos y enlaces a igual composición inicial (en 48×48 cerrado a 300 pasos, 227,5 grupos y 373,5 enlaces frente a 347,5 y 423,0 de la base; en 96×96, 889 frente a 1432 grupos), porque A+B junto a enlaces deriva a D en vez de liberar calor y la reacción inversa queda restringida a la carga disponible. No hay evidencia de ventaja adaptativa ni de emergencia de vida. La reorganización de enlaces (`--reorganize`) y la carga transportada (`--carried`) son mecanismos diseñados que funcionan según su especificación, no comportamientos emergentes: en el lote principal los rewires aparecen en 10/10 corridas cuando `--reorganize` está activo y carry en 10/10 cuando `--carried` está activo, siempre en número modesto (medianas de decenas a centenares de eventos). Los ciclos y las firmas estructurales distintas aumentan en los mundos extendidos, pero un mayor número de enlaces o de ciclos no se interpreta como complejidad funcional ni evolución; las medianas de grupos y enlaces son menores. Los lotes son exploratorios (5–10 semillas, uno o dos tamaños) y no establecen conclusiones generales.
 
+## Reservorios externos y compartimentos térmicos (fases opcionales 9 y 10)
+
+### Prototipo de la regla de compartimentos
+
+Antes de integrar la fase se compararon cuatro reglas locales en un prototipo aislado (`experiments/prototype_compartments.py`, 120 pasos, mundo pequeño con un anillo enlazado y calor interior; resultados en `experiments/results/prototype_compartments.csv`). El prototipo no forma parte del motor; sirvió para decidir la regla con evidencia:
+
+| Modo | Aristas bloqueadas | Calor interior final / inicial | Fracción retenida |
+|---|---:|---:|---:|
+| `none` (control) | 0 | 363 / 750 | 0,484 |
+| `bond_pair` (solo aristas entre dos sitios enlazados) | 24 | 367 / 750 | 0,489 |
+| `group_boundary` (arista sin enlace con un extremo enlazado) | 48 | 750 / 750 | 1,000 |
+| `boundary_half` (mitad de la frontera) | 48 | 496 / 750 | 0,661 |
+
+La regla `bond_pair` apenas aislaba; se adoptó `group_boundary` como regla local general del motor (`LIFE_COMPARTMENTS`).
+
+### Lote del motor
+
+```sh
+python3 experiments/reservoirs_and_boundaries.py --binary build-linux/life-sim \
+  --output experiments/results/reservoirs_and_boundaries.csv \
+  --summary experiments/results/reservoirs_and_boundaries_summary.csv \
+  --perf-output experiments/results/reservoirs_performance.csv
+```
+
+El script ejecuta 50 corridas con `--check`: 4 condiciones de energía × 10 semillas (48×48, 200 pasos, borde cerrado, química extendida) y 2 condiciones de compartimentos × 5 semillas (48×48, 150 pasos, calor inicial 30), más 4 corridas de perfilado en 128×128. En cada muestra de energía verifica conservación de masa y energía global incluyendo el reservorio, la identidad de carga y que `energía química útil + reservorio − inflow del reservorio` no aumente. **50/50 corridas** cumplen las tres comprobaciones (10/10 por condición; incluida la condición cerrada como control negativo).
+
+Resultados energéticos (medianas de 10 semillas; 48×48, 200 pasos):
+
+| Condición | Reservorio inicial | Entradas al reservorio | Transferido a carga | Reservorio final | Carga final | Energía química útil final | Corridas con conservación / identidad / útil no creciente |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `closed_extended` (control) | 0 | 0 | 0 | 0 | 11,0 | 2280 | 10/10 |
+| `finite` (reservorio 200, sin entradas, 4 transferencias/tick) | 200 | 0 | 200,0 | 0 | 32,5 | 2330 | 10/10 |
+| `constant` (entrada 2/tick, reservorio inicial 20, 4 transferencias/tick) | 20 | 400 | 320,5 | 99,5 | 94,5 | 2398 | 10/10 |
+| `variable` (entrada 4/tick en bloques alternos de 25, reservorio inicial 20) | 20 | 400 | 320,5 | 99,5 | 94,5 | 2398 | 10/10 |
+
+El reservorio finito se agota en las 10 semillas (200/200 unidades transferidas, 200 eventos `SUPPLY` por corrida). En los modos constante y variable el total de entradas y transferencias coincide al final de estas 200 corridas porque el periodo 25 produce cuatro bloques completos con el mismo total que el flujo constante equivalente; las trayectorias temporales y los hashes difieren entre sí (por ejemplo, semilla 1: `constant` `aba4650d92ec68ea` frente a `variable` `539a6afd92781082`), de modo que la coincidencia de medianas no significa que el suministro sea idéntico paso a paso. La carga final y la energía química útil aumentan con el suministro, pero la energía útil ajustada por las entradas nunca aumenta: el calor disperso no se recicla en carga. Los controles muestran además que la fase abierta no es necesaria para conservar: el mundo cerrado extendido mantiene su balance sin reservorio. Como resultado negativo, más energía disponible en estos mundos no produjo más grupos ni enlaces en esta muestra (grupos 241,5 con reservorio frente a 233,5 cerrado; enlaces 380 frente a 374,5), solo más carga y más recambio; no se interpreta como ventaja adaptativa ni sostenibilidad biológica.
+
+Resultados de compartimentos (medianas de 5 semillas; 48×48, 150 pasos, calor inicial 30, química extendida y borde cerrado):
+
+| Condición | Aristas de frontera | Eventos de difusión | Calor máximo | Grupos | Enlaces | Firmas distintas | Recambio de tipo | Recambio de enlaces |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `no_compartments` (control) | 1494 | 6843 | 23 | 241 | 368 | 24 | 687 | 412 |
+| `compartments` | 1494 | 6625 | 24 | 241 | 368 | 24 | 687 | 412 |
+
+La fase de compartimentos reduce los eventos de difusión aceptados (mediana 6843 → 6625, ~3 %) sin cambiar grupos, enlaces, firmas ni recambio en estas corridas, y el calor máximo mediano pasa de 23 a 24. Es un efecto modesto y local en mundos mixtos grandes: la retención completa se observa en el escenario controlado `frontera` (anillo enlazado que rodea un interior caliente), no como una separación global del mundo. El resultado negativo se registra tal cual: bloquear fronteras de grupos pequeños no compartimenta el mundo entero ni aumenta la complejidad estructural observada.
+
+Perfilado de las fases nuevas (`--profile`, 128×128, 100 pasos, semilla 42; `experiments/results/reservoirs_performance.csv`):
+
+| Condición | Pared (s) | Pasos/s | `diffusion` (s) | `extended` (s) | `external` (s) |
+|---|---:|---:|---:|---:|---:|
+| `closed_extended` | 0,134 | 746 | 0,043 | 0,0045 | 0 |
+| `finite` | 0,129 | 776 | 0,042 | 0,0043 | 0,00016 |
+| `constant` | 0,136 | 736 | 0,042 | 0,0047 | 0,00016 |
+| `compartments` | 0,128 | 780 | 0,045 | 0,0040 | 0 |
+
+El coste de la fase externa es despreciable frente a difusión y transporte en estas corridas; el ruido de la máquina compartida supera las diferencias entre condiciones, así que no se afirma una ganancia de rendimiento. Los datos por corrida están en `experiments/results/reservoirs_and_boundaries.csv` y el resumen en `..._summary.csv`.
+
 ## Medición de la interfaz y regresión
 
 Los benchmarks del motor con la configuración predeterminada se repitieron tras los cambios (`benchmarks/run.py`, 9 combinaciones, 100 pasos, 3 repeticiones): los 9 hashes coinciden exactamente con `benchmarks/results/reference.csv`. En una corrida local bajo X11/Xvfb con renderizador software, 300 fotogramas forzados de la interfaz sobre el escenario disperso (48×48) tardaron 8,93 s de pared y 14,23 s de CPU de usuario antes del cambio de caché (incluye el coste de `--ui-frames` forzando dibujo en pausa; no es una medida de GPU). Tras sustituir el vaciado completo de la caché de texto por un reemplazo circular de una entrada al llenarse, tres corridas con `benchmarks/ui_frames.py` dieron 6,65 s, 8,80 s y 6,68 s de pared (10,66 s, 13,81 s y 10,65 s de CPU); la varianza de la máquina compartida es alta, así que no se afirma una ganancia numérica concluyente. El script admite medir en la sesión gráfica actual con `--no-xvfb` y driver `wayland`/`x11`; los resultados finales están en `experiments/results/ui_frames.csv`:

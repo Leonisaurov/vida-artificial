@@ -21,11 +21,21 @@ static void put_num(Writer *s, uint64_t v, unsigned bytes) {
 static void payload(Writer *s, const LifeWorld *w) {
     for (unsigned i=0;i<sizeof magic;++i) put_byte(s,magic[i]);
     bool extended=(w->config.phases & LIFE_EXTENDED)!=0;
-    put_num(s,extended?2:1,4); put_num(s,LIFE_RULE_VERSION,4);
+    bool open=(w->config.phases & LIFE_OPEN_ENERGY)!=0;
+    put_num(s,open?3:extended?2:1,4); put_num(s,LIFE_RULE_VERSION,4);
     const LifeConfig *c=&w->config;
     put_num(s,c->width,4); put_num(s,c->height,4); put_num(s,c->density,4);
     put_num(s,c->heat,4); put_num(s,c->mutation,4); put_num(s,c->phases,4); put_num(s,c->flux,4); put_num(s,c->substeps,4);
     put_num(s,(uint32_t)c->mode,4); put_num(s,(uint32_t)c->boundary,4);
+    if (open) {
+        put_num(s,c->ext_mode,4); put_num(s,c->ext_stock,4);
+        put_num(s,c->ext_rate,4); put_num(s,c->ext_period,4);
+        put_num(s,c->ext_xfer,4);
+        put_num(s,w->external.initial_reservoir,8);
+        put_num(s,w->external.reservoir,8);
+        put_num(s,w->external.inflow,8);
+        put_num(s,w->external.supplied,8);
+    }
     put_num(s,w->rng.state,8); put_num(s,w->rng.inc,8);
     const LifeHistory *h=&w->history;
     put_num(s,h->tick,8); put_num(s,h->births,8); put_num(s,h->mutations,8);
@@ -112,17 +122,28 @@ bool life_load(LifeWorld *w, const char *path) {
     bool ok=true;
     for (unsigned i=0;i<sizeof magic;++i) if (get_num(&s,1)!=magic[i]) ok=false;
     uint64_t version=get_num(&s,4);
-    if ((version!=1 && version!=2) || get_num(&s,4)!=LIFE_RULE_VERSION) ok=false;
+    if ((version!=1 && version!=2 && version!=3) || get_num(&s,4)!=LIFE_RULE_VERSION) ok=false;
     LifeConfig c={0};
     c.width=(uint32_t)get_num(&s,4); c.height=(uint32_t)get_num(&s,4);
     c.density=(uint32_t)get_num(&s,4); c.heat=(uint32_t)get_num(&s,4);
     c.mutation=(uint32_t)get_num(&s,4); c.phases=(uint32_t)get_num(&s,4); c.flux=(uint32_t)get_num(&s,4); c.substeps=(uint32_t)get_num(&s,4);
     uint64_t mode=get_num(&s,4), boundary=get_num(&s,4);
     if (mode > LIFE_CONTROL || boundary > LIFE_CLOSED) ok=false;
-    if ((version==2) != ((c.phases & LIFE_EXTENDED)!=0)) ok=false;
+    bool extended=(c.phases & LIFE_EXTENDED)!=0;
+    bool open=(c.phases & LIFE_OPEN_ENERGY)!=0;
+    if (version==1 ? extended : version==2 ? (!extended || open) : !open) ok=false;
+    LifeExternal ext={0};
+    if (version==3) {
+        c.ext_mode=(uint32_t)get_num(&s,4); c.ext_stock=(uint32_t)get_num(&s,4);
+        c.ext_rate=(uint32_t)get_num(&s,4); c.ext_period=(uint32_t)get_num(&s,4);
+        c.ext_xfer=(uint32_t)get_num(&s,4);
+        ext.initial_reservoir=get_num(&s,8); ext.reservoir=get_num(&s,8);
+        ext.inflow=get_num(&s,8); ext.supplied=get_num(&s,8);
+    }
     c.mode=(LifeMode)mode; c.boundary=(LifeBoundary)boundary;
     LifeWorld tmp={0};
     if (!ok || !s.ok || !life_allocate(&tmp,&c)) { fclose(f); return false; }
+    tmp.external=ext;
     tmp.rng.state=get_num(&s,8); tmp.rng.inc=get_num(&s,8);
     LifeHistory *h=&tmp.history;
     h->tick=get_num(&s,8); h->births=get_num(&s,8); h->mutations=get_num(&s,8);
@@ -136,7 +157,7 @@ bool life_load(LifeWorld *w, const char *path) {
         LifeSite *p=&tmp.sites[i];
         p->type=(uint8_t)get_num(&s,1); p->bonds=(uint8_t)get_num(&s,1);
         p->gene=(uint8_t)get_num(&s,1); p->heat=(uint32_t)get_num(&s,4);
-        p->charge=version==2?(uint8_t)get_num(&s,1):0;
+        p->charge=version>=2?(uint8_t)get_num(&s,1):0;
         if (c.mode == LIFE_CONTROL) {
             tmp.lineage[i]=get_num(&s,8); tmp.parent[i]=get_num(&s,8);
             tmp.born[i]=get_num(&s,8);

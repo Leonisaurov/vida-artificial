@@ -1,0 +1,5 @@
+mode,steps,blocked_edges,interior_start,interior_end,retained_fraction,total_heat,grid_visits
+none,120,0,750,363,0.484,870,27000
+bond_pair,120,24,750,367,0.4893,870,27000
+group_boundary,120,48,750,750,1.0,870,27000
+boundary_half,120,48,750,496,0.6613,870,27000

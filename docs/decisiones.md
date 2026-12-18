@@ -38,12 +38,19 @@ La química extendida añade un depósito explícito de **energía aprovechable*
 - D con grado 3 es un punto de ramificación estable mientras conserve sus tres enlaces; al perder enlaces (grado ≤ 2) se relaja a C y almacena carga o libera calor si el depósito está lleno.
 - El modelo no incluye entropía, temperatura, cinética física ni tasas calibradas; las probabilidades son reglas estocásticas por visita. La reacción inversa pagada con carga, el catalizador no consumido y la capacidad finita son aproximaciones explícitas. Es una química artificial abstracta y comprobable por balances y restricciones de conversión, no una simulación molecular.
 
+## Energía externa y compartimentos térmicos
+
+Los universos cerrados siguen siendo el comportamiento predeterminado: el balance exige energía final igual a la inicial más entradas menos salidas. Para estudiar sostenibilidad energética se añadió un modo experimental abierto (`LIFE_OPEN_ENERGY`, `--open-energy`) que mantiene un reservorio externo contable fuera del mundo. El reservorio puede agotarse (`finite`), recibir un flujo constante (`constant`) o recibir energía en bloques alternos (`variable`); en todos los casos la única transferencia al mundo es carga útil hacia sitios no `R` respetando el máximo de 15, nunca calor. La contabilidad global incluye el reservorio y `life_validate` comprueba el libro; la energía química útil ajustada por las entradas externas no aumenta. Esto permite estudiar agotamiento, suministro constante y suministro variable sin introducir una fuente mágica de calor ni una ruta de calor a carga. Limitaciones: el reservorio es un contable abstracto sin tasa física ni modelo de fuente; la transferencia elige destinos al azar con el generador del mundo y la fase solo existe en combinación con química extendida.
+
+Para la organización espacial se compararon prototipos locales en `experiments/prototype_compartments.py` antes de integrar la regla: bloquear solo aristas entre sitios enlazados retuvo 0,489 del calor interior frente a 0,484 sin bloqueo (casi nulo); bloquear la frontera completa de un grupo retuvo 1,000; bloquear la mitad de la frontera retuvo 0,661. Se eligió la frontera completa (arista sin enlace con al menos un extremo enlazado) por ser una regla local única, verificable y de bajo coste. El prototipo y los lotes del motor muestran que el aislamiento es real en el caso controlado (`frontera` retiene todo el calor interior) pero pequeño en mundos mixtos grandes, donde muchas fronteras son pequeñas y el calor sigue difundiendo por el resto del espacio: no se interpreta como compartimentación biológica ni como vida.
+
 ## Trabajo pendiente actualizado
 
 - Validar HiDPI multipantalla real (el smoke test headless a escalas 1 y 2 está cubierto).
 - Completar la accesibilidad con lector de pantalla y auditoría automática amplia.
 - Ampliar semillas, tamaños y horizontes de los experimentos de química extendida, selección adaptativa y recuperación funcional; los lotes actuales son exploratorios.
 - Evaluar regiones activas, paralelismo o SIMD después de medir sus costes y verificar balances; la ruta actual es un hilo determinista.
+- Ampliar semillas, tamaños y horizontes de los universos abiertos y de los compartimentos, y probar combinaciones con otras fases; los lotes actuales (50 corridas + perfilado) son exploratorios y no establecen sostenibilidad ni adaptación.
 
 ## Referencias de partida
 
@@ -85,6 +92,11 @@ La conversión de sitios a píxeles utiliza una paleta de calor reutilizable. La
 | UI del selector | Pestañas Aprendizaje guiado / Universo experimental con previsualización real de cada escenario y laboratorio de condiciones iniciales | Separa escenarios diseñados de materia dispersa y permite crear mundos comparables |
 | UI de análisis | Vista Carga (tecla 5), inspector con desglose energético y topología de grupo, identidad fiable solo con el mismo conjunto de sitios, pestaña Detalles con contadores científicos, pestaña Serie con botón/tecla M para alternar escala absoluta y normalizada | Hace visible el balance, la organización y la evolución temporal con unidades y escalas explícitas, usando datos reales del motor |
 | Energía y auditoría | Prueba reproducible de la ruta indirecta calor→carga y corrección del modelo; documentada la termodinámica abstracta y las aproximaciones restantes | Evidencia antes de corregir; conservación y restricción de conversión verificadas en pruebas y lotes |
+| Energía externa | Bit opcional 512 (`--open-energy`, implica química extendida) con reservorio contable (`LifeExternal`) en modos finito, constante y variable; solo transfiere carga útil a sitios no R y nunca calor | Universos abiertos experimentales sin romper universos cerrados ni hashes predeterminados; conservación global verificable incluyendo el reservorio y separación entre energía útil y calor disperso |
+| Compartimentos | Bit opcional 1024 (`--compartments`); una arista sin enlace que toca un sitio enlazado bloquea la difusión; métrica `boundary_edges` | Regla local general y barata elegida tras prototipos comparados; organización espacial observable sin predefinir organismos ni consumir RNG si la fase está inactiva |
+| Guardado v3 | Solo los mundos con reservorio externo usan versión 3; v1/v2 se cargan sin cambios y se rechazan mezclas incoherentes | Compatibilidad hacia atrás y libro del reservorio persistido y validado |
+| Escenarios nuevos | `frontera` (retensión completa en un anillo enlazado) y `reservorio` (reservorio finito de 200 unidades) en Aprendizaje guiado | Hacer visible cada mecanismo con datos reales y comparación con la ausencia de la fase |
+| UI externa | Vista Estructuras dibuja paredes térmicas; Detalles muestra reservorio, flujo y eventos; gráfica de energía incluye el reservorio; eventos `SUPPLY`/`RESERVOIR_INFLOW` con título, color y balance propios | Inspector y visualización honestos de reservas, fronteras y cambio temporal |
 
 ### Límites de la interfaz
 

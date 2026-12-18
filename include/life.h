@@ -32,7 +32,15 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
        LIFE_CARRIED = 128,
        /* Optional: general bond rewiring/migration preserving bond count and
           energy, allowing structures to reorganize their topology. */
-       LIFE_REORGANIZE = 256 };
+       LIFE_REORGANIZE = 256,
+       /* Optional open universe: an external reservoir of usable energy can
+          supply charge (never heat) to components. Implies LIFE_EXTENDED. */
+       LIFE_OPEN_ENERGY = 512,
+       /* Optional: bonded groups act as thermal walls. Diffusion across an
+          edge that is not a bond and has at least one bonded endpoint is
+          blocked, creating compartments with observable heat retention. */
+       LIFE_COMPARTMENTS = 1024 };
+enum { LIFE_EXT_FINITE = 0, LIFE_EXT_CONSTANT = 1, LIFE_EXT_VARIABLE = 2 };
 
 /* Instrumentation only: event log is never saved, hashed or used by rules. */
 #define LIFE_EVENT_CAPACITY 2048u
@@ -56,6 +64,8 @@ typedef enum {
     LIFE_EVENT_RELAX,                /* extended: D -> C with heat +1 (charge full) */
     LIFE_EVENT_REWIRE,               /* optional: bond i-j replaced by i-k; amount = k, aux = new dir */
     LIFE_EVENT_CARRY,                /* optional: charge amount moved with a component i -> other */
+    LIFE_EVENT_SUPPLY,               /* optional open: reservoir -> charge at index; amount units */
+    LIFE_EVENT_RESERVOIR_INFLOW,     /* optional open: amount usable units entered reservoir */
     LIFE_EVENT_TYPE_MAX = 32
 } LifeEventType;
 enum {
@@ -64,8 +74,8 @@ enum {
     LIFE_EMASK_DIFFUSION = 1u << 4, LIFE_EMASK_EXCHANGE = 1u << 5,
     LIFE_EMASK_COLLECTIVE = 1u << 6, LIFE_EMASK_STRUCT = 1u << 7,
     LIFE_EMASK_EXTENDED = 1u << 8, LIFE_EMASK_REORG = 1u << 9,
-    LIFE_EMASK_CARRY = 1u << 10,
-    LIFE_EMASK_ALL = 0x7FFu
+    LIFE_EMASK_CARRY = 1u << 10, LIFE_EMASK_EXTERNAL = 1u << 11,
+    LIFE_EMASK_ALL = 0xFFFu
 };
 typedef struct {
     uint64_t seq, tick;
@@ -91,7 +101,17 @@ typedef struct {
     uint32_t width, height, density, heat, mutation, phases, flux, substeps;
     LifeMode mode;
     LifeBoundary boundary;
+    /* Open universes (LIFE_OPEN_ENERGY): external usable-energy reservoir.
+       ext_mode selects finite (no inflow), constant (ext_rate per tick) or
+       variable (ext_rate during on blocks of ext_period ticks, alternating
+       with off blocks). ext_stock is the initial reservoir; ext_xfer is the
+       maximum number of charge units transferred per tick. */
+    uint32_t ext_mode, ext_stock, ext_rate, ext_period, ext_xfer;
 } LifeConfig;
+/* External usable-energy ledger (runtime and saved for open worlds). */
+typedef struct {
+    uint64_t initial_reservoir, reservoir, inflow, supplied;
+} LifeExternal;
 
 typedef struct { uint64_t state, inc; } LifeRng;
 typedef struct { uint64_t mass, a, b, energy, heat, bonds, replicators, charge, d;
@@ -113,6 +133,7 @@ typedef struct {
     uint64_t rewires;                            /* accepted bond migrations */
     uint64_t paid_group_moves, paid_group_sites; /* collective work with charge */
     uint64_t reverse_charge_events, reverse_heat_events;
+    uint64_t external_inflow_units, external_supply_units; /* open energy ledger */
 } LifeCounters;
 typedef struct {
     uint64_t tick, births, mutations, deaths, next_id;
@@ -122,7 +143,8 @@ typedef struct {
     uint64_t seed;
 } LifeHistory;
 typedef struct { double transport, diffusion, chemistry, bonds, control;
-                 double extended, reorganization, collective, structural_copy; } LifeProfile;
+                 double extended, reorganization, collective, structural_copy;
+                 double external; } LifeProfile;
 
 typedef struct {
     LifeConfig config;
@@ -142,6 +164,7 @@ typedef struct {
     uint64_t event_total;
     bool events_on, in_step;
     LifeCounters counters; /* scientific instrumentation, independent of ring */
+    LifeExternal external; /* open-energy reservoir ledger */
 } LifeWorld;
 
 typedef struct {
@@ -154,6 +177,7 @@ typedef struct {
     uint64_t max_degree;       /* largest site degree observed */
     uint64_t size_hist[8];     /* sizes 2, 3, 4, 5, 6..10, 11..20, 21..50, 51+ */
     uint64_t diverse_signatures; /* unique coarse (type, degree, bond-pair) signatures */
+    uint64_t boundary_edges;   /* edges that are not bonds with a bonded endpoint */
 } LifeGroups;
 
 uint32_t life_rng_next(LifeRng *rng);

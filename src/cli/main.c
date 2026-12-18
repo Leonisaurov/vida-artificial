@@ -27,9 +27,15 @@ static void usage(FILE *f) {
           "  --extended            química extendida: componente D trivalente y carga útil\n"
           "  --carried             la carga útil viaja con la materia (implica --extended)\n"
           "  --reorganize          reorganización de enlaces: migración local conservando energía\n"
+          "  --compartments        los grupos enlazados actúan como paredes térmicas (experimental)\n"
+          "  --open-energy         añade un reservorio externo de energía útil (implica --extended)\n"
+          "  --supply-mode finite|constant|variable  entrada del reservorio (por defecto finite)\n"
+          "  --reservoir N         reservorio inicial (unidades de energía útil)\n"
+          "  --supply-rate N       unidades por tick en modo constant/variable\n"
+          "  --supply-period N     ticks por bloque en modo variable (por defecto 100)\n"
+          "  --supply-xfer N       transferencias máximas por tick (por defecto 1)\n"
           "  --load FILE --save FILE  guardar/cargar trayectoria\n"
-          "  --scenario ID         escenario guiado (primeros-pasos, reaccion, enlaces,\n"
-          "                        difusion, copia, disperso)\n"
+          "  --scenario ID         escenario guiado o experimental (ver --help o docs)\n"
           "  --csv FILE --every N   métricas periódicas (también inicial/final)\n"
           "  --snapshots DIR       guardar muestras .life en un directorio existente\n"
           "  --disturb N --disturb-at T  romper hasta N enlaces antes del tick T\n"
@@ -51,7 +57,7 @@ static bool number(const char *s, uint64_t max, uint64_t *out) {
     *out=(uint64_t)v; return true;
 }
 static void csv_header(FILE *f) {
-    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites,ring_groups,tree_groups,branched_groups,max_degree,diverse_signatures,groups_size2,groups_size3,groups_size4,groups_size5,groups_size6_10,groups_size11_20,groups_size21_50,groups_size51plus,type_changes,bond_changes,charge_reverse,charge_structural,charge_to_internal,heat_to_internal,internal_to_charge,internal_to_heat,charge_to_heat,heat_to_bonds,charge_to_bonds,bond_to_heat,heat_to_structure,charge_to_structure,rewire_events,carry_events,carried_charge_units,engine_events_total,usable_chemical\n",f);
+    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites,ring_groups,tree_groups,branched_groups,max_degree,diverse_signatures,groups_size2,groups_size3,groups_size4,groups_size5,groups_size6_10,groups_size11_20,groups_size21_50,groups_size51plus,type_changes,bond_changes,charge_reverse,charge_structural,charge_to_internal,heat_to_internal,internal_to_charge,internal_to_heat,charge_to_heat,heat_to_bonds,charge_to_bonds,bond_to_heat,heat_to_structure,charge_to_structure,rewire_events,carry_events,carried_charge_units,engine_events_total,usable_chemical,boundary_edges,reservoir,reservoir_initial,reservoir_inflow,reservoir_supplied,external_inflow_units,external_supply_units,supply_events,heat_max,diffusion_events\n",f);
 }
 static uint64_t usable_chemical(const LifeWorld *w) {
     uint64_t sum = 0;
@@ -71,6 +77,9 @@ static bool sample(FILE *f, LifeWorld *w, uint8_t *prev_type, uint8_t *prev_bond
     if (!life_groups(w,&g)) return false;
     LifeCounters c;
     life_counters_get(w, &c);
+    uint32_t heat_max = 0;
+    for (size_t i = 0; i < w->count; ++i)
+        if (w->sites[i].heat > heat_max) heat_max = w->sites[i].heat;
     const LifeHistory *h=&w->history;
     uint64_t type_changes = 0, bond_changes = 0;
     if (*have_prev) {
@@ -117,6 +126,14 @@ static bool sample(FILE *f, LifeWorld *w, uint8_t *prev_type, uint8_t *prev_bond
                 c.heat_to_structure, c.charge_to_structure,
                 c.events[LIFE_EVENT_REWIRE], c.events[LIFE_EVENT_CARRY],
                 c.carried_charge_units, c.total, usable_chemical(w)) < 0) return false;
+    if (fprintf(f,",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
+                g.boundary_edges, w->external.reservoir,
+                w->external.initial_reservoir, w->external.inflow,
+                w->external.supplied, c.external_inflow_units,
+                c.external_supply_units,
+                c.events[LIFE_EVENT_SUPPLY], heat_max,
+                c.events[LIFE_EVENT_DIFFUSION]) < 0) return false;
     return fputc('\n',f)!=EOF;
 }
 static bool snapshot(const char *dir, const LifeWorld *w) {
@@ -171,6 +188,7 @@ int main(int argc, char **argv) {
     uint64_t disturb_count=0, disturb_at=0;
     bool has_disturb=false, has_disturb_at=false;
     bool headless=false, check=false, profile=false, config_changed=false;
+    bool open_energy=false, xfer_set=false, period_set=false;
     bool graphics_info=false, ui_options_set=false;
     const char *video_driver=NULL;
     unsigned fps=60;
@@ -198,6 +216,13 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(a,"--reorganize")) {
             c.phases |= LIFE_REORGANIZE; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--compartments")) {
+            c.phases |= LIFE_COMPARTMENTS; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--open-energy")) {
+            c.phases |= LIFE_EXTENDED | LIFE_OPEN_ENERGY;
+            open_energy=true; config_changed=true; continue;
         }
         if (!strcmp(a,"--no-transport") || !strcmp(a,"--no-diffusion") ||
             !strcmp(a,"--no-reactions") || !strcmp(a,"--no-bonds")) {
@@ -238,6 +263,13 @@ int main(int argc, char **argv) {
             else if (!strcmp(v,"closed")) c.boundary=LIFE_CLOSED;
             else goto bad;
             config_changed=true;
+        } else if (!strcmp(a,"--supply-mode")) {
+            if (!strcmp(v,"finite")) c.ext_mode=LIFE_EXT_FINITE;
+            else if (!strcmp(v,"constant")) c.ext_mode=LIFE_EXT_CONSTANT;
+            else if (!strcmp(v,"variable")) c.ext_mode=LIFE_EXT_VARIABLE;
+            else goto bad;
+            c.phases |= LIFE_EXTENDED | LIFE_OPEN_ENERGY;
+            open_energy=true; config_changed=true;
         } else {
             if (!number(v,UINT64_MAX,&n)) goto bad;
             if (!strcmp(a,"--steps")) steps=n;
@@ -254,6 +286,24 @@ int main(int argc, char **argv) {
             else if (!strcmp(a,"--mutation") && n<=1000) { c.mutation=(uint32_t)n; config_changed=true; }
             else if (!strcmp(a,"--substeps") && (n==1 || n==2 || n==4)) { c.substeps=(uint32_t)n; config_changed=true; }
             else if (!strcmp(a,"--flux") && n<=1000000) { c.flux=(uint32_t)n; config_changed=true; }
+            else if (!strcmp(a,"--reservoir") && n<=UINT32_MAX) {
+                c.ext_stock=(uint32_t)n; c.phases|=LIFE_EXTENDED|LIFE_OPEN_ENERGY;
+                open_energy=true; config_changed=true;
+            }
+            else if (!strcmp(a,"--supply-rate") && n<=1000000) {
+                c.ext_rate=(uint32_t)n; c.phases|=LIFE_EXTENDED|LIFE_OPEN_ENERGY;
+                open_energy=true; config_changed=true;
+            }
+            else if (!strcmp(a,"--supply-period") && n>=1 && n<=1000000) {
+                c.ext_period=(uint32_t)n; period_set=true;
+                c.phases|=LIFE_EXTENDED|LIFE_OPEN_ENERGY;
+                open_energy=true; config_changed=true;
+            }
+            else if (!strcmp(a,"--supply-xfer") && n<=4096) {
+                c.ext_xfer=(uint32_t)n; xfer_set=true;
+                c.phases|=LIFE_EXTENDED|LIFE_OPEN_ENERGY;
+                open_energy=true; config_changed=true;
+            }
             else goto bad;
         }
         continue;
@@ -266,6 +316,10 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
         fputs("Este ejecutable se compiló sin SDL3. Recompile con -DLIFE_REQUIRE_SDL=ON.\n",stderr);
         return 1;
 #endif
+    }
+    if (open_energy) {
+        if (!xfer_set && c.ext_xfer == 0) c.ext_xfer = 1;
+        if (!period_set && c.ext_period == 0) c.ext_period = 100;
     }
     if (has_disturb != has_disturb_at) {
         fputs("--disturb requiere --disturb-at y viceversa\n",stderr); return 2;
@@ -346,9 +400,9 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
         " balanced=%s seconds=%.6f steps_per_second=%.2f\n",
         w.history.tick,t.mass,t.energy,t.replicators,w.history.births,life_hash(&w),
         life_balanced(&w)?"yes":"no",elapsed,elapsed>0?(double)done/elapsed:0);
-    if (profile) printf("cpu_seconds transport=%.6f diffusion=%.6f chemistry=%.6f bonds=%.6f control=%.6f extended=%.6f reorganization=%.6f collective=%.6f structural_copy=%.6f\n",
+    if (profile) printf("cpu_seconds transport=%.6f diffusion=%.6f chemistry=%.6f bonds=%.6f control=%.6f extended=%.6f reorganization=%.6f collective=%.6f structural_copy=%.6f external=%.6f\n",
         p.transport,p.diffusion,p.chemistry,p.bonds,p.control,p.extended,
-        p.reorganization,p.collective,p.structural_copy);
+        p.reorganization,p.collective,p.structural_copy,p.external);
     if (profile) printf("heap_world_bytes=%" PRIu64 " rss_hwm_kib=%lu\n",
         world_heap_bytes(&w),peak_rss_kib());
 close_csv:

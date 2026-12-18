@@ -22,7 +22,7 @@
 #define UI_EVENT_BUFFER 32
 #define UI_POLL_BATCH 256
 #define UI_MAX_EVENTS_SHOWN 24
-#define UI_MAX_PICKER_CARDS 10
+#define UI_MAX_PICKER_CARDS 12
 #define UI_HISTORY_SAMPLES 240
 #define UI_PI 3.14159265358979323846
 
@@ -78,7 +78,7 @@ typedef struct {
 
 typedef struct {
     uint64_t tick;
-    uint64_t energy, heat, charge, bonds, groups, cycles;
+    uint64_t energy, heat, charge, bonds, groups, cycles, reservoir;
     uint64_t count[LIFE_TYPE_COUNT];
 } UiSample;
 
@@ -892,13 +892,25 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
         snprintf(buf, cap, "Carga útil transportada con la materia: %u unidad(es)",
                  e->amount);
         break;
+    case LIFE_EVENT_SUPPLY:
+        snprintf(buf, cap, "Reservorio → carga útil: +%u en (%u, %u)",
+                 e->amount, x, y);
+        break;
+    case LIFE_EVENT_RESERVOIR_INFLOW:
+        snprintf(buf, cap, "Entrada externa al reservorio: +%u de energía útil",
+                 e->amount);
+        break;
     default:
         snprintf(buf, cap, "Suceso del motor");
         break;
     }
 }
 static void event_balance(const LifeEvent *e, char *buf, size_t cap) {
-    if (e->energy_delta > 0) snprintf(buf, cap, "ΔE = +%lld · entra energía", (long long)e->energy_delta);
+    if (e->type == LIFE_EVENT_SUPPLY)
+        snprintf(buf, cap, "Reservorio −1 → carga +1 en el sitio · conservada");
+    else if (e->type == LIFE_EVENT_RESERVOIR_INFLOW)
+        snprintf(buf, cap, "ΔE = +%lld · entra energía útil desde fuera", (long long)e->energy_delta);
+    else if (e->energy_delta > 0) snprintf(buf, cap, "ΔE = +%lld · entra energía", (long long)e->energy_delta);
     else if (e->energy_delta < 0) snprintf(buf, cap, "ΔE = %lld · sale energía", (long long)e->energy_delta);
     else if (e->type == LIFE_EVENT_BOND_FORM && e->heat_delta == 0)
         snprintf(buf, cap, "Carga −1 → enlace +1 · energía conservada");
@@ -938,6 +950,8 @@ static SDL_Color event_color(const LifeEvent *e) {
     case LIFE_EVENT_RELAX: return COL_WARN;
     case LIFE_EVENT_REWIRE: return rgba(179, 136, 255, 255);
     case LIFE_EVENT_CARRY: return rgba(94, 234, 212, 255);
+    case LIFE_EVENT_SUPPLY: return rgba(250, 204, 21, 255);
+    case LIFE_EVENT_RESERVOIR_INFLOW: return COL_OK;
     case LIFE_EVENT_MOVE: return type_color(e->aux);
     default: return COL_TEXT;
     }
@@ -951,6 +965,8 @@ static double event_ttl(const LifeEvent *e) {
     case LIFE_EVENT_BRANCH: case LIFE_EVENT_CHARGE:
     case LIFE_EVENT_DISCHARGE: case LIFE_EVENT_RELAX:
     case LIFE_EVENT_REWIRE: case LIFE_EVENT_CARRY: return 1.9;
+    case LIFE_EVENT_SUPPLY: return 1.6;
+    case LIFE_EVENT_RESERVOIR_INFLOW: return 1.4;
     case LIFE_EVENT_REACTION_FORWARD:
     case LIFE_EVENT_REACTION_REVERSE: return 1.9;
     default: return 1.5;
@@ -1271,6 +1287,12 @@ static void refresh_selection_state(App *app, bool stepped) {
         case LIFE_EVENT_CARRY:
             snprintf(msg, sizeof msg, "La carga útil se desplazó junto con la materia (%u unidad(es)).",
                      e->amount);
+            break;
+        case LIFE_EVENT_SUPPLY:
+            snprintf(msg, sizeof msg, "El reservorio externo aportó 1 unidad de carga útil a este sitio.");
+            break;
+        case LIFE_EVENT_RESERVOIR_INFLOW:
+            snprintf(msg, sizeof msg, "Entró energía útil externa al reservorio (+%u).", e->amount);
             break;
         default: break;
         }
@@ -1982,6 +2004,7 @@ static void history_record(App *app) {
     sm->energy = app->totals.energy;
     sm->heat = app->totals.heat;
     sm->charge = app->totals.charge;
+    sm->reservoir = app->world->external.reservoir;
     sm->bonds = app->totals.bonds;
     sm->groups = app->groups.groups;
     sm->cycles = app->groups.cycles;
@@ -2007,6 +2030,7 @@ static double sample_field(const UiSample *sm, int field) {
     case 7: return (double)sm->cycles;
     case 8: return (double)sm->heat;
     case 9: return (double)sm->charge;
+    case 10: return (double)sm->reservoir;
     default: return 0.0;
     }
 }
@@ -2105,13 +2129,19 @@ static void draw_history_graph(App *app, Layout *L) {
                 absolute ? "Organización (escala absoluta)" : "Organización (normalizada)",
                 sm, f2, c2, 3, s, absolute);
     y += ph + gap;
-    snprintf(sm, sizeof sm, "calor %llu · carga %llu u.",
-             (unsigned long long)last->heat, (unsigned long long)last->charge);
-    int f3[2] = {8, 9};
-    SDL_Color c3[2] = {COL_WARN, rgba(94, 234, 212, 255)};
+    bool open_energy = (app->world->config.phases & LIFE_OPEN_ENERGY) != 0;
+    if (open_energy)
+        snprintf(sm, sizeof sm, "calor %llu · carga %llu · reservorio %llu u.",
+                 (unsigned long long)last->heat, (unsigned long long)last->charge,
+                 (unsigned long long)last->reservoir);
+    else
+        snprintf(sm, sizeof sm, "calor %llu · carga %llu u.",
+                 (unsigned long long)last->heat, (unsigned long long)last->charge);
+    int f3[3] = {8, 9, 10};
+    SDL_Color c3[3] = {COL_WARN, rgba(94, 234, 212, 255), rgba(250, 204, 21, 255)};
     graph_panel(app, (SDL_FRect){area.x, y, area.w, ph},
                 absolute ? "Energía (escala absoluta, u.)" : "Energía (normalizada)",
-                sm, f3, c3, 2, s, absolute);
+                sm, f3, c3, open_energy ? 3 : 2, s, absolute);
     char foot[160];
     if (app->history_count == 1) snprintf(foot, sizeof foot, "t=%" PRIu64 " · 1 muestra", first->tick);
     else snprintf(foot, sizeof foot, "t=%" PRIu64 " → %" PRIu64 " · %d muestras",
@@ -2286,6 +2316,20 @@ static void draw_world_links(App *app, Layout *L, uint32_t x0, uint32_t y0,
                 site_center(app, (uint32_t)x, &nx, &ny);
                 draw_line_thick(app, cx, cy, cx, cy + half, base, thick);
                 draw_line_thick(app, nx, ny - half, nx, ny, base, thick);
+            }
+            /* Compartment walls: every non-bond side of a bonded site is a
+               blocked thermal edge. Drawn on cell borders in Structure view. */
+            if (structure && (w->config.phases & LIFE_COMPARTMENTS)) {
+                SDL_Color wall = rgba(94, 234, 212, 185);
+                float wt = maxf(1.4f, side * 0.11f);
+                if (!(bonds & LIFE_N))
+                    draw_line_thick(app, cx - half, cy - half, cx + half, cy - half, wall, wt);
+                if (!(bonds & LIFE_E))
+                    draw_line_thick(app, cx + half, cy - half, cx + half, cy + half, wall, wt);
+                if (!(bonds & LIFE_S))
+                    draw_line_thick(app, cx - half, cy + half, cx + half, cy + half, wall, wt);
+                if (!(bonds & LIFE_W))
+                    draw_line_thick(app, cx - half, cy - half, cx - half, cy + half, wall, wt);
             }
         }
     }
@@ -2599,6 +2643,15 @@ static void draw_event_effect(App *app, Layout *L, const LifeEvent *ev,
         draw_sprite(app, 6, x1, y1, side * 0.95f, col, (unsigned)(alpha * 210.0f));
         show_tag = focused || (allow_tag && side >= 10.0f);
         break;
+    case LIFE_EVENT_SUPPLY:
+        draw_arrow(app, x1, y1 + side * 1.45f, x1, y1 + side * 0.55f, col, lw,
+                   maxf(5.0f, side * 0.28f));
+        draw_sprite(app, 5, x1, y1, side * 0.42f, col, (unsigned)(alpha * 240.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_RESERVOIR_INFLOW:
+        /* Reservoir inflow has no single world location; keep it in the feed. */
+        return;
     default:
         draw_sprite(app, 4, x1, y1, side * 1.3f, col, (unsigned)(alpha * 220.0f));
         show_tag = focused;
@@ -3239,6 +3292,10 @@ static void draw_sidebar(App *app, Layout *L) {
                         snprintf(bal, sizeof bal, "calor conservado");
                     else if (ev.type == LIFE_EVENT_CARRY)
                         snprintf(bal, sizeof bal, "carga conservada");
+                    else if (ev.type == LIFE_EVENT_SUPPLY)
+                        snprintf(bal, sizeof bal, "reservorio −1 · carga +1");
+                    else if (ev.type == LIFE_EVENT_RESERVOIR_INFLOW)
+                        snprintf(bal, sizeof bal, "entra energía útil");
                     else
                         snprintf(bal, sizeof bal, "energía conservada");
                     snprintf(meta, sizeof meta, "t=%" PRIu64 " · (%u, %u) · %s",
@@ -3267,7 +3324,7 @@ static void draw_sidebar(App *app, Layout *L) {
             refresh_stats(app);
             const LifeWorld *w = app->world;
             const LifeHistory *h = &w->history;
-            struct { char label[32]; char value[200]; } rows[44];
+            struct { char label[32]; char value[200]; } rows[54];
             int nr = 0;
             LifeCounters cnt;
             life_counters_get(w, &cnt);
@@ -3291,7 +3348,9 @@ static void draw_sidebar(App *app, Layout *L) {
                     {LIFE_REACTIONS, "reacciones"}, {LIFE_BONDS, "enlaces"},
                     {LIFE_COLLECTIVE, "colectivo"}, {LIFE_STRUCT_COPY, "copia estructural"},
                     {LIFE_EXTENDED, "química extendida"}, {LIFE_CARRIED, "carga transportada"},
-                    {LIFE_REORGANIZE, "reorganización"}
+                    {LIFE_REORGANIZE, "reorganización"},
+                    {LIFE_OPEN_ENERGY, "energía externa"},
+                    {LIFE_COMPARTMENTS, "compartimentos"}
                 };
                 for (size_t pi = 0; pi < sizeof names / sizeof *names; ++pi) {
                     if (!(w->config.phases & names[pi].bit)) continue;
@@ -3330,11 +3389,25 @@ static void draw_sidebar(App *app, Layout *L) {
                      app->groups.size_hist[6] + app->groups.size_hist[7]); nr++;
             snprintf(rows[nr].label, 32, "Configuraciones"); snprintf(rows[nr].value, 200, "%" PRIu64 " firmas distintas",
                      app->groups.diverse_signatures); nr++;
+            snprintf(rows[nr].label, 32, "Aristas de frontera"); snprintf(rows[nr].value, 200, "%" PRIu64,
+                     app->groups.boundary_edges); nr++;
             snprintf(rows[nr].label, 32, "Componente D"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.d); nr++;
             snprintf(rows[nr].label, 32, "Réplicas R"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.replicators); nr++;
             snprintf(rows[nr].label, 32, "Energía inicial"); snprintf(rows[nr].value, 200, "%" PRIu64, h->initial_energy); nr++;
             snprintf(rows[nr].label, 32, "Entradas / salidas"); snprintf(rows[nr].value, 200, "+%" PRIu64 " / −%" PRIu64,
                      h->energy_in, h->energy_out); nr++;
+            if (w->config.phases & LIFE_OPEN_ENERGY) {
+                snprintf(rows[nr].label, 32, "Reservorio externo");
+                snprintf(rows[nr].value, 200, "%" PRIu64 " u. (inicial %" PRIu64 ")",
+                         w->external.reservoir, w->external.initial_reservoir); nr++;
+                snprintf(rows[nr].label, 32, "Reservorio: flujo");
+                snprintf(rows[nr].value, 200, "entró +%" PRIu64 " · transfirió %" PRIu64 " u. útil",
+                         w->external.inflow, w->external.supplied); nr++;
+                snprintf(rows[nr].label, 32, "Reservorio: eventos");
+                snprintf(rows[nr].value, 200, "%" PRIu64 " entradas · %" PRIu64 " transferencias",
+                         cnt.events[LIFE_EVENT_RESERVOIR_INFLOW],
+                         cnt.events[LIFE_EVENT_SUPPLY]); nr++;
+            }
             snprintf(rows[nr].label, 32, "Eventos del motor"); snprintf(rows[nr].value, 200, "%" PRIu64 " (contador científico)",
                      cnt.total); nr++;
             snprintf(rows[nr].label, 32, "Calor → enlace / carga"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64 " u.",
@@ -3674,7 +3747,7 @@ static void draw_help(App *app, Layout *L) {
             "1 Materia: componentes y enlaces.\n2 Calor: mapa térmico y escala de unidades.\n3 Energía: calor + energía interna + enlaces (E/S) + carga.\n4 Estructuras: enlaces y grupos conectados.\n5 Carga: depósito local de energía aprovechable (0–15); no se difunde y se degrada a calor.",
             x1, &y1, col_w, bottom);
         help_section(app, "Límites del modelo",
-            "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia. La química extendida (--extended) y las fases colectiva y de copia estructural son mecanismos diseñados y opcionales. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
+            "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia. La química extendida (--extended) y las fases colectiva, de copia estructural, de reorganización, de compartimentos y de energía externa son mecanismos diseñados y opcionales. Con compartimentos, los sitios enlazados bloquean la difusión en sus aristas que no son enlace (paredes térmicas). Con energía externa, un reservorio transfiere carga útil (nunca calor) y su contabilidad se conserva junto con el mundo. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
             x1, &y1, col_w, bottom);
         help_section(app, "Controles",
             "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–5: cambiar de vista.\nM: alternar escala absoluta/normalizada de las gráficas.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
@@ -3686,7 +3759,7 @@ static void draw_help(App *app, Layout *L) {
             "Cada operación aceptada por el motor (desplazamiento, reacción, enlace, nacimiento, difusión, intercambio) se registra en el historial reciente con tiempo, posición y balance. El mapa la resalta brevemente. Haz clic en una fila del historial para pausar y fijar el suceso en el mapa. Los efectos no inventan interacciones.",
             x2, &y2, col_w, bottom);
         help_section(app, "Escenarios y series",
-            "El selector separa el Aprendizaje guiado (escenarios pequeños con semilla fija) del Universo experimental (materia dispersa 64×64, sin estructuras preparadas). En la pestaña experimental puedes ajustar densidad, calor, semilla y química base o extendida antes de crear un mundo. La pestaña Serie dibuja poblaciones, organización y energía en escala normalizada por serie o absoluta compartida (tecla M o botón); la pestaña Detalles muestra el balance energético y los contadores científicos, independientes del historial visual.",
+            "El selector separa el Aprendizaje guiado (escenarios pequeños con semilla fija) del Universo experimental (materia dispersa 64×64, sin estructuras preparadas). En la pestaña experimental puedes ajustar densidad, calor, semilla y química base o extendida antes de crear un mundo. La pestaña Serie dibuja poblaciones, organización y energía en escala normalizada por serie o absoluta compartida (tecla M o botón); la pestaña Detalles muestra el balance energético, el reservorio externo cuando existe y los contadores científicos, independientes del historial visual.",
             x2, &y2, col_w, bottom);
     } else {
         float y1 = top;
