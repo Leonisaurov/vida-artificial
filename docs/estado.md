@@ -4,6 +4,8 @@ Actualizado tras crear el repositorio remoto, validar Wayland real/GPU local y c
 
 Repositorio: https://github.com/Leonisaurov/vida-artificial
 
+CI remota verificada en GitHub Actions (run `50249298937`, commit `23a08a3`): todos los pasos en verde — SDL3 del sistema, SDL3_ttf, `Build and test` (9/9 con `x11-ui` y `wayland-smoke`), Wayland smoke test con Weston headless aislado, X11 smoke test, Sanitizers y X11 sanitizers con supresión LSan.
+
 ## Resumen
 
 El proyecto compila en C17 con motor determinista, conservación de materia/energía, guardados compatibles y pruebas. La interfaz SDL3 es un laboratorio visual en español: barra superior con controles claros, panel lateral plegable con inspector y actividad, vistas de materia/calor/energía/estructuras con leyenda numérica, ayuda modal, selector de escenarios reproducibles, eventos del motor visibles con historial, selección de grupos enlazados, foco de teclado visible y tipografía escalable. El formato de guardado y la trayectoria del motor con la configuración predeterminada no cambiaron (9/9 hashes de benchmark idénticos a la referencia).
@@ -60,7 +62,7 @@ Wayland y GPU:
 
 - `./build-linux/life-sim --video-driver wayland --ui-frames 3` sobre la sesión Wayland real del host (GNOME, AMD Radeon): `SDL video: wayland`, `SDL renderer: opengl`.
 - `benchmarks/ui_frames.py` en `experiments/results/ui_frames.csv`: Xvfb/software 300 fotogramas 7,30 s de pared y 11,06 s CPU (37,49 ms CPU/fotograma); Wayland/opengl real 120 fotogramas 3,02 s de pared y 0,49 s CPU (5,47 ms CPU/fotograma); X11/XWayland/opengl 120 fotogramas 3,31 s y 0,37 s CPU (4,11 ms CPU/fotograma); Wayland/software 4,01 s y 2,17 s CPU (19,11 ms CPU/fotograma). El tiempo de pared está dominado por presentación/vsync. Esas pruebas Wayland fueron sobre la sesión del host, no en un compositor aislado.
-- Wayland aislado: `weston` 15.0.1 instalado en la máquina local; `tests/test_wayland.sh` (integrado en ctest como `wayland-smoke`) arranca `weston --backend=headless-backend.so --socket=wayland-life` con `XDG_RUNTIME_DIR` temporal y valida `--ui-frames 3` a escala 1 y escala 2 (`--scale=2`, con `--scenario reaccion`); ambos casos terminan con `SDL video: wayland` y `SDL renderer: opengl`. La CI ejecuta el mismo tipo de smoke test headless.
+- Wayland aislado: `weston` 15.0.1 instalado en la máquina local; `tests/test_wayland.sh` (integrado en ctest como `wayland-smoke`) arranca `weston --backend=headless-backend.so --socket=wayland-life` con `XDG_RUNTIME_DIR` temporal y valida `--ui-frames 3` a escala 1 y escala 2 (`--scale=2`, con `--scenario reaccion`); ambos casos terminan con `SDL video: wayland` y `SDL renderer: opengl`. La CI también ejecuta Weston headless aislado (paso propio y `wayland-smoke` en ctest) con SDL3 del sistema y SDL3_ttf 3.2.0 construida desde fuente, y pasó en verde.
 
 Benchmarks: `benchmarks/run.py` con el binario nuevo produjo los 9 hashes de `benchmarks/results/reference.csv` sin cambios. Experimentos ejecutados: `emergence10` (40 corridas), `structural_copy` (70 corridas), `structural_dispersed` (60 corridas), `collective_sensitivity` (720 corridas), `reference20` (180 corridas), todos con `--check` y balance correcto; resultados en [experimentos.md](experimentos.md).
 

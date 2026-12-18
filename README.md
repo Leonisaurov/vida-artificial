@@ -1,5 +1,7 @@
 # Vida artificial
 
+[![CI](https://github.com/Leonisaurov/vida-artificial/actions/workflows/ci.yml/badge.svg)](https://github.com/Leonisaurov/vida-artificial/actions/workflows/ci.yml)
+
 Laboratorio visual de materia y energía abstractas en una cuadrícula 2D. El motor determinista está escrito en C17 y la interfaz en SDL3 (Wayland/X11). Incluye ejecución sin ventana, guardados verificados, escenarios guiados reproducibles y herramientas de experimentación.
 
 El modo disperso estudia organización local mediante enlaces. Los grupos enlazados observados **no son organismos vivos ni evidencia de replicación espontánea**. El replicante `R` y la copia con herencia y mutación solo existen en el control programado del escenario *Copia*. Las fases `--collective` y `--structural-copy` son mecanismos experimentales opcionales, desactivados por defecto y diseñados para estudiar movimiento y copia de grupos sin cambiar la trayectoria predeterminada.
