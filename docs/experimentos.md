@@ -352,6 +352,27 @@ El coste de CPU por fotograma con `opengl` en GPU integrada es ~4–5 ms frente 
 
 ## Química estructural, topología periódica y mantenimiento (fase 12)
 
+### Prototipos comparados de reglas locales de química estructural
+
+Antes de fijar `LIFE_STRUCT_CHEM` se compararon cuatro alternativas locales en un modelo pequeño aislado (`experiments/prototype_struct_chem.py`, sin modificar el motor) sobre cinco estructuras controladas en rejilla cerrada 7×7 sin `R`: dímero A–B con complementos libres a ambos lados, cadena C–C–C cargada, anillo cuadrado de 8 C cargados, dímero C–C con D libre y dímero A–A con C libre. El prototipo usa las mismas energías internas, valencias y contabilidad de enlaces que el motor y comprueba tras cada operación aceptada masa, átomos A/B, energía total (interna + enlaces + calor + carga), límites de valencia, sitios vacíos con enlaces y simetría de la máscara de enlaces; además mide tiempo en un bucle de repeticiones.
+
+```sh
+python3 experiments/prototype_struct_chem.py \
+  --output experiments/results/prototype_struct_chem.csv \
+  --fixtures-output experiments/results/prototype_struct_chem_fixtures.csv --repeats 200
+```
+
+| Alternativa local | Operaciones aceptadas | Conservación exacta | Violaciones de valencia | Sitios vacíos con enlaces | Grafo de enlaces | Acepta / rechaza por valencia | µs por fixture (200 repeticiones) |
+|---|---:|---:|---:|---:|---|---:|---:|
+| `general_bonded_reaction` (levantar la restricción de enlaces en la reacción ordinaria) | 17 (6 directas, 11 inversas) | 0 fallos | 49 | 16 | sin cambios de máscara, pero deja enlaces sobre vacíos | 0 / 0 | 744,6 |
+| `valence_checked_bonded_reaction` (reacción enlazada con comprobación de valencia) | 4 (2 directas, 2 inversas) | 0 fallos | 0 | 0 | preservado | 19 rechazos | 390,0 |
+| `current_structural_chem` (incorporación + liberación con carga + intercambio) | 6 (2 / 2 / 2) | 0 fallos | 0 | 0 | preservado | 0 / 0 | 511,0 |
+| `bond_rewire` (migración local de un enlace) | 3 | 0 fallos | 0 | 0 | cambiado en 3/5 fixtures, por diseño | 0 / 0 | 223,7 |
+
+Detalle relevante por fixture (`prototype_struct_chem_fixtures.csv`): la reacción enlazada general transforma un A libre junto a un B enlazado en C y deja el B enlazado como sitio vacío con enlaces (2 casos en el dímero), y al revertir C de grado 2 en la cadena y el anillo produce valencias superiores a 1 (2 + 47 violaciones acumuladas y 14 vacíos con enlaces en el anillo). La versión con valencia evita esos fallos pero rechaza 19 operaciones y no ofrece intercambio de composición con materia libre ni D. La química estructural actual acepta incorporación en el dímero, liberación en los extremos cargados de la cadena (rechazando el C central de grado 2 y el anillo completo), intercambio C↔D en el dímero con D y C↔A en el dímero A–A; conserva siempre el grafo de enlaces y la energía. El intercambio de enlaces conserva masa, energía, número de enlaces y valencias, pero cambia qué sitios están enlazados (3/5 fixtures), por lo que se mantuvo como fase separada `LIFE_REORGANIZE` en lugar de mezclarlo con los cambios de composición.
+
+Selección: se adoptó `current_structural_chem` para `LIFE_STRUCT_CHEM` porque conserva exactamente masa, átomos y energía con coste comparable a las alternativas (511 µs/fixture en Python en la última corrida, frente a 390–745 µs de las otras alternativas (el tiempo de Python varía entre ejecuciones; es una comparación de orden de magnitud); el perfil del motor C da ~0,011 s por 100 pasos en 128×128), respeta valencia, nunca deja enlaces sobre sitios vacíos, preserva el grafo de enlaces y expresa tres operaciones de composición (incorporación, liberación pagada con carga e intercambio con materia libre) que la reacción con valencia no cubre. Levantar simplemente la restricción de enlaces se descartó por las violaciones de valencia y los enlaces huérfanos; la reorganización de enlaces se conservó separada porque modifica topología, no composición. El prototipo es una justificación de diseño en juguete, no una medición del motor ni evidencia de comportamiento emergente; las mediciones del motor están en la sección siguiente y en `spatial_performance.csv`.
+
 Los escenarios nuevos (13 `quimica-estructural`, 14 `topologia-periodica` y 15 `experimental-integrado-estructural`) y las fases opcionales `LIFE_STRUCT_CHEM = 4096` y `LIFE_SUPPLY_TARGETED = 8192` se verificaron con pruebas unitarias, CLI, 140 corridas del lote espacial y 45 corridas de mantenimiento, todas con `--check`.
 
 ### Lote espacial ampliado
