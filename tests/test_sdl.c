@@ -53,6 +53,7 @@ int main(int argc, char **argv) {
     CHECK(motion_event(200.0f,200.0f));
     CHECK(key(SDLK_1)); CHECK(key(SDLK_2)); CHECK(key(SDLK_3)); CHECK(key(SDLK_4));
     CHECK(key(SDLK_5));
+    CHECK(key(SDLK_M)); CHECK(key(SDLK_M));
     CHECK(key(SDLK_F));
     CHECK(key(SDLK_EQUALS)); CHECK(key(SDLK_MINUS));
     SDL_Event wheel;

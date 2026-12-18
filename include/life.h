@@ -25,7 +25,14 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
        LIFE_STRUCT_COPY = 32,
        /* Optional extended chemistry (phase 8): trivalent branching component
           D and an explicit usable-energy store (charge) at each site. */
-       LIFE_EXTENDED = 64 };
+       LIFE_EXTENDED = 64,
+       /* Optional: usable charge travels together with matter when a free
+          component or a bonded group moves (requires extended chemistry to
+          have a non-zero reserve). */
+       LIFE_CARRIED = 128,
+       /* Optional: general bond rewiring/migration preserving bond count and
+          energy, allowing structures to reorganize their topology. */
+       LIFE_REORGANIZE = 256 };
 
 /* Instrumentation only: event log is never saved, hashed or used by rules. */
 #define LIFE_EVENT_CAPACITY 2048u
@@ -43,18 +50,22 @@ typedef enum {
     LIFE_EVENT_GROUP_MOVE,           /* index = origin, other = destination; amount = sites */
     LIFE_EVENT_STRUCT_COPY,          /* index = template anchor, other = copy anchor;
                                         amount = copied sites, aux = direction */
-    LIFE_EVENT_BRANCH,               /* extended: C(deg 2) -> D; heat -1 (endothermic) */
+    LIFE_EVENT_BRANCH,               /* extended: A + B -> D next to a bond; no heat change */
     LIFE_EVENT_CHARGE,               /* extended: D -> C; charge +1 (usable energy) */
     LIFE_EVENT_DISCHARGE,            /* extended: charge -1 -> heat +1 (dissipation) */
-    LIFE_EVENT_RELAX                 /* extended: D -> C with heat +1 (charge full) */
+    LIFE_EVENT_RELAX,                /* extended: D -> C with heat +1 (charge full) */
+    LIFE_EVENT_REWIRE,               /* optional: bond i-j replaced by i-k; amount = k, aux = new dir */
+    LIFE_EVENT_CARRY,                /* optional: charge amount moved with a component i -> other */
+    LIFE_EVENT_TYPE_MAX = 32
 } LifeEventType;
 enum {
     LIFE_EMASK_MOVE = 1u << 0, LIFE_EMASK_REACTION = 1u << 1,
     LIFE_EMASK_BOND = 1u << 2, LIFE_EMASK_CONTROL = 1u << 3,
     LIFE_EMASK_DIFFUSION = 1u << 4, LIFE_EMASK_EXCHANGE = 1u << 5,
     LIFE_EMASK_COLLECTIVE = 1u << 6, LIFE_EMASK_STRUCT = 1u << 7,
-    LIFE_EMASK_EXTENDED = 1u << 8,
-    LIFE_EMASK_ALL = 0x1FFu
+    LIFE_EMASK_EXTENDED = 1u << 8, LIFE_EMASK_REORG = 1u << 9,
+    LIFE_EMASK_CARRY = 1u << 10,
+    LIFE_EMASK_ALL = 0x7FFu
 };
 typedef struct {
     uint64_t seq, tick;
@@ -85,6 +96,24 @@ typedef struct {
 typedef struct { uint64_t state, inc; } LifeRng;
 typedef struct { uint64_t mass, a, b, energy, heat, bonds, replicators, charge, d;
                  uint64_t type_count[LIFE_TYPE_COUNT]; } LifeTotals;
+/* Scientific counters updated on every accepted operation. They are runtime
+   instrumentation: independent of the visual event ring and its mask, never
+   saved, hashed or used by rules. */
+typedef struct {
+    uint64_t events[LIFE_EVENT_TYPE_MAX]; /* accepted operations by event type */
+    uint64_t total;                       /* all accepted operations counted */
+    /* Energy conversion ledger, in energy units. */
+    uint64_t heat_to_bond, charge_to_bond;       /* bond formation */
+    uint64_t bond_to_heat;                       /* bond breakage */
+    uint64_t heat_to_internal, charge_to_internal; /* reverse reaction / birth */
+    uint64_t internal_to_heat, internal_to_charge; /* exothermic decay / D->C */
+    uint64_t charge_to_heat;                     /* discharge and paid work */
+    uint64_t heat_to_structure, charge_to_structure; /* structural copy bonds */
+    uint64_t carried_charge_units;               /* moved with matter */
+    uint64_t rewires;                            /* accepted bond migrations */
+    uint64_t paid_group_moves, paid_group_sites; /* collective work with charge */
+    uint64_t reverse_charge_events, reverse_heat_events;
+} LifeCounters;
 typedef struct {
     uint64_t tick, births, mutations, deaths, next_id;
     uint64_t initial_energy, initial_mass, initial_a, initial_b;
@@ -92,7 +121,8 @@ typedef struct {
     uint64_t exposure[4], offspring[4];
     uint64_t seed;
 } LifeHistory;
-typedef struct { double transport, diffusion, chemistry, bonds, control; } LifeProfile;
+typedef struct { double transport, diffusion, chemistry, bonds, control;
+                 double extended, reorganization, collective, structural_copy; } LifeProfile;
 
 typedef struct {
     LifeConfig config;
@@ -111,12 +141,19 @@ typedef struct {
     uint32_t event_head, event_count, event_mask;
     uint64_t event_total;
     bool events_on, in_step;
+    LifeCounters counters; /* scientific instrumentation, independent of ring */
 } LifeWorld;
 
 typedef struct {
     uint64_t groups, largest, bonded_sites;
     uint64_t cycles;    /* graph cycle rank: bonds - bonded sites + groups */
     uint64_t branched;  /* bonded sites with degree >= 3 */
+    uint64_t ring_groups;      /* groups with at least one cycle */
+    uint64_t tree_groups;      /* groups with no cycles */
+    uint64_t branched_groups;  /* groups containing a site of degree >= 3 */
+    uint64_t max_degree;       /* largest site degree observed */
+    uint64_t size_hist[8];     /* sizes 2, 3, 4, 5, 6..10, 11..20, 21..50, 51+ */
+    uint64_t diverse_signatures; /* unique coarse (type, degree, bond-pair) signatures */
 } LifeGroups;
 
 uint32_t life_rng_next(LifeRng *rng);
@@ -144,6 +181,7 @@ uint64_t life_events_total(const LifeWorld *world);
 size_t life_events_poll(const LifeWorld *world, uint64_t after_seq,
                         LifeEvent *out, size_t max, uint64_t *next_seq);
 size_t life_events_recent(const LifeWorld *world, LifeEvent *out, size_t max);
+void life_counters_get(const LifeWorld *world, LifeCounters *out);
 bool life_save(const LifeWorld *world, const char *path);
 bool life_load(LifeWorld *world, const char *path);
 #ifdef LIFE_SDL

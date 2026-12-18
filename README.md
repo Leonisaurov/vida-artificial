@@ -4,9 +4,9 @@
 
 Laboratorio visual de materia y energía abstractas en una cuadrícula 2D. El motor determinista está escrito en C17 y la interfaz en SDL3 (Wayland/X11). Incluye ejecución sin ventana, guardados verificados, escenarios guiados reproducibles y herramientas de experimentación.
 
-El modo disperso estudia organización local mediante enlaces. Los grupos enlazados observados **no son organismos vivos ni evidencia de replicación espontánea**. El replicante `R` y la copia con herencia y mutación solo existen en el control programado del escenario *Copia*. Las fases `--collective`, `--structural-copy` y `--extended` (química extendida) son mecanismos experimentales opcionales, desactivados por defecto y diseñados para estudiar movimiento, copia de grupos y ramificación con carga útil sin cambiar la trayectoria predeterminada.
+El modo disperso estudia organización local mediante enlaces. Los grupos enlazados observados **no son organismos vivos ni evidencia de replicación espontánea**. El replicante `R` y la copia con herencia y mutación solo existen en el control programado del escenario *Copia*. Las fases `--collective`, `--structural-copy`, `--extended` (química extendida), `--carried` (carga transportada) y `--reorganize` (reorganización de enlaces) son mecanismos experimentales opcionales, desactivados por defecto y diseñados para estudiar movimiento, copia de grupos, ramificación y dinámica estructural con carga útil sin cambiar la trayectoria predeterminada.
 
-La **química extendida** añade un isómero trivalente `D` (A + B junto a un enlace existente, sin liberar calor) y un depósito local de **carga útil** (0–15 por sitio) que financia enlaces, copia estructural y movimiento colectivo y se disipa como calor; el calor nunca se convierte en carga. El selector separa **Aprendizaje guiado** (ocho escenarios pequeños con guía y vista previa real) de **Universo experimental** (materia dispersa 64×64, química base o extendida, y creación de mundos con densidad, calor, semilla y química ajustables). La pestaña **Serie** del panel dibuja la evolución de poblaciones, organización y energía.
+La **química extendida** añade un isómero trivalente `D` (A + B junto a un enlace existente, sin liberar calor) y un depósito local de **carga útil** (0–15 por sitio) que financia enlaces, copia estructural, movimiento colectivo y la reacción inversa C → A + B (que en química extendida se paga con carga, no con calor). Tras la auditoría energética, cualquier aumento de energía interna en química extendida se paga con carga, de modo que la energía química útil (interna + carga) es no creciente y el calor disperso no puede convertirse en carga; la química base conserva las reglas de referencia. Con `--carried` la carga viaja con la materia y con `--reorganize` un enlace puede migrar localmente conservando número de enlaces y energía. El selector separa **Aprendizaje guiado** (ocho escenarios pequeños con guía y vista previa real) de **Universo experimental** (materia dispersa 64×64, química base o extendida, y creación de mundos con densidad, calor, semilla y química ajustables). La pestaña **Detalles** muestra el balance y los contadores científicos independientes del anillo visual, y la pestaña **Serie** dibuja la evolución de poblaciones, organización y energía con escala normalizada o absoluta explícita.
 
 ![Selector de escenarios](docs/capturas/01-selector-escenarios.png)
 
@@ -73,6 +73,7 @@ La **selección sigue una posición fija** del mundo, no una entidad móvil. Si 
 | Cambiar velocidad | botones `−` / `+` y etiqueta Normal, Rápida… | `+` / `−` |
 | Cambiar vista | botones Materia, Calor, Energía, Estructuras, Carga | `1`–`5` |
 | Pestañas del panel | Actividad, Detalles, Serie | clic |
+| Escala de las gráficas | botón del panel Serie | `M` |
 | Pestañas del selector | Aprendizaje guiado / Universo experimental | clic o `←` / `→` |
 | Seleccionar sitio | clic izquierdo | — |
 | Seleccionar grupo enlazado | botón del inspector | `G` |
@@ -107,7 +108,7 @@ make BUILD=build-linux test
 python3 tests/test_cli.py build-linux/life-sim
 ```
 
-Pruebas incluidas: motor, generador, conservación, guardados v1/v2, eventos, escenarios, movimiento colectivo, copia estructural, química extendida (D, carga, trabajo y disipación), paleta de píxeles, geometría de cámara/selección, integración CLI, accesibilidad estática de contraste/foco y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado, pestañas y creación de universo experimental. Con CMake se añaden `x11-ui` (prueba real bajo Xvfb con clics, selector, pestaña experimental por teclado, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados) y `wayland-smoke` (Weston headless aislado a escalas 1 y 2 si `weston` está instalado): 8 pruebas sin Weston y 9 con Weston. Para sanitizadores:
+Pruebas incluidas: motor, generador, conservación, guardados v1/v2, eventos, escenarios, movimiento colectivo, copia estructural, química extendida (D, carga, trabajo y disipación), auditoría energética (ruta indirecta calor→carga bloqueada, energía química útil no creciente), contadores científicos independientes del anillo de 2048 eventos, carga transportada y reorganización de enlaces, métricas de estructura, paleta de píxeles, geometría de cámara/selección, integración CLI, accesibilidad estática de contraste/foco y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado, pestañas y creación de universo experimental. Con CMake se añaden `x11-ui` (prueba real bajo Xvfb con clics, selector, pestaña experimental por teclado, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados) y `wayland-smoke` (Weston headless aislado a escalas 1 y 2 si `weston` está instalado): 8 pruebas sin Weston y 9 con Weston. Para sanitizadores:
 
 ```sh
 cmake -S . -B build-sanitize -G Ninja -DLIFE_GRAPHICS=OFF -DLIFE_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
@@ -204,7 +205,7 @@ python3 benchmarks/ui_frames.py --binary build-linux/life-sim --output experimen
 python3 benchmarks/ui_frames.py --binary build-linux/life-sim --no-xvfb --video-driver wayland --renderer auto --output experiments/results/ui_frames_gpu.csv --frames 120
 ```
 
-`extended_chemistry.py` compara base, extendida y extendida+colectivo con la misma configuración inicial y verifica el balance de carga además del de energía; su resultado exploratorio (120 corridas) está en [docs/experimentos.md](docs/experimentos.md) y no muestra ventaja adaptativa.
+`extended_chemistry.py` compara base, extendida, colectivo, carga transportada y reorganización con la misma configuración inicial y verifica el balance de carga, la restricción de energía química útil y las reglas de cada fase; sus resultados exploratorios (250 corridas en tres lotes) están en [docs/experimentos.md](docs/experimentos.md) y no muestran ventaja adaptativa.
 
 ## Experimentos
 

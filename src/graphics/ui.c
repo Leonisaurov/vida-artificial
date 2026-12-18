@@ -30,7 +30,7 @@ typedef enum {
     BTN_PLAY = 1, BTN_STEP, BTN_RESTART, BTN_SLOW, BTN_FAST,
     BTN_SCENARIOS, BTN_HELP, BTN_PANEL, BTN_SAVE,
     BTN_VIEW0, BTN_VIEW1, BTN_VIEW2, BTN_VIEW3, BTN_VIEW4,
-    BTN_TAB_ACT, BTN_TAB_DET, BTN_TAB_GRAPH,
+    BTN_TAB_ACT, BTN_TAB_DET, BTN_TAB_GRAPH, BTN_GRAPH_MODE,
     BTN_GROUP_SELECT, BTN_GROUP_CLEAR,
     BTN_PICKER_CLOSE, BTN_HELP_CLOSE, BTN_GUIDE_HIDE, BTN_GUIDE_SHOW,
     BTN_PICKER_GUIDED, BTN_PICKER_LAB, BTN_LAB_DENSITY, BTN_LAB_HEAT,
@@ -59,7 +59,7 @@ typedef struct {
     int picker_card_count;
     SDL_FRect lab_panel, lab_density, lab_heat, lab_chem;
     SDL_FRect lab_seed_minus, lab_seed_plus, lab_seed_display, lab_create;
-    SDL_FRect tab_act, tab_det, tab_graph;
+    SDL_FRect tab_act, tab_det, tab_graph, graph_toggle;
     SDL_FRect events_area, details_area;
     SDL_FRect group_btn, group_clear_btn;
     SDL_FRect guide_card, guide_hide, guide_show;
@@ -303,6 +303,14 @@ typedef struct {
     bool sel_group_valid;
     uint32_t *bfs_queue;
     size_t bfs_queue_cap;
+    /* Reliable identity of the selected bonded group: the exact site set and
+       whether it has stayed constant; structural changes count separately. */
+    bool group_ident_valid, group_ident_stable;
+    uint32_t *group_ident_sites;
+    size_t group_ident_count;
+    uint64_t group_ident_since, group_ident_changes, group_ident_fp;
+    /* Graph scale mode: false = per-series normalized, true = shared absolute. */
+    bool graph_absolute;
     bool hover_valid;
     size_t hover_index;
     bool mouse_in_map;
@@ -811,7 +819,10 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
         snprintf(buf, cap, "A + B → C · liberó 1 de calor");
         break;
     case LIFE_EVENT_REACTION_REVERSE:
-        snprintf(buf, cap, "C → A + B · consumió 1 de calor");
+        if (w && (w->config.phases & LIFE_EXTENDED))
+            snprintf(buf, cap, "C → A + B · consumió 1 de carga útil");
+        else
+            snprintf(buf, cap, "C → A + B · consumió 1 de calor");
         break;
     case LIFE_EVENT_BOND_FORM: {
         uint32_t x, y;
@@ -870,6 +881,17 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
     case LIFE_EVENT_RELAX:
         snprintf(buf, cap, "D → C · carga llena, liberó 1 de calor");
         break;
+    case LIFE_EVENT_REWIRE: {
+        uint32_t mx = 0, my = 0;
+        if (w && e->amount < w->count) site_xy(w, e->amount, &mx, &my);
+        snprintf(buf, cap, "Reorganización: enlace migró de (%u, %u) a (%u, %u)",
+                 ox, oy, mx, my);
+        break;
+    }
+    case LIFE_EVENT_CARRY:
+        snprintf(buf, cap, "Carga útil transportada con la materia: %u unidad(es)",
+                 e->amount);
+        break;
     default:
         snprintf(buf, cap, "Suceso del motor");
         break;
@@ -886,6 +908,12 @@ static void event_balance(const LifeEvent *e, char *buf, size_t cap) {
         snprintf(buf, cap, "Energía interna −1 → carga +1 · conservada");
     else if (e->type == LIFE_EVENT_DISCHARGE || e->type == LIFE_EVENT_RELAX)
         snprintf(buf, cap, "Carga/util interna → calor +1 · conservada");
+    else if (e->type == LIFE_EVENT_REACTION_REVERSE && e->heat_delta == 0)
+        snprintf(buf, cap, "Carga −1 → energía interna +1 · conservada");
+    else if (e->type == LIFE_EVENT_REWIRE)
+        snprintf(buf, cap, "Enlace migrado · mismo número de enlaces y energía");
+    else if (e->type == LIFE_EVENT_CARRY)
+        snprintf(buf, cap, "Carga conservada al viajar con la materia");
     else if (e->heat_delta > 0) snprintf(buf, cap, "Calor %+lld · energía total conservada", (long long)e->heat_delta);
     else if (e->heat_delta < 0) snprintf(buf, cap, "Calor %lld · energía total conservada", (long long)e->heat_delta);
     else if (e->type == LIFE_EVENT_DIFFUSION) snprintf(buf, cap, "Transferencia interna · calor conservado");
@@ -908,6 +936,8 @@ static SDL_Color event_color(const LifeEvent *e) {
     case LIFE_EVENT_CHARGE: return rgba(94, 234, 212, 255);
     case LIFE_EVENT_DISCHARGE: return COL_ORANGE;
     case LIFE_EVENT_RELAX: return COL_WARN;
+    case LIFE_EVENT_REWIRE: return rgba(179, 136, 255, 255);
+    case LIFE_EVENT_CARRY: return rgba(94, 234, 212, 255);
     case LIFE_EVENT_MOVE: return type_color(e->aux);
     default: return COL_TEXT;
     }
@@ -919,7 +949,8 @@ static double event_ttl(const LifeEvent *e) {
     case LIFE_EVENT_BIRTH: return 2.1;
     case LIFE_EVENT_STRUCT_COPY: return 2.2;
     case LIFE_EVENT_BRANCH: case LIFE_EVENT_CHARGE:
-    case LIFE_EVENT_DISCHARGE: case LIFE_EVENT_RELAX: return 1.9;
+    case LIFE_EVENT_DISCHARGE: case LIFE_EVENT_RELAX:
+    case LIFE_EVENT_REWIRE: case LIFE_EVENT_CARRY: return 1.9;
     case LIFE_EVENT_REACTION_FORWARD:
     case LIFE_EVENT_REACTION_REVERSE: return 1.9;
     default: return 1.5;
@@ -1045,6 +1076,46 @@ static void selection_click(App *app, size_t index) {
     set_notice(app, "");
     app->has_focus_event = false;
 }
+static uint64_t group_fp_for_sites(const App *app, const uint32_t *sites, size_t n) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    if (!app->world) return h;
+    for (size_t k = 0; k < n; ++k) {
+        uint32_t idx = sites[k];
+        if (idx >= app->world->count) continue;
+        const LifeSite *s = &app->world->sites[idx];
+        uint64_t v = ((uint64_t)idx << 16) ^ ((uint64_t)s->type << 8) ^ (uint64_t)s->bonds;
+        h ^= v + UINT64_C(0x9e3779b97f4a7c15) + (h << 6) + (h >> 2);
+    }
+    return h;
+}
+/* Snapshot the exact set of sites of the current selected group. Identity is
+   considered reliable only while this exact connected set persists; type or
+   bond changes inside it are counted as structural changes. */
+static void snapshot_group_identity(App *app) {
+    const LifeWorld *w = app->world;
+    free(app->group_ident_sites);
+    app->group_ident_sites = NULL;
+    app->group_ident_count = 0;
+    app->group_ident_valid = false;
+    app->group_ident_stable = false;
+    app->group_ident_changes = 0;
+    if (!w || !app->group_mode || !app->bfs_mark || !app->sel_group_stamp) return;
+    size_t n = 0;
+    for (size_t i = 0; i < w->count; ++i)
+        if (app->bfs_mark[i] == app->sel_group_stamp) ++n;
+    if (!n) return;
+    app->group_ident_sites = malloc(n * sizeof *app->group_ident_sites);
+    if (!app->group_ident_sites) return;
+    size_t k = 0;
+    for (size_t i = 0; i < w->count; ++i)
+        if (app->bfs_mark[i] == app->sel_group_stamp)
+            app->group_ident_sites[k++] = (uint32_t)i;
+    app->group_ident_count = k;
+    app->group_ident_valid = true;
+    app->group_ident_stable = true;
+    app->group_ident_since = w->history.tick;
+    app->group_ident_fp = group_fp_for_sites(app, app->group_ident_sites, k);
+}
 static void enter_group_selection(App *app) {
     if (!app->selected || app->sel_index >= app->world->count) return;
     if (!app->world->sites[app->sel_index].bonds) return;
@@ -1056,6 +1127,7 @@ static void enter_group_selection(App *app) {
     app->sel_group_valid = true;
     app->sel_event_seen = false;
     set_notice(app, "");
+    snapshot_group_identity(app);
 }
 
 static void refresh_selection_state(App *app, bool stepped) {
@@ -1077,6 +1149,28 @@ static void refresh_selection_state(App *app, bool stepped) {
             app->sel_group_stamp = stamp;
             app->sel_group_count = count;
             app->sel_group_valid = true;
+            if (app->group_ident_valid && app->group_ident_stable) {
+                bool same = count == app->group_ident_count;
+                for (size_t k = 0; same && k < app->group_ident_count; ++k) {
+                    uint32_t idx = app->group_ident_sites[k];
+                    if (idx >= w->count || !w->sites[idx].bonds ||
+                        app->bfs_mark[idx] != stamp)
+                        same = false;
+                }
+                if (!same) {
+                    app->group_ident_stable = false;
+                    snprintf(app->sel_notice, sizeof app->sel_notice,
+                             "El conjunto de sitios del grupo cambió: su identidad ya no es rastrable con fiabilidad.");
+                    app->sel_has_notice = true;
+                } else {
+                    uint64_t fp = group_fp_for_sites(app, app->group_ident_sites,
+                                                     app->group_ident_count);
+                    if (fp != app->group_ident_fp) {
+                        ++app->group_ident_changes;
+                        app->group_ident_fp = fp;
+                    }
+                }
+            }
         }
         app->sel_prev_type = w->sites[app->sel_index].type;
         app->sel_prev_heat = w->sites[app->sel_index].heat;
@@ -1108,9 +1202,12 @@ static void refresh_selection_state(App *app, bool stepped) {
                 snprintf(msg, sizeof msg, "El componente de este sitio se consumió en una reacción con (%u, %u).", ox, oy);
             break;
         case LIFE_EVENT_REACTION_REVERSE:
-            if (e->index == app->sel_index)
-                snprintf(msg, sizeof msg, "Reacción inversa: C → A + B (calor −1).");
-            else
+            if (e->index == app->sel_index) {
+                if (w->config.phases & LIFE_EXTENDED)
+                    snprintf(msg, sizeof msg, "Reacción inversa: C → A + B (carga útil −1).");
+                else
+                    snprintf(msg, sizeof msg, "Reacción inversa: C → A + B (calor −1).");
+            } else
                 snprintf(msg, sizeof msg, "Se creó un componente B en este sitio por reacción inversa.");
             break;
         case LIFE_EVENT_BOND_FORM:
@@ -1167,6 +1264,13 @@ static void refresh_selection_state(App *app, bool stepped) {
             break;
         case LIFE_EVENT_RELAX:
             snprintf(msg, sizeof msg, "D → C con la carga llena: liberó 1 unidad de calor.");
+            break;
+        case LIFE_EVENT_REWIRE:
+            snprintf(msg, sizeof msg, "Un enlace se reorganizó hacia otro vecino compatible (energía conservada).");
+            break;
+        case LIFE_EVENT_CARRY:
+            snprintf(msg, sizeof msg, "La carga útil se desplazó junto con la materia (%u unidad(es)).",
+                     e->amount);
             break;
         default: break;
         }
@@ -1257,14 +1361,14 @@ static float inspector_needed_height(App *app, float inner_w) {
     if (app->group_mode) {
         y += 2.0f * 16.0f * s + 6.0f * s;
         if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
-        y += 6.0f * 19.0f * s + 8.0f * s + 26.0f * s + 8.0f * s;
+        y += 11.0f * 19.0f * s + 8.0f * s + 26.0f * s + 8.0f * s;
         y += 2.0f * 13.5f * s + 4.0f * s;
         return y + 4.0f * s;
     }
     unsigned t = w->sites[app->sel_index].type;
     y += (float)site_desc_lines(app, inner_w, t) * 16.0f * s + 6.0f * s;
     if (app->sel_has_notice) y += notice_box_height(app, inner_w) + 6.0f * s;
-    y += 7.0f * 19.0f * s + 8.0f * s;
+    y += 9.0f * 19.0f * s + 8.0f * s;
     if (t == LIFE_R) y += 3.0f * 16.0f * s + 6.0f * s;
     if (w->sites[app->sel_index].bonds) y += 26.0f * s + 8.0f * s;
     y += 2.0f * 13.5f * s + 4.0f * s;
@@ -1427,6 +1531,16 @@ static void compute_layout(App *app, Layout *L) {
         if (ch < 10.0f * s) ch = 10.0f * s;
         L->events_area = (SDL_FRect){xpad, cy, inner_w, ch};
         L->details_area = L->events_area;
+        if (app->sidebar_tab == 2) {
+            float bw = 156.0f * s, bh = 21.0f * s;
+            L->graph_toggle = (SDL_FRect){L->events_area.x + L->events_area.w - bw,
+                                          L->events_area.y + L->events_area.h - bh - 1.0f * s,
+                                          bw, bh};
+            layout_button(app, L, BTN_GRAPH_MODE, L->graph_toggle,
+                          app->graph_absolute ? "Escala: absoluta" : "Escala: normalizada",
+                          "Alternar entre escala absoluta (compartida) y normalizada (cada serie a su máximo)",
+                          "M", app->graph_absolute, false, false);
+        }
         float max_x = L->panel.x + L->panel.w - L->pad;
         float iby = inspector_button_y(app, L, iy, inner_w);
         if (app->selected && !app->group_mode && app->sel_index < app->world->count &&
@@ -1617,7 +1731,8 @@ static void toast(App *app, const char *msg) {
 static void update_event_mask(App *app) {
     uint32_t mask = LIFE_EMASK_MOVE | LIFE_EMASK_REACTION | LIFE_EMASK_BOND |
                     LIFE_EMASK_CONTROL | LIFE_EMASK_EXCHANGE | LIFE_EMASK_COLLECTIVE |
-                    LIFE_EMASK_STRUCT | LIFE_EMASK_EXTENDED;
+                    LIFE_EMASK_STRUCT | LIFE_EMASK_EXTENDED | LIFE_EMASK_REORG |
+                    LIFE_EMASK_CARRY;
     if (app->view == LIFE_VIEW_HEAT || app->view == LIFE_VIEW_ENERGY)
         mask |= LIFE_EMASK_DIFFUSION;
     life_events_set_mask(app->world, mask);
@@ -1640,6 +1755,10 @@ static void reset_after_world_change(App *app, bool fit) {
     app->event_scroll = 0;
     app->stats_valid = false;
     app->group_label_valid = false;
+    app->group_ident_valid = false;
+    app->group_ident_stable = false;
+    app->group_ident_since = 0;
+    app->group_ident_changes = 0;
     app->drawn_tick = UINT64_MAX;
     app->palette_valid = false;
     app->texture_dirty = true;
@@ -1892,7 +2011,8 @@ static double sample_field(const UiSample *sm, int field) {
     }
 }
 static void graph_panel(App *app, SDL_FRect r, const char *title, const char *summary,
-                        const int *fields, const SDL_Color *colors, int nseries, float s) {
+                        const int *fields, const SDL_Color *colors, int nseries, float s,
+                        bool absolute) {
     panel_rect(app, r, 6.0f * s, rgba(17, 26, 38, 255), rgba(33, 48, 66, 255));
     float lh = 15.0f * s;
     draw_text(app, F_SMALL, COL_MUTED, r.x + 7.0f * s, r.y + 4.0f * s, title);
@@ -1911,12 +2031,25 @@ static void graph_panel(App *app, SDL_FRect r, const char *title, const char *su
     if (n < 1) return;
     int start = n > 200 ? n - 200 : 0;
     int m = n - start;
+    double shared_max = 0.0;
+    if (absolute) {
+        for (int si = 0; si < nseries; ++si)
+            for (int k = start; k < n; ++k) {
+                double v = sample_field(history_at(app, k), fields[si]);
+                if (v > shared_max) shared_max = v;
+            }
+    }
+    double shown_max = 0.0;
     for (int si = 0; si < nseries; ++si) {
         double maxv = 0.0;
-        for (int k = start; k < n; ++k) {
-            double v = sample_field(history_at(app, k), fields[si]);
-            if (v > maxv) maxv = v;
+        if (absolute) maxv = shared_max;
+        else {
+            for (int k = start; k < n; ++k) {
+                double v = sample_field(history_at(app, k), fields[si]);
+                if (v > maxv) maxv = v;
+            }
         }
+        if (maxv > shown_max) shown_max = maxv;
         if (maxv <= 0.0) continue;
         SDL_Color c = colors[si];
         set_color(app, c);
@@ -1931,6 +2064,13 @@ static void graph_panel(App *app, SDL_FRect r, const char *title, const char *su
             px = ix; py = iy; have = true;
         }
     }
+    if (shown_max > 0.0) {
+        char scale_lbl[96];
+        snprintf(scale_lbl, sizeof scale_lbl, "máx %.0f u. (%s)",
+                 shown_max, absolute ? "escala común" : "por serie");
+        draw_text(app, F_SMALL, COL_DIM, plot.x + 4.0f * s,
+                  plot.y + plot.h - 15.0f * s, scale_lbl);
+    }
 }
 static void draw_history_graph(App *app, Layout *L) {
     float s = L->scale;
@@ -1940,30 +2080,39 @@ static void draw_history_graph(App *app, Layout *L) {
     if (app->history_count == 0) return;
     const UiSample *last = history_at(app, app->history_count - 1);
     const UiSample *first = history_at(app, 0);
+    bool absolute = app->graph_absolute;
     char sm[160];
     float gap = 6.0f * s;
-    float ph = (area.h - 2.0f * gap) / 3.0f;
+    float plots_h = area.h - 24.0f * s;
+    if (plots_h < 24.0f * s) plots_h = area.h;
+    float ph = (plots_h - 2.0f * gap) / 3.0f;
     float y = area.y;
-    snprintf(sm, sizeof sm, "A %llu · B %llu · C %llu · D %llu",
+    snprintf(sm, sizeof sm, "A %llu · B %llu · C %llu · D %llu u.",
              (unsigned long long)last->count[LIFE_A], (unsigned long long)last->count[LIFE_B],
              (unsigned long long)last->count[LIFE_C], (unsigned long long)last->count[LIFE_D]);
     int f1[4] = {0, 1, 2, 3};
     SDL_Color c1[4] = {type_color(LIFE_A), type_color(LIFE_B), type_color(LIFE_C), type_color(LIFE_D)};
-    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph}, "Población (curvas normalizadas)", sm, f1, c1, 4, s);
+    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph},
+                absolute ? "Población (escala absoluta)" : "Población (normalizada por serie)",
+                sm, f1, c1, 4, s, absolute);
     y += ph + gap;
     snprintf(sm, sizeof sm, "enlaces %llu · grupos %llu · ciclos %llu",
              (unsigned long long)last->bonds, (unsigned long long)last->groups,
              (unsigned long long)last->cycles);
     int f2[3] = {5, 6, 7};
     SDL_Color c2[3] = {COL_ACCENT, COL_OK, rgba(179, 136, 255, 255)};
-    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph}, "Organización", sm, f2, c2, 3, s);
+    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph},
+                absolute ? "Organización (escala absoluta)" : "Organización (normalizada)",
+                sm, f2, c2, 3, s, absolute);
     y += ph + gap;
-    snprintf(sm, sizeof sm, "calor %llu · carga %llu",
+    snprintf(sm, sizeof sm, "calor %llu · carga %llu u.",
              (unsigned long long)last->heat, (unsigned long long)last->charge);
     int f3[2] = {8, 9};
     SDL_Color c3[2] = {COL_WARN, rgba(94, 234, 212, 255)};
-    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph}, "Energía", sm, f3, c3, 2, s);
-    char foot[128];
+    graph_panel(app, (SDL_FRect){area.x, y, area.w, ph},
+                absolute ? "Energía (escala absoluta, u.)" : "Energía (normalizada)",
+                sm, f3, c3, 2, s, absolute);
+    char foot[160];
     if (app->history_count == 1) snprintf(foot, sizeof foot, "t=%" PRIu64 " · 1 muestra", first->tick);
     else snprintf(foot, sizeof foot, "t=%" PRIu64 " → %" PRIu64 " · %d muestras",
                   first->tick, last->tick, app->history_count);
@@ -2897,7 +3046,8 @@ static void draw_sidebar(App *app, Layout *L) {
                 y += notice_box_height(app, inner) + 6.0f * s;
             }
             unsigned counts[LIFE_TYPE_COUNT] = {0};
-            uint64_t heat = 0, energy = 0, links = 0, charge = 0;
+            uint64_t heat = 0, energy = 0, links = 0, charge = 0, internal = 0;
+            uint64_t branched = 0, max_deg = 0;
             if (app->bfs_mark) {
                 for (size_t i = 0; i < w->count; ++i) {
                     if (app->bfs_mark[i] != app->sel_group_stamp) continue;
@@ -2905,12 +3055,19 @@ static void draw_sidebar(App *app, Layout *L) {
                     if (site.type < LIFE_TYPE_COUNT) counts[site.type]++;
                     heat += site.heat;
                     charge += site.charge;
+                    internal += life_types[site.type].internal;
                     energy += (uint64_t)site.heat + life_types[site.type].internal + site.charge;
+                    unsigned deg = !!(site.bonds & LIFE_N) + !!(site.bonds & LIFE_E) +
+                                   !!(site.bonds & LIFE_S) + !!(site.bonds & LIFE_W);
+                    if (deg >= 3) ++branched;
+                    if (deg > max_deg) max_deg = deg;
                     links += !!(site.bonds & LIFE_E) + !!(site.bonds & LIFE_S);
                 }
             }
             energy += links;
-            char val[160];
+            uint64_t cycles = links + 1u > app->sel_group_count ?
+                              links + 1u - app->sel_group_count : 0;
+            char val[180];
             snprintf(val, sizeof val, "%zu", app->sel_group_count);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Sitios enlazados", val); y += 19.0f * s;
             snprintf(val, sizeof val, "A %u · B %u · C %u · D %u · R %u",
@@ -2920,14 +3077,33 @@ static void draw_sidebar(App *app, Layout *L) {
             draw_stat_row(app, x, y, inner, 19.0f * s, "Calor total", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%" PRIu64 " u.", charge);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Carga útil", val); y += 19.0f * s;
-            snprintf(val, sizeof val, "%" PRIu64 " u.", energy);
-            draw_stat_row(app, x, y, inner, 19.0f * s, "Energía total", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64 " u.", internal);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Energía interna", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%" PRIu64, links);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Enlaces", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64 " u. (%" PRIu64 " enlaces)",
+                     energy, links);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Energía total", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64 " u.", internal + charge);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Química útil", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%" PRIu64 " ciclos · %" PRIu64 " ramas · grado %" PRIu64,
+                     cycles, branched, max_deg);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Topología", val); y += 19.0f * s;
+            if (app->group_ident_valid && app->group_ident_stable) {
+                snprintf(val, sizeof val, "estable desde t=%" PRIu64 " · %" PRIu64 " cambios estructurales",
+                         app->group_ident_since, app->group_ident_changes);
+                draw_stat_row(app, x, y, inner, 19.0f * s, "Identidad", val); y += 19.0f * s;
+                snprintf(val, sizeof val, "%" PRIu64 " ticks (mismo conjunto de sitios)",
+                         w->history.tick - app->group_ident_since);
+                draw_stat_row(app, x, y, inner, 19.0f * s, "Estabilidad", val); y += 19.0f * s;
+            } else {
+                draw_stat_row(app, x, y, inner, 19.0f * s, "Identidad", "no rastrable (cambió el conjunto)"); y += 19.0f * s;
+                draw_stat_row(app, x, y, inner, 19.0f * s, "Estabilidad", "—"); y += 19.0f * s;
+            }
             y += 8.0f * s;
             y += 26.0f * s + 8.0f * s;
             draw_wrapped(app, F_SMALL, COL_DIM, x, y, inner, 13.5f * s,
-                         "Selección de grupo: sigue a los sitios conectados mientras el grupo exista.", 2, true, true, NULL);
+                         "Selección de grupo: la identidad solo se declara estable mientras persiste exactamente el mismo conjunto de sitios conectados; los cambios de tipo o enlaces se cuentan aparte.", 3, true, true, NULL);
             (void)sx; (void)sy;
         } else {
             const LifeWorld *w = app->world;
@@ -2969,6 +3145,10 @@ static void draw_sidebar(App *app, Layout *L) {
             draw_stat_row(app, x, y, inner, 19.0f * s, "Calor", val); y += 19.0f * s;
             snprintf(val, sizeof val, "%u / %u u.", site.charge, LIFE_CHARGE_MAX);
             draw_stat_row(app, x, y, inner, 19.0f * s, "Carga útil", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%u u.", ti->internal);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Energía interna", val); y += 19.0f * s;
+            snprintf(val, sizeof val, "%u u.", ti->internal + site.charge);
+            draw_stat_row(app, x, y, inner, 19.0f * s, "Química útil", val); y += 19.0f * s;
             unsigned links_local = !!(site.bonds & LIFE_E) + !!(site.bonds & LIFE_S);
             uint64_t site_energy = (uint64_t)site.heat + ti->internal + links_local + site.charge;
             snprintf(val, sizeof val, "%" PRIu64 " u.", site_energy);
@@ -3053,8 +3233,12 @@ static void draw_sidebar(App *app, Layout *L) {
                         snprintf(bal, sizeof bal, "ΔE %+lld", (long long)ev.energy_delta);
                     else if (ev.heat_delta != 0)
                         snprintf(bal, sizeof bal, "calor %+lld · E const.", (long long)ev.heat_delta);
+                    else if (ev.type == LIFE_EVENT_REACTION_REVERSE && (app->world->config.phases & LIFE_EXTENDED))
+                        snprintf(bal, sizeof bal, "carga −1 · E const.");
                     else if (ev.type == LIFE_EVENT_DIFFUSION)
                         snprintf(bal, sizeof bal, "calor conservado");
+                    else if (ev.type == LIFE_EVENT_CARRY)
+                        snprintf(bal, sizeof bal, "carga conservada");
                     else
                         snprintf(bal, sizeof bal, "energía conservada");
                     snprintf(meta, sizeof meta, "t=%" PRIu64 " · (%u, %u) · %s",
@@ -3083,8 +3267,10 @@ static void draw_sidebar(App *app, Layout *L) {
             refresh_stats(app);
             const LifeWorld *w = app->world;
             const LifeHistory *h = &w->history;
-            struct { char label[32]; char value[200]; } rows[24];
+            struct { char label[32]; char value[200]; } rows[44];
             int nr = 0;
+            LifeCounters cnt;
+            life_counters_get(w, &cnt);
             char hashbuf[32] = "";
             uint64_t hv = life_hash(w);
             snprintf(hashbuf, sizeof hashbuf, "%016" PRIx64, hv);
@@ -3104,7 +3290,8 @@ static void draw_sidebar(App *app, Layout *L) {
                     {LIFE_TRANSPORT, "transporte"}, {LIFE_DIFFUSION, "difusión"},
                     {LIFE_REACTIONS, "reacciones"}, {LIFE_BONDS, "enlaces"},
                     {LIFE_COLLECTIVE, "colectivo"}, {LIFE_STRUCT_COPY, "copia estructural"},
-                    {LIFE_EXTENDED, "química extendida"}
+                    {LIFE_EXTENDED, "química extendida"}, {LIFE_CARRIED, "carga transportada"},
+                    {LIFE_REORGANIZE, "reorganización"}
                 };
                 for (size_t pi = 0; pi < sizeof names / sizeof *names; ++pi) {
                     if (!(w->config.phases & names[pi].bit)) continue;
@@ -3117,19 +3304,54 @@ static void draw_sidebar(App *app, Layout *L) {
             }
             snprintf(rows[nr].label, 32, "Semilla"); snprintf(rows[nr].value, 200, "%" PRIu64, h->seed); nr++;
             snprintf(rows[nr].label, 32, "Masa total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.mass); nr++;
-            snprintf(rows[nr].label, 32, "Energía total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.energy); nr++;
-            snprintf(rows[nr].label, 32, "Calor total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.heat); nr++;
-            snprintf(rows[nr].label, 32, "Carga útil total"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.charge); nr++;
+            snprintf(rows[nr].label, 32, "Energía total"); snprintf(rows[nr].value, 200, "%" PRIu64 " u.", app->totals.energy); nr++;
+            snprintf(rows[nr].label, 32, "Calor total"); snprintf(rows[nr].value, 200, "%" PRIu64 " u.", app->totals.heat); nr++;
+            snprintf(rows[nr].label, 32, "Carga útil total"); snprintf(rows[nr].value, 200, "%" PRIu64 " u.", app->totals.charge); nr++;
             snprintf(rows[nr].label, 32, "Enlaces"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.bonds); nr++;
+            {
+                uint64_t internal = app->totals.energy >= app->totals.heat + app->totals.charge + app->totals.bonds ?
+                    app->totals.energy - app->totals.heat - app->totals.charge - app->totals.bonds : 0;
+                snprintf(rows[nr].label, 32, "Energía interna"); snprintf(rows[nr].value, 200, "%" PRIu64 " u.", internal); nr++;
+                snprintf(rows[nr].label, 32, "Química útil"); snprintf(rows[nr].value, 200, "%" PRIu64 " u. (interna + carga)", internal + app->totals.charge); nr++;
+            }
             snprintf(rows[nr].label, 32, "Grupos enlazados"); snprintf(rows[nr].value, 200, "%" PRIu64 " (mayor %" PRIu64 ")",
                      app->groups.groups, app->groups.largest); nr++;
             snprintf(rows[nr].label, 32, "Ciclos / ramas"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64,
                      app->groups.cycles, app->groups.branched); nr++;
+            snprintf(rows[nr].label, 32, "Anillos / árboles"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64,
+                     app->groups.ring_groups, app->groups.tree_groups); nr++;
+            snprintf(rows[nr].label, 32, "Grupos ramificados"); snprintf(rows[nr].value, 200, "%" PRIu64 " (grado máx. %" PRIu64 ")",
+                     app->groups.branched_groups, app->groups.max_degree); nr++;
+            snprintf(rows[nr].label, 32, "Tamaños 2/3/4/5"); snprintf(rows[nr].value, 200, "%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64,
+                     app->groups.size_hist[0], app->groups.size_hist[1],
+                     app->groups.size_hist[2], app->groups.size_hist[3]); nr++;
+            snprintf(rows[nr].label, 32, "Tamaños 6–10/11–20/21+"); snprintf(rows[nr].value, 200, "%" PRIu64 "/%" PRIu64 "/%" PRIu64,
+                     app->groups.size_hist[4], app->groups.size_hist[5],
+                     app->groups.size_hist[6] + app->groups.size_hist[7]); nr++;
+            snprintf(rows[nr].label, 32, "Configuraciones"); snprintf(rows[nr].value, 200, "%" PRIu64 " firmas distintas",
+                     app->groups.diverse_signatures); nr++;
             snprintf(rows[nr].label, 32, "Componente D"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.d); nr++;
             snprintf(rows[nr].label, 32, "Réplicas R"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.replicators); nr++;
             snprintf(rows[nr].label, 32, "Energía inicial"); snprintf(rows[nr].value, 200, "%" PRIu64, h->initial_energy); nr++;
             snprintf(rows[nr].label, 32, "Entradas / salidas"); snprintf(rows[nr].value, 200, "+%" PRIu64 " / −%" PRIu64,
                      h->energy_in, h->energy_out); nr++;
+            snprintf(rows[nr].label, 32, "Eventos del motor"); snprintf(rows[nr].value, 200, "%" PRIu64 " (contador científico)",
+                     cnt.total); nr++;
+            snprintf(rows[nr].label, 32, "Calor → enlace / carga"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64 " u.",
+                     cnt.heat_to_bond, cnt.charge_to_bond); nr++;
+            snprintf(rows[nr].label, 32, "Enlace → calor"); snprintf(rows[nr].value, 200, "%" PRIu64 " u.", cnt.bond_to_heat); nr++;
+            snprintf(rows[nr].label, 32, "Calor ↔ interna"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64 " u.",
+                     cnt.heat_to_internal, cnt.internal_to_heat); nr++;
+            snprintf(rows[nr].label, 32, "Carga ↔ interna"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64 " u.",
+                     cnt.charge_to_internal, cnt.internal_to_charge); nr++;
+            snprintf(rows[nr].label, 32, "Carga → calor"); snprintf(rows[nr].value, 200, "%" PRIu64 " u.", cnt.charge_to_heat); nr++;
+            snprintf(rows[nr].label, 32, "Reorganización"); snprintf(rows[nr].value, 200, "%" PRIu64 " enlaces migrados",
+                     cnt.rewires); nr++;
+            snprintf(rows[nr].label, 32, "Carga transportada"); snprintf(rows[nr].value, 200, "%" PRIu64 " unidades · %" PRIu64 " viajes",
+                     cnt.carried_charge_units,
+                     cnt.events[LIFE_EVENT_CARRY]); nr++;
+            snprintf(rows[nr].label, 32, "Reacción inversa"); snprintf(rows[nr].value, 200, "%" PRIu64 " con carga · %" PRIu64 " con calor",
+                     cnt.reverse_charge_events, cnt.reverse_heat_events); nr++;
             snprintf(rows[nr].label, 32, "Hash de estado"); snprintf(rows[nr].value, 200, "%s", hashbuf); nr++;
             float row_h = 18.0f * s;
             int visible = (int)(area.h / row_h);
@@ -3339,7 +3561,7 @@ static void draw_picker(App *app, Layout *L) {
             static const char *lines[] = {
                 "1. Compara: usa la misma semilla y condiciones para contrastar química base y extendida.",
                 "2. Inspecciona: haz clic en un sitio o grupo para ver composición, carga útil, enlaces y avisos.",
-                "3. Serie: la tercera pestaña del panel dibuja poblaciones, organización y energía a lo largo del tiempo.",
+                "3. Serie: la tercera pestaña dibuja poblaciones, organización y energía; M alterna escala absoluta y normalizada.",
                 "4. Repite y guarda: F5 escribe world.life; la CLI admite --csv, --check y experimentos reproducibles."
             };
             float ly2 = tips.y + tpad + 20.0f * s;
@@ -3455,16 +3677,16 @@ static void draw_help(App *app, Layout *L) {
             "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia. La química extendida (--extended) y las fases colectiva y de copia estructural son mecanismos diseñados y opcionales. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
             x1, &y1, col_w, bottom);
         help_section(app, "Controles",
-            "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–5: cambiar de vista.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
+            "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–5: cambiar de vista.\nM: alternar escala absoluta/normalizada de las gráficas.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
             x2, &y2, col_w, bottom);
         help_section(app, "Selección e inspector",
-            "El clic selecciona una posición fija del mundo, no una entidad móvil. El inspector muestra tipo, masa, composición, calor, energía, enlaces y linaje cuando corresponde. Si el componente se mueve, cambia o desaparece, aparece un aviso. En un sitio enlazado puedes seleccionar todo su grupo conectado.",
+            "El clic selecciona una posición fija del mundo, no una entidad móvil. El inspector muestra tipo, masa, composición, calor, energía interna, carga, química útil, enlaces y linaje cuando corresponde. Si el componente se mueve, cambia o desaparece, aparece un aviso. En un sitio enlazado puedes seleccionar todo su grupo conectado: verás composición, energía, topología, ramas y ciclos. La identidad del grupo solo se declara estable mientras persiste exactamente el mismo conjunto de sitios; los cambios internos se cuentan aparte.",
             x2, &y2, col_w, bottom);
         help_section(app, "Sucesos e historial",
             "Cada operación aceptada por el motor (desplazamiento, reacción, enlace, nacimiento, difusión, intercambio) se registra en el historial reciente con tiempo, posición y balance. El mapa la resalta brevemente. Haz clic en una fila del historial para pausar y fijar el suceso en el mapa. Los efectos no inventan interacciones.",
             x2, &y2, col_w, bottom);
         help_section(app, "Escenarios y series",
-            "El selector separa el Aprendizaje guiado (escenarios pequeños con semilla fija) del Universo experimental (materia dispersa 64×64, sin estructuras preparadas). En la pestaña experimental puedes ajustar densidad, calor, semilla y química base o extendida antes de crear un mundo. La pestaña Serie del panel dibuja la evolución de poblaciones, organización y energía; en pausa o tras un paso puedes inspeccionar cada sitio y los intercambios registrados.",
+            "El selector separa el Aprendizaje guiado (escenarios pequeños con semilla fija) del Universo experimental (materia dispersa 64×64, sin estructuras preparadas). En la pestaña experimental puedes ajustar densidad, calor, semilla y química base o extendida antes de crear un mundo. La pestaña Serie dibuja poblaciones, organización y energía en escala normalizada por serie o absoluta compartida (tecla M o botón); la pestaña Detalles muestra el balance energético y los contadores científicos, independientes del historial visual.",
             x2, &y2, col_w, bottom);
     } else {
         float y1 = top;
@@ -3799,9 +4021,14 @@ static void activate_button(App *app, int id, double now, bool *clock_reset) {
     case BTN_GROUP_SELECT:
         enter_group_selection(app);
         break;
+    case BTN_GRAPH_MODE:
+        app->graph_absolute = !app->graph_absolute;
+        break;
     case BTN_GROUP_CLEAR:
         app->group_mode = false;
         app->sel_group_valid = false;
+        app->group_ident_valid = false;
+        app->group_ident_stable = false;
         app->sel_prev_type = app->world->sites[app->sel_index].type;
         app->sel_prev_heat = app->world->sites[app->sel_index].heat;
         app->sel_prev_valid = true;
@@ -4053,6 +4280,14 @@ static void process_event(App *app, Layout *L, SDL_Event *e, double now,
                 app->world->sites[app->sel_index].bonds)
                 enter_group_selection(app);
             break;
+        case SDLK_M:
+            if (app->sidebar_tab != 2) {
+                app->sidebar_tab = 2;
+                history_record(app);
+            } else {
+                app->graph_absolute = !app->graph_absolute;
+            }
+            break;
         default: break;
         }
         return;
@@ -4214,6 +4449,7 @@ static void app_cleanup(App *app) {
     free(app->group_label);
     free(app->bfs_mark);
     free(app->bfs_queue);
+    free(app->group_ident_sites);
 }
 
 int life_ui(LifeWorld *w, const LifeUiOptions *options) {

@@ -178,7 +178,7 @@ static void test_events(void) {
         size_t n = poll_all(&a, &seq, ev, 64);
         for (size_t i = 0; i < n; ++i) {
             CHECK(ev[i].tick <= a.history.tick);
-            CHECK(ev[i].type >= LIFE_EVENT_MOVE && ev[i].type <= LIFE_EVENT_RELAX);
+            CHECK(ev[i].type >= LIFE_EVENT_MOVE && ev[i].type <= LIFE_EVENT_CARRY);
         }
     }
     CHECK(life_events_total(&a) > 100);
@@ -870,12 +870,359 @@ static void test_extended(void) {
     LifeGroups g = {0};
     CHECK(life_groups(&w, &g) && g.groups == 1 && g.bonded_sites == 4 &&
           g.cycles == 1 && g.branched == 0 && g.largest == 4);
+    CHECK(g.ring_groups == 1 && g.tree_groups == 0 && g.branched_groups == 0 &&
+          g.max_degree == 2 && g.size_hist[2] == 1 && g.diverse_signatures == 1);
+    life_world_destroy(&w);
+}
+
+static uint64_t chemical_usable(const LifeWorld *w) {
+    uint64_t sum = 0;
+    for (size_t i = 0; i < w->count; ++i) {
+        const LifeSite *s = &w->sites[i];
+        if (s->type < LIFE_TYPE_COUNT) sum += life_types[s->type].internal + s->charge;
+    }
+    return sum;
+}
+static void test_energy_audit(void) {
+    /* Reproducible audit of the old indirect heat -> charge route:
+       C + heat -> A + B -> (next to a bond) D -> C + charge.
+       With the corrected model, extended chemistry must reject the reverse
+       reaction when only heat is available, so the route is blocked. */
+    LifeConfig c = small(); c.width = 8; c.height = 8; c.density = 0; c.heat = 0;
+    c.boundary = LIFE_CLOSED; c.phases = LIFE_REACTIONS | LIFE_EXTENDED;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 31));
+    size_t cat_a = (size_t)1 * 8 + 1, cat_b = cat_a + 1;
+    w.sites[cat_a] = (LifeSite){.type = LIFE_A, .heat = 2};
+    w.sites[cat_b] = (LifeSite){.type = LIFE_B};
+    CHECK(life_try_bond(&w, cat_a, LIFE_E)); /* catalyst bond, heat 2 -> 1 */
+    size_t ci = (size_t)2 * 8 + 1; /* below cat_a, adjacent to the bonded dimer */
+    w.sites[ci] = (LifeSite){.type = LIFE_C, .heat = 5};
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeCounters before;
+    life_counters_get(&w, &before);
+    /* Heat alone cannot drive C -> A + B in extended chemistry. */
+    CHECK(!life_try_reaction(&w, ci, LIFE_E));
+    CHECK(w.sites[ci].type == LIFE_C && w.sites[ci].heat == 5 &&
+          w.sites[ci].charge == 0);
+    CHECK(chemical_usable(&w) == 7); /* catalyst A+B (4) + C internal (3) */
+    /* Charge drives the same reverse reaction: internal 3 + charge 1 = A+B 4. */
+    w.sites[ci].charge = 1;
+    reset_totals(&w);
+    uint64_t u0 = chemical_usable(&w);
+    CHECK(life_try_reaction(&w, ci, LIFE_E));
+    CHECK(w.sites[ci].type == LIFE_A && w.sites[ci + 1].type == LIFE_B &&
+          w.sites[ci].charge == 0 && w.sites[ci].heat == 5);
+    CHECK(chemical_usable(&w) == u0);
+    /* A + B next to the bond still forms D without heat change. */
+    CHECK(life_try_reaction(&w, ci, LIFE_E));
+    CHECK(w.sites[ci].type == LIFE_D && w.sites[ci + 1].type == LIFE_EMPTY);
+    CHECK(chemical_usable(&w) == u0);
+    LifeCounters after;
+    life_counters_get(&w, &after);
+    CHECK(after.reverse_charge_events == before.reverse_charge_events + 1);
+    CHECK(after.reverse_heat_events == before.reverse_heat_events);
+    CHECK(after.heat_to_internal == before.heat_to_internal);
+    /* D -> C stores the released internal energy as charge (4 -> 3 + 1). */
+    w.config.phases = LIFE_EXTENDED;
+    LifeTotals pre = life_totals(&w);
+    for (unsigned k = 0; k < 800 && w.sites[ci].type == LIFE_D; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    CHECK(w.sites[ci].type == LIFE_C && w.sites[ci].charge == 1);
+    CHECK(chemical_usable(&w) == u0 && life_totals(&w).energy == pre.energy);
+    life_counters_get(&w, &after);
+    CHECK(after.internal_to_charge == 1 && after.heat_to_internal == 0);
+    life_world_destroy(&w);
+
+    /* Negative control: base chemistry still pays C -> A + B with heat. */
+    c.phases = LIFE_REACTIONS;
+    CHECK(life_world_create(&w, &c, 31));
+    w.sites[ci] = (LifeSite){.type = LIFE_C, .heat = 2};
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_try_reaction(&w, ci, LIFE_E));
+    CHECK(w.sites[ci].type == LIFE_A && w.sites[ci].heat == 1);
+    life_counters_get(&w, &after);
+    CHECK(after.heat_to_internal == 1 && after.reverse_charge_events == 0);
+    life_world_destroy(&w);
+
+    /* Global restriction check: in extended worlds usable chemical energy
+       (internal + charge) never increases, even over mixed trajectories. */
+    LifeConfig rc = small(); rc.width = 12; rc.height = 12; rc.density = 450;
+    rc.heat = 12; rc.boundary = LIFE_CLOSED;
+    rc.phases = LIFE_ALL | LIFE_EXTENDED | LIFE_CARRIED | LIFE_REORGANIZE;
+    for (uint64_t seed = 1; seed <= 4; ++seed) {
+        CHECK(life_world_create(&w, &rc, seed));
+        uint64_t u = chemical_usable(&w);
+        for (unsigned k = 0; k < 60; ++k) {
+            CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+            uint64_t nu = chemical_usable(&w);
+            CHECK(nu <= u);
+            u = nu;
+        }
+        LifeCounters cnt;
+        life_counters_get(&w, &cnt);
+        CHECK(cnt.heat_to_internal == 0 && cnt.reverse_heat_events == 0);
+        CHECK(cnt.total > 0);
+        life_world_destroy(&w);
+    }
+}
+
+static void test_counters(void) {
+    /* Scientific counters are independent of the 2048-event visual ring and
+       of its mask. */
+    LifeConfig c = small(); c.density = 0; c.heat = 0; c.phases = 0;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 3));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    for (int k = 0; k < 3000; ++k) {
+        CHECK(life_exchange(&w, 0, 1));
+        CHECK(life_exchange(&w, 0, -1));
+    }
+    LifeCounters cnt;
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.events[LIFE_EVENT_EXCHANGE_IN] == 3000);
+    CHECK(cnt.events[LIFE_EVENT_EXCHANGE_OUT] == 3000);
+    CHECK(cnt.total == 6000);
+    CHECK(cnt.events[LIFE_EVENT_EXCHANGE_IN] + cnt.events[LIFE_EVENT_EXCHANGE_OUT] > LIFE_EVENT_CAPACITY);
+    CHECK(life_events_total(&w) == 6000);
+    /* Even with the visual mask empty, counters keep counting. */
+    life_events_set_mask(&w, 0);
+    CHECK(life_exchange(&w, 0, 1));
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.total == 6001 && cnt.events[LIFE_EVENT_EXCHANGE_IN] == 3001);
+    CHECK(life_events_recent(&w, NULL, 0) == 0);
+    /* Counters are runtime instrumentation: not saved, hashed or validated. */
+    uint64_t h = life_hash(&w);
+    CHECK(life_save(&w, "test-counters.life"));
+    LifeWorld loaded = {0};
+    CHECK(life_load(&loaded, "test-counters.life"));
+    CHECK(life_hash(&loaded) == h && loaded.counters.total == 0);
+    life_world_destroy(&loaded);
+    CHECK(remove("test-counters.life") == 0);
+    life_world_destroy(&w);
+}
+
+static void test_carried_and_reorganize(void) {
+    /* Carried reserve: usable charge travels with a moving free component. */
+    LifeConfig c = small(); c.width = 8; c.height = 8; c.density = 0; c.heat = 0;
+    c.boundary = LIFE_CLOSED; c.phases = LIFE_TRANSPORT | LIFE_EXTENDED | LIFE_CARRIED;
+    LifeWorld w = {0};
+    bool carried_seen = false;
+    for (uint64_t seed = 1; seed <= 12 && !carried_seen; ++seed) {
+        CHECK(life_world_create(&w, &c, seed));
+        size_t a = (size_t)3 * 8 + 3;
+        w.sites[a] = (LifeSite){.type = LIFE_A, .heat = 0, .charge = 3};
+        reset_totals(&w);
+        CHECK(life_validate(&w) && life_balanced(&w));
+        CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+        uint64_t seq = 0;
+        for (unsigned k = 0; k < 40 && !carried_seen; ++k) {
+            CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+            LifeEvent ev[64];
+            size_t n = poll_all(&w, &seq, ev, 64);
+            bool move_carry = false, discharge = false;
+            for (size_t i = 0; i < n; ++i) {
+                if (ev[i].type == LIFE_EVENT_CARRY) move_carry = true;
+                if (ev[i].type == LIFE_EVENT_DISCHARGE) discharge = true;
+            }
+            if (move_carry && !discharge) {
+                size_t charged = 0, hot = 0, charged_type = LIFE_EMPTY;
+                for (size_t i = 0; i < w.count; ++i) {
+                    if (w.sites[i].charge) { charged++; hot = i; charged_type = w.sites[i].type; }
+                }
+                CHECK(charged == 1 && charged_type == LIFE_A && w.sites[hot].charge == 3);
+                LifeCounters cnt;
+                life_counters_get(&w, &cnt);
+                CHECK(cnt.carried_charge_units >= 3);
+                carried_seen = true;
+            }
+        }
+        life_world_destroy(&w);
+    }
+    CHECK(carried_seen);
+
+    /* Negative control: without LIFE_CARRIED the reserve stays at the site. */
+    c.phases = LIFE_TRANSPORT | LIFE_EXTENDED;
+    CHECK(life_world_create(&w, &c, 1));
+    size_t a = (size_t)3 * 8 + 3;
+    w.sites[a] = (LifeSite){.type = LIFE_A, .heat = 0, .charge = 3};
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    uint64_t seq = 0;
+    bool moved = false, carry_event = false;
+    for (unsigned k = 0; k < 40 && !moved; ++k) {
+        LifeSite before = w.sites[a];
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        LifeEvent ev[64];
+        size_t n = poll_all(&w, &seq, ev, 64);
+        for (size_t i = 0; i < n; ++i) {
+            if (ev[i].type == LIFE_EVENT_MOVE && ev[i].index == a) moved = true;
+            if (ev[i].type == LIFE_EVENT_CARRY) carry_event = true;
+        }
+        if (moved) {
+            /* The component left, but the site deposit did not travel. */
+            if (!carry_event) CHECK(w.sites[a].charge >= 1);
+            (void)before;
+        }
+    }
+    CHECK(moved && !carry_event);
+    life_world_destroy(&w);
+
+    /* Carried group move: each member transports its remaining charge; the
+       work unit is still dissipated as heat at the origin. */
+    c.phases = LIFE_EXTENDED | LIFE_CARRIED | LIFE_COLLECTIVE;
+    bool group_carried = false;
+    for (uint64_t seed = 1; seed <= 40 && !group_carried; ++seed) {
+        CHECK(life_world_create(&w, &c, seed));
+        size_t p = (size_t)3 * 8 + 3, q = p + 1;
+        w.sites[p] = (LifeSite){.type = LIFE_A, .heat = 1, .charge = 2};
+        w.sites[q] = (LifeSite){.type = LIFE_B, .heat = 1, .charge = 2};
+        /* Form the bond without paying charge/heat surprises: use helper but
+           then restore the intended fixture values. */
+        CHECK(life_try_bond(&w, p, LIFE_E));
+        w.sites[p].heat = 1; w.sites[p].charge = 2;
+        w.sites[q].heat = 1; w.sites[q].charge = 2;
+        reset_totals(&w);
+        CHECK(life_validate(&w) && life_balanced(&w));
+        CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+        seq = 0;
+        for (unsigned k = 0; k < 120 && !group_carried; ++k) {
+            LifeTotals pre = life_totals(&w);
+            CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+            LifeEvent ev[64];
+            size_t n = poll_all(&w, &seq, ev, 64);
+            bool gm = false, discharge = false;
+            LifeEvent mv = {0};
+            for (size_t i = 0; i < n; ++i) {
+                if (ev[i].type == LIFE_EVENT_GROUP_MOVE) { gm = true; mv = ev[i]; }
+                if (ev[i].type == LIFE_EVENT_DISCHARGE) discharge = true;
+            }
+            if (gm && !discharge) {
+                LifeTotals post = life_totals(&w);
+                CHECK(mv.heat_delta == 2 && post.energy == pre.energy);
+                CHECK(post.charge == pre.charge - 2 && post.heat == pre.heat + 2);
+                size_t members = 0;
+                for (size_t i = 0; i < w.count; ++i) {
+                    if (w.sites[i].bonds) {
+                        ++members;
+                        CHECK(w.sites[i].charge == 1 && w.sites[i].heat == 0);
+                    }
+                }
+                CHECK(members == 2);
+                LifeCounters cnt;
+                life_counters_get(&w, &cnt);
+                CHECK(cnt.carried_charge_units >= 2);
+                group_carried = true;
+            }
+        }
+        life_world_destroy(&w);
+    }
+    CHECK(group_carried);
+
+    /* Bond reorganization: a bond migrates to another compatible neighbour
+       without changing bond count or energy. */
+    LifeConfig rc = small(); rc.width = 7; rc.height = 7; rc.density = 0;
+    rc.heat = 0; rc.boundary = LIFE_CLOSED; rc.phases = LIFE_REORGANIZE;
+    CHECK(life_world_create(&w, &rc, 5));
+    size_t i = (size_t)3 * 7 + 3, west = i - 1, east = i + 1;
+    w.sites[i] = (LifeSite){.type = LIFE_C, .heat = 4};
+    w.sites[west] = (LifeSite){.type = LIFE_A, .heat = 0};
+    w.sites[east] = (LifeSite){.type = LIFE_A, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_W));
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    uint64_t rseq = 0;
+    bool rewired = false;
+    uint64_t e0 = life_totals(&w).energy;
+    for (unsigned k = 0; k < 4000 && !rewired; ++k) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        LifeEvent ev[16];
+        size_t n = poll_all(&w, &rseq, ev, 16);
+        for (size_t m = 0; m < n; ++m)
+            if (ev[m].type == LIFE_EVENT_REWIRE) rewired = true;
+    }
+    CHECK(rewired);
+    CHECK(w.sites[i].bonds == LIFE_E && w.sites[west].bonds == 0 &&
+          w.sites[east].bonds == LIFE_W);
+    CHECK(life_totals(&w).energy == e0 && life_totals(&w).bonds == 1);
+    LifeCounters cnt;
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.rewires >= 1 && cnt.events[LIFE_EVENT_REWIRE] >= 1);
+    life_world_destroy(&w);
+    /* Negative control: without the phase no rewiring occurs. */
+    CHECK(life_world_create(&w, &rc, 5));
+    w.sites[i] = (LifeSite){.type = LIFE_C, .heat = 4};
+    w.sites[west] = (LifeSite){.type = LIFE_A, .heat = 0};
+    w.sites[east] = (LifeSite){.type = LIFE_A, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_W));
+    w.config.phases = 0;
+    reset_totals(&w);
+    LifeSite sites_before[56];
+    memcpy(sites_before, w.sites, w.count * sizeof *sites_before);
+    for (unsigned k = 0; k < 200; ++k) CHECK(life_step(&w, NULL));
+    CHECK(memcmp(w.sites, sites_before, w.count * sizeof *sites_before) == 0);
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.rewires == 0);
+    life_world_destroy(&w);
+}
+
+static void test_structure_metrics(void) {
+    /* Size distribution, ring/tree classification, branching and coarse
+       configuration diversity. */
+    LifeConfig c = small(); c.width = 10; c.height = 8; c.density = 0; c.heat = 0;
+    c.boundary = LIFE_CLOSED; c.phases = LIFE_BONDS;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 7));
+    /* Two identical A-B dimers (same coarse signature). */
+    for (int k = 0; k < 2; ++k) {
+        size_t y = (size_t)(1 + 3 * k) * 10 + 1;
+        w.sites[y] = (LifeSite){.type = LIFE_A, .heat = 2};
+        w.sites[y + 1] = (LifeSite){.type = LIFE_B, .heat = 2};
+        CHECK(life_try_bond(&w, y, LIFE_E));
+    }
+    /* A 2x2 ring of C (one cycle, different signature). */
+    size_t s = (size_t)5 * 10 + 5;
+    for (size_t dy = 0; dy < 2; ++dy) for (size_t dx = 0; dx < 2; ++dx)
+        w.sites[s + dy * 10 + dx] = (LifeSite){.type = LIFE_C, .heat = 2};
+    CHECK(life_try_bond(&w, s, LIFE_E));
+    CHECK(life_try_bond(&w, s + 10, LIFE_E));
+    CHECK(life_try_bond(&w, s, LIFE_S));
+    CHECK(life_try_bond(&w, s + 1, LIFE_S));
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeGroups g = {0};
+    CHECK(life_groups(&w, &g));
+    CHECK(g.groups == 3 && g.bonded_sites == 8 && g.largest == 4);
+    CHECK(g.size_hist[0] == 2 && g.size_hist[2] == 1);
+    CHECK(g.ring_groups == 1 && g.tree_groups == 2 && g.cycles == 1);
+    CHECK(g.branched == 0 && g.branched_groups == 0 && g.max_degree == 2);
+    CHECK(g.diverse_signatures == 2);
+    /* A branched group raises the branching metrics. */
+    w.config.phases |= LIFE_EXTENDED;
+    size_t d = (size_t)2 * 10 + 7;
+    w.sites[d] = (LifeSite){.type = LIFE_D, .heat = 4};
+    w.sites[d - 1] = (LifeSite){.type = LIFE_A, .heat = 1};
+    w.sites[d + 1] = (LifeSite){.type = LIFE_B, .heat = 1};
+    w.sites[d + 10] = (LifeSite){.type = LIFE_C, .heat = 1};
+    CHECK(life_try_bond(&w, d, LIFE_W));
+    CHECK(life_try_bond(&w, d, LIFE_E));
+    CHECK(life_try_bond(&w, d, LIFE_S));
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_groups(&w, &g));
+    CHECK(g.branched == 1 && g.branched_groups == 1 && g.max_degree == 3);
+    CHECK(g.diverse_signatures == 3);
     life_world_destroy(&w);
 }
 
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
     test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
+    test_energy_audit(); test_counters(); test_carried_and_reorganize(); test_structure_metrics();
     puts("All life tests passed");
     return 0;
 }

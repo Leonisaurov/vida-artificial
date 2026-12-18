@@ -56,7 +56,8 @@ if failures:
 for token in ("focus_cycle_buttons", "SDLK_TAB", "focus_keyboard", "focus_card",
               "focus_picker_buttons", "BTN_PICKER_GUIDED", "BTN_PICKER_LAB",
               "BTN_LAB_CREATE", "LIFE_VIEW_CHARGE", "draw_history_graph",
-              "SDLK_5"):
+              "SDLK_5", "BTN_GRAPH_MODE", "graph_absolute", "group_ident_stable",
+              "Identidad", "Química útil", "contador científico"):
     if token not in source:
         raise SystemExit(f"missing UI token: {token}")
 if "outline_rect(app, ring, COL_TEXT" not in source:

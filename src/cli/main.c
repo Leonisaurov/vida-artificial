@@ -25,6 +25,8 @@ static void usage(FILE *f) {
           "  --collective          añade movimiento rígido de grupos enlazados (experimental)\n"
           "  --structural-copy     añade copia estructural por plantilla (experimental)\n"
           "  --extended            química extendida: componente D trivalente y carga útil\n"
+          "  --carried             la carga útil viaja con la materia (implica --extended)\n"
+          "  --reorganize          reorganización de enlaces: migración local conservando energía\n"
           "  --load FILE --save FILE  guardar/cargar trayectoria\n"
           "  --scenario ID         escenario guiado (primeros-pasos, reaccion, enlaces,\n"
           "                        difusion, copia, disperso)\n"
@@ -48,42 +50,40 @@ static bool number(const char *s, uint64_t max, uint64_t *out) {
     if (errno || *end || v>max) return false;
     *out=(uint64_t)v; return true;
 }
-typedef struct {
-    uint64_t structural_copies, branch, charge, discharge, relax, charge_bonds, paid_moves, paid_move_sites;
-} EventCounters;
-static void poll_counters(LifeWorld *w, uint64_t *after, EventCounters *c) {
-    LifeEvent buf[256];
-    uint64_t next = *after;
-    for (;;) {
-        uint64_t nn = next;
-        size_t n = life_events_poll(w, next, buf, 256, &nn);
-        if (!n) { *after = nn > next ? nn : next; break; }
-        for (size_t i = 0; i < n; ++i) {
-            const LifeEvent *e = &buf[i];
-            switch (e->type) {
-            case LIFE_EVENT_STRUCT_COPY: ++c->structural_copies; break;
-            case LIFE_EVENT_BRANCH: ++c->branch; break;
-            case LIFE_EVENT_CHARGE: ++c->charge; break;
-            case LIFE_EVENT_DISCHARGE: ++c->discharge; break;
-            case LIFE_EVENT_RELAX: ++c->relax; break;
-            case LIFE_EVENT_BOND_FORM: if (e->heat_delta == 0) ++c->charge_bonds; break;
-            case LIFE_EVENT_GROUP_MOVE:
-                if (e->heat_delta > 0) { ++c->paid_moves; c->paid_move_sites += e->amount; }
-                break;
-            default: break;
-            }
-        }
-        next = nn;
-    }
-}
 static void csv_header(FILE *f) {
-    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites\n",f);
+    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites,ring_groups,tree_groups,branched_groups,max_degree,diverse_signatures,groups_size2,groups_size3,groups_size4,groups_size5,groups_size6_10,groups_size11_20,groups_size21_50,groups_size51plus,type_changes,bond_changes,charge_reverse,charge_structural,charge_to_internal,heat_to_internal,internal_to_charge,internal_to_heat,charge_to_heat,heat_to_bonds,charge_to_bonds,bond_to_heat,heat_to_structure,charge_to_structure,rewire_events,carry_events,carried_charge_units,engine_events_total,usable_chemical\n",f);
 }
-static bool sample(FILE *f, LifeWorld *w, const EventCounters *ec) {
+static uint64_t usable_chemical(const LifeWorld *w) {
+    uint64_t sum = 0;
+    for (size_t i = 0; i < w->count; ++i) {
+        const LifeSite *s = &w->sites[i];
+        if (s->type < LIFE_TYPE_COUNT) {
+            sum += life_types[s->type].internal;
+            sum += s->charge;
+        }
+    }
+    return sum;
+}
+static bool sample(FILE *f, LifeWorld *w, uint8_t *prev_type, uint8_t *prev_bonds,
+                   bool *have_prev) {
     LifeTotals t=life_totals(w);
     LifeGroups g;
     if (!life_groups(w,&g)) return false;
+    LifeCounters c;
+    life_counters_get(w, &c);
     const LifeHistory *h=&w->history;
+    uint64_t type_changes = 0, bond_changes = 0;
+    if (*have_prev) {
+        for (size_t i = 0; i < w->count; ++i) {
+            type_changes += w->sites[i].type != prev_type[i];
+            bond_changes += w->sites[i].bonds != prev_bonds[i];
+        }
+    }
+    for (size_t i = 0; i < w->count; ++i) {
+        prev_type[i] = w->sites[i].type;
+        prev_bonds[i] = w->sites[i].bonds;
+    }
+    *have_prev = true;
     int written=fprintf(f,"%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
         ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
         ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%016" PRIx64 ,
@@ -95,9 +95,28 @@ static bool sample(FILE *f, LifeWorld *w, const EventCounters *ec) {
     if (fprintf(f,",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
                 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
                 ",%" PRIu64 ",%" PRIu64,
-                ec->structural_copies, t.d, t.charge, g.cycles, g.branched,
-                ec->branch, ec->charge, ec->discharge, ec->relax, ec->charge_bonds,
-                ec->paid_moves, ec->paid_move_sites)<0) return false;
+                c.events[LIFE_EVENT_STRUCT_COPY], t.d, t.charge, g.cycles, g.branched,
+                c.events[LIFE_EVENT_BRANCH], c.events[LIFE_EVENT_CHARGE],
+                c.events[LIFE_EVENT_DISCHARGE], c.events[LIFE_EVENT_RELAX],
+                c.charge_to_bond, c.paid_group_moves, c.paid_group_sites)<0) return false;
+    if (fprintf(f,",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
+                g.ring_groups, g.tree_groups, g.branched_groups, g.max_degree,
+                g.diverse_signatures,
+                g.size_hist[0], g.size_hist[1], g.size_hist[2], g.size_hist[3],
+                g.size_hist[4], g.size_hist[5], g.size_hist[6], g.size_hist[7],
+                type_changes, bond_changes)<0) return false;
+    if (fprintf(f,",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64 ",%" PRIu64,
+                c.reverse_charge_events, c.charge_to_structure, c.charge_to_internal,
+                c.heat_to_internal, c.internal_to_charge, c.internal_to_heat,
+                c.charge_to_heat, c.heat_to_bond, c.charge_to_bond, c.bond_to_heat,
+                c.heat_to_structure, c.charge_to_structure,
+                c.events[LIFE_EVENT_REWIRE], c.events[LIFE_EVENT_CARRY],
+                c.carried_charge_units, c.total, usable_chemical(w)) < 0) return false;
     return fputc('\n',f)!=EOF;
 }
 static bool snapshot(const char *dir, const LifeWorld *w) {
@@ -156,6 +175,8 @@ int main(int argc, char **argv) {
     const char *video_driver=NULL;
     unsigned fps=60;
     bool software=false;
+    uint8_t *prev_type = NULL, *prev_bonds = NULL;
+    bool have_prev = false;
     for (int i=1;i<argc;++i) {
         const char *a=argv[i];
         if (!strcmp(a,"--help") || !strcmp(a,"-h")) { usage(stdout); return 0; }
@@ -171,6 +192,12 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(a,"--extended")) {
             c.phases |= LIFE_EXTENDED; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--carried")) {
+            c.phases |= LIFE_EXTENDED | LIFE_CARRIED; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--reorganize")) {
+            c.phases |= LIFE_REORGANIZE; config_changed=true; continue;
         }
         if (!strcmp(a,"--no-transport") || !strcmp(a,"--no-diffusion") ||
             !strcmp(a,"--no-reactions") || !strcmp(a,"--no-bonds")) {
@@ -282,15 +309,17 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
 #endif
     FILE *f=NULL;
     if (!snapshot(snapshots,&w)) { fputs("No se pudo guardar la muestra inicial\n",stderr); result=1; goto finish; }
-    EventCounters counters = {0};
-    uint64_t event_seq = 0;
     if (csv) {
-        (void)life_events_enable(&w, LIFE_EMASK_STRUCT | LIFE_EMASK_EXTENDED |
-                                     LIFE_EMASK_BOND | LIFE_EMASK_COLLECTIVE);
+        prev_type = calloc(w.count, 1);
+        prev_bonds = calloc(w.count, 1);
+        if (!prev_type || !prev_bonds) {
+            fputs("Sin memoria para las métricas estructurales\n", stderr);
+            result = 1; goto finish;
+        }
         f=fopen(csv,"w");
         if (!f) { perror(csv); result=1; goto finish; }
         csv_header(f);
-        if (!sample(f,&w,&counters)) { result=1; goto close_csv; }
+        if (!sample(f,&w,prev_type,prev_bonds,&have_prev)) { result=1; goto close_csv; }
     }
     LifeProfile p={0};
     double start=seconds();
@@ -299,13 +328,12 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
         if (has_disturb && w.history.tick==disturb_at) disturb(&w,disturb_count);
         if (!life_step(&w,profile?&p:NULL)) { result=1; break; }
         ++done;
-        if (csv) poll_counters(&w, &event_seq, &counters);
         if (check && (!life_validate(&w) || !life_balanced(&w))) {
             fprintf(stderr,"Balance inválido en tick %" PRIu64 "\n",w.history.tick);
             result=1; break;
         }
         if (done%every==0 || done==steps) {
-            if ((f && !sample(f,&w,&counters)) || !snapshot(snapshots,&w)) {
+            if ((f && !sample(f,&w,prev_type,prev_bonds,&have_prev)) || !snapshot(snapshots,&w)) {
                 fputs("No se pudo escribir la muestra\n",stderr); result=1; break;
             }
         }
@@ -318,13 +346,15 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
         " balanced=%s seconds=%.6f steps_per_second=%.2f\n",
         w.history.tick,t.mass,t.energy,t.replicators,w.history.births,life_hash(&w),
         life_balanced(&w)?"yes":"no",elapsed,elapsed>0?(double)done/elapsed:0);
-    if (profile) printf("cpu_seconds transport=%.6f diffusion=%.6f chemistry=%.6f bonds=%.6f control=%.6f\n",
-        p.transport,p.diffusion,p.chemistry,p.bonds,p.control);
+    if (profile) printf("cpu_seconds transport=%.6f diffusion=%.6f chemistry=%.6f bonds=%.6f control=%.6f extended=%.6f reorganization=%.6f collective=%.6f structural_copy=%.6f\n",
+        p.transport,p.diffusion,p.chemistry,p.bonds,p.control,p.extended,
+        p.reorganization,p.collective,p.structural_copy);
     if (profile) printf("heap_world_bytes=%" PRIu64 " rss_hwm_kib=%lu\n",
         world_heap_bytes(&w),peak_rss_kib());
 close_csv:
     if (f && fclose(f)!=0) { perror("CSV"); result=1; }
 finish:
+    free(prev_type); free(prev_bonds);
     if (!result && save && !life_save(&w,save)) { fprintf(stderr,"No se pudo guardar %s\n",save); result=1; }
     life_world_destroy(&w);
     return result;

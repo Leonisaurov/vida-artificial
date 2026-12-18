@@ -155,32 +155,60 @@ python3 experiments/structural_dispersed.py --binary build-linux/life-sim --outp
 
 La fase activa produce copias en todos los mundos dispersos probados, con aumentos moderados de grupos y enlaces y sin pérdida de conservación. El número de copias crece con el tamaño del mundo. Sigue siendo un mecanismo diseñado y opcional: no se usa para afirmar emergencia espontánea. Durante estas pruebas se detectó y corrigió un caso de plantillas con enlaces que cruzan el borde periódico; ahora se rechazan en lugar de trasladarse con coordenadas lineales incorrectas (cubierto por `tests/test_life.c`).
 
-## Química extendida (fase 8 opcional)
+## Auditoría energética y química extendida (fases opcionales 8, 128 y 256)
+
+**Hallazgo y corrección (Prioridad 1).** La implementación anterior permitía la ruta indirecta calor → carga: la reacción inversa C → A + B consumía 1 de calor, el par A + B formado junto a un enlace existente formaba D sin coste y D → C almacenaba 1 de carga. La prueba `test_energy_audit` en `tests/test_life.c` lo reproduce de forma determinista (con solo calor la reacción inversa extendida se rechaza; con 1 de carga se acepta) y comprueba la corrección: en química extendida la reacción inversa y la formación de R se pagan con carga (nunca con calor), de modo que la energía química útil (interna + carga) nunca aumenta en trayectorias extendidas, mientras la química base conserva su regla de calor como referencia. La prueba recorre además 4 semillas con mezcla de fases y verifica en cada paso `energia_interna + carga` no creciente; un control negativo en base confirma que la regla antigua sí podía aumentar la carga desde calor.
+
+Las fases opcionales nuevas (`--carried` = carga viaja con la materia; `--reorganize` = migración local de enlaces conservando número de enlaces y energía) se probaron en `test_carried_and_reorganize` con controles positivos y negativos. Los contadores científicos (`LifeCounters`, prueba `test_counters` con 6000 operaciones, muy por encima del anillo visual de 2048) son independientes del anillo y de su máscara, no se guardan ni alteran hashes.
+
+### Lote principal
 
 ```sh
 python3 experiments/extended_chemistry.py --binary build-linux/life-sim \
-  --output experiments/results/extended_chemistry.csv \
+  --output experiments/results/extended_chemistry_v2.csv \
   --steps 300 --seeds 1 2 3 4 5 6 7 8 9 10 --sizes 48 96 --boundaries periodic closed
 ```
 
-El lote tiene 3 condiciones × 2 bordes × 2 tamaños × 10 semillas = 120 corridas con `--check`. La condición `base` usa las reglas predeterminadas; `extended` activa `--extended`; `extended_collective` activa `--extended --collective`. Todas parten de la misma configuración y semilla por celda (misma composición inicial A/B/C; D no se siembra al azar), de modo que la comparación aísla las reglas extendidas. Cada corrida verifica en cada muestra masa y energía, y además la identidad de carga `carga final = eventos_carga − descargas − enlaces_pagados_con_carga − sitios_movidos_con_carga` (120/120 correctas). Resultados en `experiments/results/extended_chemistry.csv` y `_summary.csv`:
+5 condiciones (`base`, `extended`, `extended_collective`, `extended_carried`, `extended_reorganize`) × 2 bordes × 2 tamaños × 10 semillas = 200 corridas con `--check`. Cada corrida verifica en cada muestra masa y energía, la identidad de carga `carga final = eventos_carga − descargas − enlaces_pagados_con_carga − sitios_movidos_con_carga − reacción_inversa_con_carga − estructura_con_carga` y (en extendidas) que la energía química útil no aumenta: 200/200 identidades y 160/160 corridas extendidas con `usable_non_increasing = 1` (las 40 base son el control negativo: pueden ganar carga desde calor). Resultados en `experiments/results/extended_chemistry_v2.csv` y `_summary.csv`. Medianas por condición (10 semillas):
 
-| Condición | Borde | Tamaño | Grupos (mediana) | Enlaces (mediana) | Sitios D (mediana) | Carga final (mediana) | Eventos A+B→D (mediana) | Enlaces pagados con carga (mediana) | Movimientos colectivos pagados (mediana) | Corridas con algún ciclo |
+| Condición | Borde | Tamaño | Grupos | Enlaces | Corridas con ciclos | Con D | Con inversa por carga | Con rewires | Con carry | Firmas distintas |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| base | cerrado | 48 | 347,5 | 423,0 | 0 | 0 | 0 | 0 | 0 | 0/10 |
-| extended | cerrado | 48 | 332,0 | 422,0 | 46,5 | 121,5 | 714 | 82,0 | 0 | 0/10 |
-| extended_collective | cerrado | 48 | 327,0 | 418,5 | 47,0 | 118,5 | 724,5 | 75,5 | 3,0 | 1/10 |
-| base | periódico | 48 | 360,0 | 429,5 | 0 | 0 | 0 | 0 | 0 | 0/10 |
-| extended | periódico | 48 | 324,5 | 417,0 | 45,5 | 118,5 | 735,5 | 80,5 | 0 | 1/10 |
-| extended_collective | periódico | 48 | 337,5 | 430,0 | 50,0 | 118,5 | 729 | 77,0 | 3,5 | 0/10 |
-| base | cerrado | 96 | 1432,0 | 1712,0 | 0 | 0 | 0 | 0 | 0 | 1/10 |
-| extended | cerrado | 96 | 1298,0 | 1647,0 | 188,5 | 486,0 | 2897 | 309,5 | 0 | 1/10 |
-| extended_collective | cerrado | 96 | 1309,5 | 1653,5 | 189,5 | 458,5 | 2883,5 | 298,5 | 17,5 | 1/10 |
-| base | periódico | 96 | 1443,0 | 1714,5 | 0 | 0 | 0 | 0 | 0 | 1/10 |
-| extended | periódico | 96 | 1304,5 | 1658,5 | 200,0 | 484,0 | 2912 | 310,5 | 0 | 2/10 |
-| extended_collective | periódico | 96 | 1326,5 | 1669,0 | 183,5 | 471,5 | 2883 | 296,0 | 14,5 | 1/10 |
+| base | cerrado | 48 | 347,5 | 423,0 | 0/10 | 0 | 0 | 0 | 0 | 17,0 |
+| extended | cerrado | 48 | 227,5 | 373,5 | 8/10 | 10 | 10 | 0 | 0 | 26,0 |
+| extended_collective | cerrado | 48 | 227,0 | 383,0 | 4/10 | 9 | 10 | 0 | 0 | 28,0 |
+| extended_carried | cerrado | 48 | 232,0 | 376,5 | 5/10 | 10 | 10 | 0 | 10 | 27,0 |
+| extended_reorganize | cerrado | 48 | 217,0 | 370,5 | 5/10 | 10 | 10 | 10 | 0 | 27,0 |
+| base | periódico | 48 | 360,0 | 429,5 | 0/10 | 0 | 0 | 0 | 0 | 17,0 |
+| extended | periódico | 48 | 228,5 | 379,5 | 3/10 | 10 | 10 | 0 | 0 | 26,0 |
+| extended_collective | periódico | 48 | 224,5 | 376,5 | 6/10 | 10 | 10 | 0 | 0 | 26,5 |
+| extended_carried | periódico | 48 | 231,0 | 379,0 | 4/10 | 10 | 10 | 0 | 10 | 27,0 |
+| extended_reorganize | periódico | 48 | 220,5 | 383,5 | 5/10 | 9 | 10 | 10 | 0 | 26,0 |
+| base | cerrado | 96 | 1432,0 | 1712,0 | 1/10 | 0 | 0 | 0 | 0 | 21,0 |
+| extended | cerrado | 96 | 889,0 | 1499,0 | 10/10 | 10 | 10 | 0 | 0 | 39,0 |
+| extended_collective | cerrado | 96 | 890,0 | 1482,5 | 10/10 | 10 | 10 | 0 | 0 | 38,5 |
+| extended_carried | cerrado | 96 | 913,0 | 1499,0 | 10/10 | 10 | 10 | 0 | 10 | 37,0 |
+| extended_reorganize | cerrado | 96 | 875,5 | 1480,0 | 10/10 | 10 | 10 | 10 | 0 | 38,0 |
+| base | periódico | 96 | 1443,0 | 1714,5 | 1/10 | 0 | 0 | 0 | 0 | 20,0 |
+| extended | periódico | 96 | 901,0 | 1502,5 | 8/10 | 10 | 10 | 0 | 0 | 36,5 |
+| extended_collective | periódico | 96 | 886,0 | 1505,0 | 10/10 | 10 | 10 | 0 | 0 | 38,0 |
+| extended_carried | periódico | 96 | 910,0 | 1513,0 | 10/10 | 10 | 10 | 0 | 10 | 38,5 |
+| extended_reorganize | periódico | 96 | 885,0 | 1491,5 | 10/10 | 10 | 10 | 10 | 0 | 40,5 |
 
-Lectura honesta: en estas 120 corridas exploratorias la química extendida no aumenta el número de grupos ni de enlaces a 300 pasos (medianas de grupos ~7–10 % menores y de enlaces ~4–5 % menores en 96×96); sí produce D en 10/10 corridas, carga en 10/10, enlaces pagados con carga en 10/10 y movimientos colectivos pagados cuando se combina con `--collective` (8–10/10 corridas; mediana 14,5–17,5 movimientos en 96×96). Las corridas con algún ciclo son raras en todas las condiciones (0–2/10). La identidad de carga y el balance de energía se cumplen en todas las corridas. Esto es coherente con que la ruta A+B→D sea un mecanismo diseñado que compite con la ruta exotérmica A+B→C: no hay evidencia de ventaja adaptativa, replicación ni emergencia de vida en este lote, y hacen falta más horizontes, densidades y semillas antes de conclusiones generales.
+### Densidad baja y horizonte largo
+
+```sh
+python3 experiments/extended_chemistry.py --binary build-linux/life-sim \
+  --output experiments/results/extended_chemistry_density.csv \
+  --steps 200 --seeds 1 2 3 4 5 --sizes 48 --boundaries periodic --density 200
+python3 experiments/extended_chemistry.py --binary build-linux/life-sim \
+  --output experiments/results/extended_chemistry_long.csv \
+  --steps 600 --seeds 1 2 3 4 5 --sizes 48 --boundaries closed --density 450
+```
+
+- **Densidad 200 (5 semillas por condición, 25 corridas):** identidad y restricción 25/25 correctas; en extendidas D aparece en 2/5 (`extended`, `extended_carried`), 5/5 (`collective`) y 4/5 (`reorganize`); reacción inversa pagada con carga en 4–5/5; carry en 5/5 y rewires en 5/5 cuando se activan. Los grupos bajan de 139 (base) a 79–88, con más firmas distintas (13–16 frente a 10). Resultados en `experiments/results/extended_chemistry_density.csv` y `_summary.csv`.
+- **Horizonte 600 (5 semillas, 48×48 cerrado, 25 corridas):** identidad y restricción 25/25; D en 4–5/5, inversa por carga 5/5, carry 5/5 y rewires 5/5 en sus condiciones; ciclos en 2–5/5 corridas extendidas frente a 0/5 base; grupos 200–212 frente a 367 base; enlaces 366–376 frente a 437. Resultados en `experiments/results/extended_chemistry_long.csv` y `_summary.csv`.
+
+**Lectura honesta (resultados negativos incluidos):** la química extendida reduce el número de grupos y enlaces a igual composición inicial (en 48×48 cerrado a 300 pasos, 227,5 grupos y 373,5 enlaces frente a 347,5 y 423,0 de la base; en 96×96, 889 frente a 1432 grupos), porque A+B junto a enlaces deriva a D en vez de liberar calor y la reacción inversa queda restringida a la carga disponible. No hay evidencia de ventaja adaptativa ni de emergencia de vida. La reorganización de enlaces (`--reorganize`) y la carga transportada (`--carried`) son mecanismos diseñados que funcionan según su especificación, no comportamientos emergentes: en el lote principal los rewires aparecen en 10/10 corridas cuando `--reorganize` está activo y carry en 10/10 cuando `--carried` está activo, siempre en número modesto (medianas de decenas a centenares de eventos). Los ciclos y las firmas estructurales distintas aumentan en los mundos extendidos, pero un mayor número de enlaces o de ciclos no se interpreta como complejidad funcional ni evolución; las medianas de grupos y enlaces son menores. Los lotes son exploratorios (5–10 semillas, uno o dos tamaños) y no establecen conclusiones generales.
 
 ## Medición de la interfaz y regresión
 
