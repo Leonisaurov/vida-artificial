@@ -99,7 +99,7 @@ make BUILD=build-linux test
 python3 tests/test_cli.py build-linux/life-sim
 ```
 
-Pruebas incluidas: motor, generador, conservación, guardados, eventos, escenarios, movimiento colectivo, copia estructural experimental, paleta de píxeles, geometría de cámara/selección, integración CLI, accesibilidad estática de contraste/foco y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado y arranque. Con CMake se añade `x11-ui`, una prueba real bajo Xvfb con clics, selector, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados (8 pruebas en total). Para sanitizadores:
+Pruebas incluidas: motor, generador, conservación, guardados, eventos, escenarios, movimiento colectivo, copia estructural experimental, paleta de píxeles, geometría de cámara/selección, integración CLI, accesibilidad estática de contraste/foco y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado y arranque. Con CMake se añaden `x11-ui` (prueba real bajo Xvfb con clics, selector, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados) y `wayland-smoke` (Weston headless aislado a escalas 1 y 2 si `weston` está instalado): 8 pruebas sin Weston y 9 con Weston. Para sanitizadores:
 
 ```sh
 cmake -S . -B build-sanitize -G Ninja -DLIFE_GRAPHICS=OFF -DLIFE_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
@@ -122,7 +122,13 @@ Para ejecutar pruebas en un compositor Wayland aislado (sin tocar la sesión de 
 sudo pacman -S --needed weston
 ```
 
-Smoke test headless (el mismo que ejecuta la CI):
+Smoke test headless aislado (escalas 1 y 2; el mismo que ejecuta `ctest` y la CI):
+
+```sh
+bash tests/test_wayland.sh build-linux/life-sim
+```
+
+O manualmente:
 
 ```sh
 export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
@@ -131,7 +137,7 @@ export WAYLAND_DISPLAY=wayland-life SDL_VIDEODRIVER=wayland
 ./build-linux/life-sim --video-driver wayland --ui-frames 3
 ```
 
-También se validó localmente el driver Wayland real sobre una sesión GNOME Wayland con GPU integrada AMD Radeon (`SDL video: wayland`, `SDL renderer: opengl`), pero esa prueba no es un compositor aislado; para Wayland aislado y HiDPI multipantalla se usa Weston headless/nested o la CI.
+Validado localmente con Weston 15.0.1 headless a escalas 1 y 2 (`SDL video: wayland`, `SDL renderer: opengl`) y también como smoke test real no aislado sobre una sesión GNOME Wayland con GPU integrada AMD Radeon. HiDPI multipantalla real queda pendiente de hardware con varios monitores.
 
 Validación X11 aislada con Xvfb (no usa la sesión gráfica del usuario):
 

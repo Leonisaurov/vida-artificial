@@ -8,7 +8,7 @@ Repositorio: https://github.com/Leonisaurov/vida-artificial
 
 El proyecto compila en C17 con motor determinista, conservación de materia/energía, guardados compatibles y pruebas. La interfaz SDL3 es un laboratorio visual en español: barra superior con controles claros, panel lateral plegable con inspector y actividad, vistas de materia/calor/energía/estructuras con leyenda numérica, ayuda modal, selector de escenarios reproducibles, eventos del motor visibles con historial, selección de grupos enlazados, foco de teclado visible y tipografía escalable. El formato de guardado y la trayectoria del motor con la configuración predeterminada no cambiaron (9/9 hashes de benchmark idénticos a la referencia).
 
-Hechos comprobados: el motor conserva masa y energía con `--check`; los escenarios producen los eventos esperados; la interfaz no modifica el mundo en pausa; la copia estructural experimental solo se activa con `--structural-copy` y supera sus controles positivos y negativos; la interfaz se validó con GPU integrada AMD Radeon en Wayland real (sesión del host) y X11/XWayland; el smoke test de Wayland aislado con Weston headless está definido en CI. Hipótesis abiertas: los grupos enlazados del modo disperso **no** son organismos y no se ha demostrado replicación espontánea; el movimiento colectivo y la copia estructural experimentales no se interpretan como emergencia.
+Hechos comprobados: el motor conserva masa y energía con `--check`; los escenarios producen los eventos esperados; la interfaz no modifica el mundo en pausa; la copia estructural experimental solo se activa con `--structural-copy` y supera sus controles positivos y negativos; la interfaz se validó con GPU integrada AMD Radeon en Wayland real (sesión del host), X11/XWayland y Wayland aislado con Weston headless (escalas 1 y 2). Hipótesis abiertas: los grupos enlazados del modo disperso **no** son organismos y no se ha demostrado replicación espontánea; el movimiento colectivo y la copia estructural experimentales no se interpretan como emergencia.
 
 ## Entregado
 
@@ -17,7 +17,7 @@ Hechos comprobados: el motor conserva masa y energía con `--check`; los escenar
 | 1. Base C17 | Verificada | Compilación Make y CMake sin advertencias con `-Werror`; pruebas de generador y determinismo |
 | 2. Transporte y calor | Verificada | Pruebas de límites, balances, subpasos y flujo |
 | 3. Reacciones y enlaces | Verificada | Pruebas locales de energía, composición, simetría y eventos |
-| 4. SDL3 y Linux | Verificada en X11/Xvfb, Wayland real y CI | Render software y OpenGL; Wayland real con AMD Radeon; Weston headless en CI |
+| 4. SDL3 y Linux | Verificada en X11/Xvfb, Wayland real y Wayland aislado | Render software y OpenGL; Wayland real con AMD Radeon; Weston headless aislado con escalas 1 y 2 |
 | 5. Control heredable | Verificada | Copia, gradiente, mutación, coste, linaje; escenario Copia |
 | 6. Experimentos | Verificada | Lotes de referencia (5/10/20 semillas), sensibilidad colectiva (720 corridas), emergencia10, copia estructural (70 + 60 corridas) |
 | 7. Guardados y medición | Verificada | Restauración idéntica, rechazo de dañados, CSV, benchmarks y `ui_frames.py` con GPU |
@@ -44,7 +44,8 @@ python3 tests/test_accessibility.py src/graphics/ui.c
 cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIFE_REQUIRE_SDL=ON
 cmake --build build-linux
 ctest --test-dir build-linux --output-on-failure
-# 8/8: life-tests, view-tests, camera-tests, cli-integration, accessibility, sdl-input, sdl-smoke, x11-ui
+# 9/9: life-tests, view-tests, camera-tests, cli-integration, accessibility,
+#       sdl-input, sdl-smoke, x11-ui, wayland-smoke (weston instalado)
 cmake -S . -B build-sanitize -G Ninja -DLIFE_GRAPHICS=OFF -DLIFE_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-sanitize
 ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-sanitize --output-on-failure
@@ -59,13 +60,13 @@ Wayland y GPU:
 
 - `./build-linux/life-sim --video-driver wayland --ui-frames 3` sobre la sesión Wayland real del host (GNOME, AMD Radeon): `SDL video: wayland`, `SDL renderer: opengl`.
 - `benchmarks/ui_frames.py` en `experiments/results/ui_frames.csv`: Xvfb/software 300 fotogramas 7,30 s de pared y 11,06 s CPU (37,49 ms CPU/fotograma); Wayland/opengl real 120 fotogramas 3,02 s de pared y 0,49 s CPU (5,47 ms CPU/fotograma); X11/XWayland/opengl 120 fotogramas 3,31 s y 0,37 s CPU (4,11 ms CPU/fotograma); Wayland/software 4,01 s y 2,17 s CPU (19,11 ms CPU/fotograma). El tiempo de pared está dominado por presentación/vsync. Esas pruebas Wayland fueron sobre la sesión del host, no en un compositor aislado.
-- Wayland aislado: `weston` no está instalado en la máquina local; el comando de instalación en Arch es `sudo pacman -S --needed weston`. La CI instala Weston y ejecuta `--backend=headless-backend.so --socket=wayland-life` con `SDL_VIDEODRIVER=wayland`.
+- Wayland aislado: `weston` 15.0.1 instalado en la máquina local; `tests/test_wayland.sh` (integrado en ctest como `wayland-smoke`) arranca `weston --backend=headless-backend.so --socket=wayland-life` con `XDG_RUNTIME_DIR` temporal y valida `--ui-frames 3` a escala 1 y escala 2 (`--scale=2`, con `--scenario reaccion`); ambos casos terminan con `SDL video: wayland` y `SDL renderer: opengl`. La CI ejecuta el mismo tipo de smoke test headless.
 
 Benchmarks: `benchmarks/run.py` con el binario nuevo produjo los 9 hashes de `benchmarks/results/reference.csv` sin cambios. Experimentos ejecutados: `emergence10` (40 corridas), `structural_copy` (70 corridas), `structural_dispersed` (60 corridas), `collective_sensitivity` (720 corridas), `reference20` (180 corridas), todos con `--check` y balance correcto; resultados en [experimentos.md](experimentos.md).
 
 ## Limitaciones registradas
 
-- **Wayland aislado local:** no hay compositor aislado instalado (`weston` ausente); el smoke test de Weston headless está en CI y la sesión Wayland real se probó solo como smoke test no aislado. HiDPI multipantalla real queda pendiente de compositor/escala >1.
+- **Wayland aislado/HiDPI:** Weston headless aislado funciona a escalas 1 y 2; HiDPI multipantalla real (varios monitores o escala fraccional en hardware) queda pendiente de una sesión con esos monitores. La sesión Wayland real del host se probó además como smoke test no aislado.
 - **Accesibilidad:** hay foco de teclado visible, contraste verificado por prueba estática y prueba X11 de interacción; no hay lector de pantalla ni auditoría automática completa de todas las vistas.
 - **Modelo:** los grupos enlazados del modo disperso son agrupaciones de componentes, no organismos. No se ha demostrado replicación estructural espontánea: en `emergence10` los candidatos conservadores son árboles de 4–5 sitios sin ningún caso de ≥ 6. La difusión entera congela gradientes menores que `4 × substeps`; el movimiento colectivo es rígido, rechaza cruces de borde periódico y no cambia el calor de sitio. La copia estructural es una fase experimental diseñada, desactivada por defecto, con mutación por pérdida de enlace; no es evidencia de emergencia.
 - **Interfaz:** el modo respaldo sin SDL3_ttf usa texto de depuración de SDL sin acentos escalables. La máscara de eventos de difusión se activa solo en vistas térmicas para no saturar el historial. El anillo de eventos conserva 2048 eventos; la UI conserva los 48 más recientes y dibuja solo las filas visibles del panel.
@@ -73,7 +74,7 @@ Benchmarks: `benchmarks/run.py` con el binario nuevo produjo los 9 hashes de `be
 
 ## Lista priorizada de trabajo pendiente
 
-1. Instalar `weston` (`sudo pacman -S --needed weston`) y ejecutar el smoke test Wayland aislado y HiDPI multipantalla en local cuando se quiera validación fuera de CI.
+1. Validar HiDPI multipantalla/escala fraccional en hardware con varios monitores; el smoke test headless a escalas 1 y 2 ya está cubierto.
 2. Completar accesibilidad con lector de pantalla y auditoría automática de foco/contraste en todas las vistas y tamaños.
 3. Ampliar semillas, tamaños y condiciones de borde antes de interpretar selección adaptativa, recuperación funcional o sensibilidad del movimiento colectivo como conclusiones generales.
 4. Evaluar regiones activas, atlas de sprites/glifos o paralelismo solo después de medir sus costes y verificar balances.

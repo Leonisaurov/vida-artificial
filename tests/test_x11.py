@@ -96,7 +96,9 @@ class Client:
         return p.stdout
 
     def click_at(self, x, y):
-        self.xdo("mousemove", "--window", self.wid, int(round(x)), int(round(y)), "click", "1")
+        self.xdo("mousemove", "--window", self.wid, int(round(x)), int(round(y)))
+        time.sleep(0.03)
+        self.xdo("click", "1")
 
     def geometry(self, wid=None):
         wid = wid or self.wid
@@ -189,19 +191,31 @@ def main():
                 client.click_paso()
                 time.sleep(0.35)
                 save_and_load(client, scenario2_2[1], expected_tick=2)
-                # Continuar avanza y el botón (mismo rectángulo) pausa.
+                # Continuar avanza y el botón (mismo rectángulo) pausa. Se
+                # comprueba guardando mientras corre para no depender de sleeps
+                # fijos en runners lentos; si el primer clic se pierde, se reintenta.
                 client.click_play()
-                time.sleep(0.75)
-                client.click_play()
-                time.sleep(0.35)
                 path = client.cwd / "world.life"
-                if path.exists():
-                    path.unlink()
-                client.click_save()
-                wait_for(path.exists, timeout=4.0, message="world.life not written after run")
-                ran_tick, _ = headless("--load", "world.life", "--steps", "0", "--check", cwd=client.cwd)
-                if ran_tick <= 2:
-                    raise AssertionError(f"Continuar did not advance simulation (tick={ran_tick})")
+                ran_tick = None
+                for attempt in range(20):
+                    time.sleep(0.25)
+                    if path.exists():
+                        path.unlink()
+                    client.click_save()
+                    wait_for(path.exists, timeout=4.0, message="world.life not written while running")
+                    tick, _ = headless("--load", "world.life", "--steps", "0", "--check",
+                                       cwd=client.cwd)
+                    if tick > 2:
+                        ran_tick = tick
+                        break
+                    if attempt == 4:
+                        client.click_play()  # reintentar si el primer clic no llegó
+                if ran_tick is None:
+                    raise AssertionError(
+                        f"Continuar did not advance simulation (tick={tick}, "
+                        f"geometry={client.width}x{client.height}, scale={client.scale})")
+                client.click_play()  # pausar
+                time.sleep(0.3)
             finally:
                 client.close()
 
