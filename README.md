@@ -145,7 +145,7 @@ export WAYLAND_DISPLAY=wayland-life SDL_VIDEODRIVER=wayland
 ./build-linux/life-sim --video-driver wayland --ui-frames 3
 ```
 
-Validado localmente con Weston 15.0.1 headless a escalas 1 y 2 (`SDL video: wayland`, `SDL renderer: opengl`) y también como smoke test real no aislado sobre una sesión GNOME Wayland con GPU integrada AMD Radeon. HiDPI multipantalla real queda pendiente de hardware con varios monitores.
+Validado localmente con Weston 15.0.1 headless aislado a escalas 1 y 2 (`bash tests/test_wayland.sh build-linux/life-sim`: `SDL video: wayland`, `SDL renderer: opengl`). Las capturas, la interacción y las mediciones de interfaz se hicieron en Xvfb aislado, sin abrir ventanas en la sesión de escritorio. HiDPI multipantalla real queda pendiente de hardware con varios monitores.
 
 Validación X11 aislada con Xvfb (no usa la sesión gráfica del usuario):
 
@@ -156,7 +156,7 @@ DISPLAY=:99 import -window root captura.png
 python3 tests/test_x11.py build-linux/life-sim assets/fonts
 ```
 
-Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por ejemplo Weston headless en CI, que usa SDL3 del sistema, construye SDL3_ttf y ejecuta el smoke test aislado). En este entorno se validó X11 bajo Xvfb, el escalado mínimo 820×560, Wayland real sobre la sesión del host (no aislado) y Wayland aislado con Weston headless a escalas 1 y 2 (ver [docs/estado.md](docs/estado.md)).
+Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por ejemplo Weston headless en CI, que usa SDL3 del sistema, construye SDL3_ttf y ejecuta el smoke test aislado). En este entorno se validó X11 bajo Xvfb, el escalado mínimo 820×560 y Wayland aislado con Weston headless a escalas 1 y 2; toda la validación Wayland local usa Weston aislado, sin abrir ventanas en la sesión de escritorio (ver [docs/estado.md](docs/estado.md)).
 
 ## Ejecutar sin ventana
 
