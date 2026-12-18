@@ -945,19 +945,30 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
                  e->amount, x, y);
         break;
     case LIFE_EVENT_INCORPORATE:
-        snprintf(buf, cap, "Incorporación: %s enlazado + %s libre → C · calor +1",
-                 type_short(e->aux), type_short(e->amount));
+        snprintf(buf, cap, "Incorporación: %s enlazado + %s libre → C · calor %+lld",
+                 type_short(e->aux), type_short(e->amount),
+                 (long long)e->heat_delta);
         break;
     case LIFE_EVENT_RELEASE: {
         uint8_t free_type = (uint8_t)e->amount;
         uint8_t bonded = free_type == LIFE_A ? LIFE_B : LIFE_A;
-        snprintf(buf, cap, "Liberación: C enlazado → %s + %s libre · carga −1",
-                 type_short(bonded), type_short(free_type));
+        if (e->heat_delta != 0)
+            snprintf(buf, cap, "Liberación: C enlazado → %s + %s libre · carga −1 · calor %+lld",
+                     type_short(bonded), type_short(free_type),
+                     (long long)e->heat_delta);
+        else
+            snprintf(buf, cap, "Liberación: C enlazado → %s + %s libre · carga −1",
+                     type_short(bonded), type_short(free_type));
         break;
     }
     case LIFE_EVENT_TRANSMUTE:
-        snprintf(buf, cap, "Transmutación: %s enlazado ↔ %s libre (intercambio de composición)",
-                 type_short(e->aux), type_short(e->amount));
+        if (e->heat_delta != 0)
+            snprintf(buf, cap, "Transmutación: %s enlazado ↔ %s libre · calor %+lld",
+                     type_short(e->aux), type_short(e->amount),
+                     (long long)e->heat_delta);
+        else
+            snprintf(buf, cap, "Transmutación: %s enlazado ↔ %s libre (intercambio de composición)",
+                     type_short(e->aux), type_short(e->amount));
         break;
     case LIFE_EVENT_ENERGY_SHARE:
         snprintf(buf, cap, "Intercambio por enlace: carga −1 en (%u, %u) → +1 en (%u, %u)",
@@ -1250,19 +1261,29 @@ static void group_event_message(const LifeWorld *w, const LifeEvent *e,
     site_xy(w, e->other, &ox, &oy);
     switch (e->type) {
     case LIFE_EVENT_INCORPORATE:
-        snprintf(buf, cap, "Cambio real del grupo en (%u, %u): incorporó %s libre de (%u, %u) y pasó a C (calor +1).",
-                 x, y, type_short(e->amount), ox, oy);
+        snprintf(buf, cap, "Cambio real del grupo en (%u, %u): incorporó %s libre de (%u, %u) y pasó a C (calor %+lld).",
+                 x, y, type_short(e->amount), ox, oy, (long long)e->heat_delta);
         break;
     case LIFE_EVENT_RELEASE: {
         uint8_t free_type = (uint8_t)e->amount;
         uint8_t bonded = free_type == LIFE_A ? LIFE_B : LIFE_A;
-        snprintf(buf, cap, "Cambio real del grupo en (%u, %u): liberó %s libre hacia (%u, %u) y quedó como %s (carga −1).",
-                 x, y, type_short(free_type), ox, oy, type_short(bonded));
+        if (e->heat_delta != 0)
+            snprintf(buf, cap, "Cambio real del grupo en (%u, %u): liberó %s libre hacia (%u, %u), quedó como %s (carga −1, calor %+lld).",
+                     x, y, type_short(free_type), ox, oy, type_short(bonded),
+                     (long long)e->heat_delta);
+        else
+            snprintf(buf, cap, "Cambio real del grupo en (%u, %u): liberó %s libre hacia (%u, %u) y quedó como %s (carga −1).",
+                     x, y, type_short(free_type), ox, oy, type_short(bonded));
         break;
     }
     case LIFE_EVENT_TRANSMUTE:
-        snprintf(buf, cap, "Cambio real del grupo en (%u, %u): intercambió tipo con el libre de (%u, %u), %s → %s.",
-                 x, y, ox, oy, type_short(e->aux), type_short(e->amount));
+        if (e->heat_delta != 0)
+            snprintf(buf, cap, "Cambio real del grupo en (%u, %u): intercambió tipo con el libre de (%u, %u), %s → %s (calor %+lld).",
+                     x, y, ox, oy, type_short(e->aux), type_short(e->amount),
+                     (long long)e->heat_delta);
+        else
+            snprintf(buf, cap, "Cambio real del grupo en (%u, %u): intercambió tipo con el libre de (%u, %u), %s → %s.",
+                     x, y, ox, oy, type_short(e->aux), type_short(e->amount));
         break;
     case LIFE_EVENT_ENERGY_SHARE:
         snprintf(buf, cap, "Intercambio real del grupo: un sitio en (%u, %u) cedió 1 de carga útil a (%u, %u) por un enlace, conservando la carga total.",
@@ -1491,11 +1512,12 @@ static void refresh_selection_state(App *app, bool stepped) {
             break;
         case LIFE_EVENT_INCORPORATE:
             if (e->index == app->sel_index)
-                snprintf(msg, sizeof msg, "Incorporación: el sitio enlazado pasó de %s a C usando el libre %s de (%u, %u) (calor +1).",
-                         type_short(e->aux), type_short(e->amount), ox, oy);
+                snprintf(msg, sizeof msg, "Incorporación: el sitio enlazado pasó de %s a C usando el libre %s de (%u, %u) (calor %+lld).",
+                         type_short(e->aux), type_short(e->amount), ox, oy,
+                         (long long)e->heat_delta);
             else
-                snprintf(msg, sizeof msg, "Un sitio enlazado de (%u, %u) incorporó el componente libre %s de este sitio (calor +1).",
-                         x, y, type_short(e->aux));
+                snprintf(msg, sizeof msg, "Un sitio enlazado de (%u, %u) incorporó el componente libre %s de este sitio (calor %+lld).",
+                         x, y, type_short(e->aux), (long long)e->heat_delta);
             break;
         case LIFE_EVENT_RELEASE:
             if (e->index == app->sel_index)
@@ -3681,11 +3703,22 @@ static void draw_tracker_panel(App *app, Layout *L) {
         return;
     }
     unsigned family_active = 0;
-    uint64_t family_size = 0;
+    uint64_t family_size = 0, family_bonds = 0;
+    uint64_t family_counts[LIFE_TYPE_COUNT] = {0};
+    uint64_t family_charge = 0, family_heat = 0, family_internal = 0;
+    uint64_t family_bond_energy = 0, family_energy = 0;
     for (size_t k = 0; k < tr->info_count; ++k)
         if (tr->infos[k].active && tr->infos[k].family) {
             ++family_active;
             family_size += tr->infos[k].size;
+            family_bonds += tr->infos[k].bonds;
+            for (unsigned t = 0; t < LIFE_TYPE_COUNT; ++t)
+                family_counts[t] += tr->infos[k].counts[t];
+            family_charge += tr->infos[k].charge;
+            family_heat += tr->infos[k].heat;
+            family_internal += tr->infos[k].internal;
+            family_bond_energy += tr->infos[k].bond_energy;
+            family_energy += tr->infos[k].energy;
         }
     bool root_active = root && root->active;
     float y = area.y;
@@ -3717,20 +3750,40 @@ static void draw_tracker_panel(App *app, Layout *L) {
     draw_wrapped(app, F_SMALL, cur->active ? COL_OK : COL_WARN, area.x, y, area.w,
                  13.0f * s, line, 1, true, true, NULL);
     y += 15.0f * s;
-    char val[180];
+    char val[220];
     snprintf(val, sizeof val, "%u sitios · %u enlaces · %u ciclos",
              cur->size, cur->bonds, cur->cycles);
-    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Tamaño", val);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Selección", val);
     y += 16.0f * s;
     snprintf(val, sizeof val, "A %u · B %u · C %u · D %u · R %u",
              cur->counts[LIFE_A], cur->counts[LIFE_B], cur->counts[LIFE_C],
              cur->counts[LIFE_D], cur->counts[LIFE_R]);
-    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Composición", val);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Composición sel.", val);
     y += 16.0f * s;
-    snprintf(val, sizeof val, "interna %" PRIu64 " · calor %" PRIu64 " · carga %" PRIu64 " = %" PRIu64 " u.",
-             cur->internal, cur->heat, cur->charge, cur->energy);
-    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Energía", val);
+    snprintf(val, sizeof val, "int. %" PRIu64 " · cal. %" PRIu64 " · carga %" PRIu64 " · enl. %" PRIu64 " = %" PRIu64 " u.",
+             cur->internal, cur->heat, cur->charge, cur->bond_energy,
+             cur->energy);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Energía sel.", val);
     y += 16.0f * s;
+    snprintf(val, sizeof val, "%u comp. · %" PRIu64 " sitios · %" PRIu64 " enl. (A %" PRIu64 " B %" PRIu64 " C %" PRIu64 " D %" PRIu64 ")",
+             family_active, family_size, family_bonds,
+             family_counts[LIFE_A], family_counts[LIFE_B],
+             family_counts[LIFE_C], family_counts[LIFE_D]);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Familia", val);
+    y += 16.0f * s;
+    snprintf(val, sizeof val, "int. %" PRIu64 " · cal. %" PRIu64 " · carga %" PRIu64 " · enl. %" PRIu64 " = %" PRIu64 " u.",
+             family_internal, family_heat, family_charge,
+             family_bond_energy, family_energy);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Energía fam.", val);
+    y += 16.0f * s;
+    if (app->world->config.phases & LIFE_OPEN_ENERGY) {
+        snprintf(val, sizeof val, "%" PRIu64 " u. de %" PRIu64 " · suministrado %" PRIu64 " u.",
+                 app->world->external.reservoir,
+                 app->world->external.initial_reservoir,
+                 app->world->external.supplied);
+        draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Reservorio", val);
+        y += 16.0f * s;
+    }
     snprintf(val, sizeof val, "%u divisiones · %u fusiones · %u desplazamientos",
              cur->splits, cur->merges, cur->moves);
     draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Transiciones", val);

@@ -230,6 +230,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (int(r["external_supply_units"]) + int(r["supply_rejected_zone"]) +
                 int(r["supply_rejected_full"]) +
                 int(r["supply_rejected_ineligible"]) == int(r["supply_attempts"]))
+    bond_acc_csv = root / "bond_accounting.csv"
+    run("--headless", "--width", 24, "--height", 24, "--density", 400,
+        "--heat", 12, "--seed", 4, "--steps", 60, "--check",
+        "--bond-accounting", "--csv", bond_acc_csv, "--every", 30)
+    with bond_acc_csv.open(newline="") as f:
+        acc_rows = list(csv.DictReader(f))
+    assert len(acc_rows) == 3
+    for r in acc_rows:
+        assert int(r["struct_events"]) == (
+            int(r["struct_incorporations"]) + int(r["struct_releases"]) +
+            int(r["struct_transmutes"]))
     struct_csv = root / "structchem.csv"
     run("--headless", "--width", 24, "--height", 24, "--density", 450, "--heat", 12,
         "--seed", 4, "--structural-chem", "--steps", 60, "--check",
@@ -273,7 +284,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 "c", "d", "charge", "heat", "internal", "energy", "splits",
                 "merges", "moves", "family_active", "primary_active",
                 "root_active", "family_size", "last_active_tick",
-                "bond_energy"} <= set(treader.fieldnames)
+                "bond_energy", "family_bonds", "family_a", "family_b",
+                "family_c", "family_d", "family_charge", "family_heat",
+                "family_internal", "family_energy",
+                "family_bond_energy"} <= set(treader.fieldnames)
         trows = list(treader)
     assert len(trows) >= 3 and all("None" not in r for r in trows)
     assert int(trows[0]["track_id"]) == 1 and int(trows[0]["active"]) == 1
@@ -283,6 +297,12 @@ with tempfile.TemporaryDirectory() as tmp:
         if int(r["active"]):
             assert int(r["energy"]) == (int(r["internal"]) + int(r["heat"]) +
                                         int(r["charge"]) + int(r["bond_energy"]))
+        assert int(r["family_energy"]) == (
+            int(r["family_internal"]) + int(r["family_heat"]) +
+            int(r["family_charge"]) + int(r["family_bond_energy"]))
+        assert (int(r["family_a"]) + int(r["family_b"]) +
+                int(r["family_c"]) + int(r["family_d"]) <=
+                int(r["family_size"]))
     with tracked_metrics.open(newline="") as f:
         tracked_hash = list(csv.DictReader(f))[-1]["hash"]
     with plain_metrics.open(newline="") as f:

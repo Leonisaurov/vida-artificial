@@ -124,7 +124,8 @@ static bool config_ok(const LifeConfig *c) {
                                   LIFE_EXTENDED | LIFE_CARRIED | LIFE_REORGANIZE |
                                   LIFE_OPEN_ENERGY | LIFE_COMPARTMENTS |
                                   LIFE_SPATIAL_ENERGY | LIFE_STRUCT_CHEM |
-                                  LIFE_SUPPLY_TARGETED | LIFE_BOND_PROPS)) &&
+                                  LIFE_SUPPLY_TARGETED | LIFE_BOND_PROPS |
+                                  LIFE_BOND_ACCOUNTING)) &&
         (c->mode == LIFE_DISPERSED || c->mode == LIFE_CONTROL) &&
         (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED) &&
         (!!(c->phases & LIFE_OPEN_ENERGY) <= !!(c->phases & LIFE_EXTENDED)) &&
@@ -132,6 +133,8 @@ static bool config_ok(const LifeConfig *c) {
         (!!(c->phases & LIFE_STRUCT_CHEM) <= !!(c->phases & LIFE_EXTENDED)) &&
         (!!(c->phases & LIFE_SUPPLY_TARGETED) <= !!(c->phases & LIFE_SPATIAL_ENERGY)) &&
         (!!(c->phases & LIFE_BOND_PROPS) <= !!(c->phases & LIFE_EXTENDED)) &&
+        (!!(c->phases & LIFE_BOND_ACCOUNTING) <=
+         (!!(c->phases & LIFE_BOND_PROPS) && !!(c->phases & LIFE_STRUCT_CHEM))) &&
         (c->ext_mode <= LIFE_EXT_VARIABLE) &&
         (!(c->phases & LIFE_OPEN_ENERGY) ||
          (c->ext_period >= 1 && c->ext_period <= 1000000 &&
@@ -332,6 +335,38 @@ bool life_break_bond(LifeWorld *w, size_t i, unsigned d) {
     record_event(w, LIFE_EVENT_BOND_BREAK, i, j, (int64_t)released, 0, released, (uint8_t)d);
     return true;
 }
+/* Heat after changing site i from old_type to new_type with a base heat
+   delta. Under LIFE_BOND_PROPS the incident bond energy must stay equal
+   (phase 14 hard gate). With LIFE_BOND_ACCOUNTING the difference is booked
+   exactly against local heat; transformations that would require negative
+   heat or overflow are rejected. */
+static bool structural_heat_after_bond_change(const LifeWorld *w, size_t i,
+                                              uint8_t old_type,
+                                              uint8_t new_type,
+                                              int64_t base_delta,
+                                              uint32_t *out) {
+    bool props = (w->config.phases & LIFE_BOND_PROPS) != 0;
+    bool accounting = (w->config.phases & LIFE_BOND_ACCOUNTING) != 0;
+    int64_t heat = (int64_t)w->sites[i].heat + base_delta;
+    if (props) {
+        /* Every existing bond must remain compatible with the new type. */
+        for (unsigned k = 0; k < 4; ++k) {
+            unsigned d = dirs[k];
+            if (!(w->sites[i].bonds & d)) continue;
+            size_t j = 0;
+            if (life_neighbor(w, i, d, &j) &&
+                !bond_weight_types(&w->config, new_type, w->sites[j].type))
+                return false;
+        }
+        unsigned old_e = incident_bond_energy(w, i, old_type);
+        unsigned new_e = incident_bond_energy(w, i, new_type);
+        if (!accounting && old_e != new_e) return false;
+        if (accounting) heat += (int64_t)old_e - (int64_t)new_e;
+    }
+    if (heat < 0 || heat > (int64_t)UINT32_MAX) return false;
+    *out = (uint32_t)heat;
+    return true;
+}
 static bool adjacent_to_bond(const LifeWorld *w, size_t i, size_t pair) {
     for (unsigned k = 0; k < 4; ++k) {
         size_t j;
@@ -409,19 +444,20 @@ bool life_try_structural(LifeWorld *w, size_t i, unsigned d) {
     /* Incorporation of a complementary free component. */
     if ((a->type == LIFE_A || a->type == LIFE_B) &&
         (b->type == LIFE_A || b->type == LIFE_B) && a->type != b->type) {
-        if (a->heat == UINT32_MAX) return false;
         uint8_t old = a->type;
         uint8_t free_type = b->type;
         if (degree(a->bonds) > life_types[LIFE_C].valence) return false;
-        if ((w->config.phases & LIFE_BOND_PROPS) &&
-            incident_bond_energy(w, i, old) != incident_bond_energy(w, i, LIFE_C))
-            return false;
+        uint32_t old_heat = a->heat;
+        uint32_t heat_after = 0;
+        if (!structural_heat_after_bond_change(w, i, old, LIFE_C, 1,
+                                               &heat_after)) return false;
         a->type = LIFE_C;
         b->type = LIFE_EMPTY;
-        ++a->heat;
+        a->heat = heat_after;
         ++w->counters.internal_to_heat;
         ++w->counters.struct_incorporations;
-        record_event(w, LIFE_EVENT_INCORPORATE, i, j, 1, 0,
+        record_event(w, LIFE_EVENT_INCORPORATE, i, j,
+                     (int64_t)heat_after - (int64_t)old_heat, 0,
                      (uint32_t)free_type, old);
         return true;
     }
@@ -434,15 +470,18 @@ bool life_try_structural(LifeWorld *w, size_t i, unsigned d) {
            selects the outcome, so rotated/reflected fixtures agree. */
         uint8_t new_a = (uint8_t)LIFE_A;
         uint8_t free_type = (uint8_t)LIFE_B;
-        if ((w->config.phases & LIFE_BOND_PROPS) &&
-            incident_bond_energy(w, i, LIFE_C) != incident_bond_energy(w, i, new_a))
-            return false;
+        uint32_t old_heat = a->heat;
+        uint32_t heat_after = 0;
+        if (!structural_heat_after_bond_change(w, i, LIFE_C, new_a, 0,
+                                               &heat_after)) return false;
         a->type = new_a;
         b->type = free_type;
+        a->heat = heat_after;
         --a->charge;
         ++w->counters.charge_to_internal;
         ++w->counters.struct_releases;
-        record_event(w, LIFE_EVENT_RELEASE, i, j, 0, 0,
+        record_event(w, LIFE_EVENT_RELEASE, i, j,
+                     (int64_t)heat_after - (int64_t)old_heat, 0,
                      (uint32_t)free_type, (uint8_t)LIFE_C);
         return true;
     }
@@ -453,13 +492,16 @@ bool life_try_structural(LifeWorld *w, size_t i, unsigned d) {
         degree(a->bonds) <= life_types[a->type].valence) {
         uint8_t old = a->type;
         uint8_t fresh = b->type;
-        if ((w->config.phases & LIFE_BOND_PROPS) &&
-            incident_bond_energy(w, i, old) != incident_bond_energy(w, i, fresh))
-            return false;
+        uint32_t old_heat = a->heat;
+        uint32_t heat_after = 0;
+        if (!structural_heat_after_bond_change(w, i, old, fresh, 0,
+                                               &heat_after)) return false;
         a->type = fresh;
         b->type = old;
+        a->heat = heat_after;
         ++w->counters.struct_transmutes;
-        record_event(w, LIFE_EVENT_TRANSMUTE, i, j, 0, 0,
+        record_event(w, LIFE_EVENT_TRANSMUTE, i, j,
+                     (int64_t)heat_after - (int64_t)old_heat, 0,
                      (uint32_t)fresh, old);
         return true;
     }

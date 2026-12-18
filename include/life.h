@@ -59,7 +59,13 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
           stability that depends on local coordination, and connected
           structures exchange usable charge along bonds losslessly. Implies
           LIFE_EXTENDED. */
-       LIFE_BOND_PROPS = 16384 };
+       LIFE_BOND_PROPS = 16384,
+       /* Optional exact bond-energy accounting for structural chemistry
+          (phase 15): when a bonded site changes type, the change in incident
+          bond energy is booked exactly against local heat instead of
+          rejecting the transformation whenever bond energy would differ.
+          Requires LIFE_BOND_PROPS and LIFE_STRUCT_CHEM. */
+       LIFE_BOND_ACCOUNTING = 32768 };
 enum { LIFE_EXT_FINITE = 0, LIFE_EXT_CONSTANT = 1, LIFE_EXT_VARIABLE = 2 };
 /* Spatial zones for experimental energy availability and accounted heat sinks. */
 enum { LIFE_ZONE_ALL = 0, LIFE_ZONE_LEFT = 1, LIFE_ZONE_RIGHT = 2,

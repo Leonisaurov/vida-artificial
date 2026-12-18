@@ -2314,6 +2314,142 @@ static void test_bond_props(void) {
     life_world_destroy(&w);
 }
 
+static void test_bond_accounting(void) {
+    /* Optional phase 15: exact incident bond-energy bookkeeping for
+       structural chemistry. The hard gate of phase 14 rejects transformations
+       whose bond energy would change; accounting allows them when local heat
+       can absorb the difference, conserving total energy and keeping all
+       existing bonds compatible and within valence. */
+    LifeConfig c = small();
+    c.width = 11; c.height = 9; c.density = 0; c.heat = 0;
+    c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_EXTENDED | LIFE_BOND_PROPS |
+               LIFE_STRUCT_CHEM;
+    /* Accounting requires bond properties and structural chemistry. */
+    LifeConfig bad = c;
+    bad.phases = LIFE_EXTENDED | LIFE_BOND_PROPS | LIFE_BOND_ACCOUNTING;
+    LifeWorld w = {0};
+    CHECK(!life_world_create(&w, &bad, 1));
+    bad.phases = LIFE_EXTENDED | LIFE_STRUCT_CHEM | LIFE_BOND_ACCOUNTING;
+    CHECK(!life_world_create(&w, &bad, 1));
+
+    /* Incorporation A-B bonded (weight 2) + free B -> C-B (weight 1):
+       bond energy drops by 1, so net heat is +2. */
+    LifeWorld hard = {0}, acc = {0};
+    LifeConfig ca = c;
+    ca.phases |= LIFE_BOND_ACCOUNTING;
+    CHECK(life_world_create(&hard, &c, 81));
+    CHECK(life_world_create(&acc, &ca, 81));
+    LifeWorld *ws[2] = {&hard, &acc};
+    for (int k = 0; k < 2; ++k) {
+        LifeWorld *x = ws[k];
+        size_t i = (size_t)3 * 11 + 3;
+        x->sites[i] = (LifeSite){.type = LIFE_A, .heat = 3};
+        x->sites[i + 1] = (LifeSite){.type = LIFE_B};
+        x->sites[i - 1] = (LifeSite){.type = LIFE_B};
+        CHECK(life_try_bond(x, i, LIFE_E)); /* A-B weight 2, leaves heat 1 */
+        reset_totals(x);
+        CHECK(life_validate(x) && life_balanced(x));
+    }
+    reset_totals(&hard); reset_totals(&acc);
+    size_t site = (size_t)3 * 11 + 3;
+    uint64_t e_hard = life_totals(&hard).energy;
+    uint64_t e_acc = life_totals(&acc).energy;
+    CHECK(!life_try_structural(&hard, site, LIFE_W));
+    CHECK(life_try_structural(&acc, site, LIFE_W));
+    CHECK(acc.sites[site].type == LIFE_C && acc.sites[site].heat == 3 &&
+          acc.sites[site - 1].type == LIFE_EMPTY);
+    CHECK(life_totals(&hard).energy == e_hard && life_validate(&hard));
+    CHECK(life_totals(&acc).energy == e_acc && life_validate(&acc) &&
+          life_balanced(&acc));
+    life_world_destroy(&hard);
+    life_world_destroy(&acc);
+
+    /* Transmutation C-C bonded (weight 1) with free D -> D-C bonded
+       (weight 2) needs +1 heat under accounting; with zero heat it is
+       rejected (no negative heat). */
+    CHECK(life_world_create(&hard, &c, 82));
+    CHECK(life_world_create(&acc, &ca, 82));
+    LifeWorld *tx[2] = {&hard, &acc};
+    size_t tsite = (size_t)4 * 11 + 4;
+    for (int k = 0; k < 2; ++k) {
+        LifeWorld *x = tx[k];
+        x->sites[tsite] = (LifeSite){.type = LIFE_C, .heat = 1};
+        x->sites[tsite + 1] = (LifeSite){.type = LIFE_C};
+        x->sites[tsite - 11] = (LifeSite){.type = LIFE_D};
+        CHECK(life_try_bond(x, tsite, LIFE_E)); /* C-C weight 1, leaves 0 */
+        reset_totals(x);
+        CHECK(life_validate(x) && life_balanced(x));
+    }
+    uint64_t et_hard = life_totals(&hard).energy;
+    uint64_t et_acc = life_totals(&acc).energy;
+    CHECK(!life_try_structural(&hard, tsite, LIFE_N));
+    CHECK(!life_try_structural(&acc, tsite, LIFE_N)); /* would need heat +1 */
+    acc.sites[tsite].heat = 1;
+    reset_totals(&acc);
+    et_acc = life_totals(&acc).energy;
+    CHECK(life_try_structural(&acc, tsite, LIFE_N));
+    CHECK(acc.sites[tsite].type == LIFE_D && acc.sites[tsite - 11].type == LIFE_C &&
+          acc.sites[tsite].heat == 0);
+    CHECK(life_try_structural(&hard, tsite, LIFE_N) == false);
+    CHECK(life_totals(&hard).energy == et_hard && life_validate(&hard));
+    CHECK(life_totals(&acc).energy == et_acc && life_validate(&acc) &&
+          life_balanced(&acc));
+    life_world_destroy(&hard);
+    life_world_destroy(&acc);
+
+    /* Existing bonds must stay compatible after the transformation, even
+       under accounting: bonded C-A (weight 1) cannot become A with an A
+       neighbour because A-A is incompatible. */
+    CHECK(life_world_create(&acc, &ca, 83));
+    tsite = (size_t)4 * 11 + 4;
+    acc.sites[tsite] = (LifeSite){.type = LIFE_C, .heat = 2};
+    acc.sites[tsite + 1] = (LifeSite){.type = LIFE_A};
+    acc.sites[tsite - 11] = (LifeSite){.type = LIFE_A};
+    CHECK(life_try_bond(&acc, tsite, LIFE_E)); /* C-A weight 1, heat 1 */
+    reset_totals(&acc);
+    CHECK(!life_try_structural(&acc, tsite, LIFE_N));
+    CHECK(acc.sites[tsite].type == LIFE_C && life_validate(&acc) &&
+          life_balanced(&acc));
+
+    /* Release: bonded C-D (weight 2) with charge releases A + B, A-D
+       (weight 1) and books +1 heat. */
+    life_world_destroy(&acc);
+    CHECK(life_world_create(&acc, &ca, 84));
+    tsite = (size_t)4 * 11 + 4;
+    acc.sites[tsite] = (LifeSite){.type = LIFE_C, .heat = 0, .charge = 1};
+    acc.sites[tsite + 1] = (LifeSite){.type = LIFE_D};
+    acc.sites[tsite - 11] = (LifeSite){.type = LIFE_EMPTY};
+    /* Construct bond with temporary heat then zero it. */
+    acc.sites[tsite].heat = 2;
+    CHECK(life_try_bond(&acc, tsite, LIFE_E));
+    acc.sites[tsite].heat = 0;
+    reset_totals(&acc);
+    uint64_t er = life_totals(&acc).energy;
+    CHECK(life_try_structural(&acc, tsite, LIFE_N));
+    CHECK(acc.sites[tsite].type == LIFE_A && acc.sites[tsite].heat == 1 &&
+          acc.sites[tsite].charge == 0 && acc.sites[tsite - 11].type == LIFE_B);
+    CHECK(life_totals(&acc).energy == er && life_validate(&acc) &&
+          life_balanced(&acc));
+
+    /* Save/load keeps the phase bit and trajectory (v5 layout, phase in the
+       existing 4-byte mask). */
+    char path[96];
+    snprintf(path, sizeof path, "test-bond-acc-%lu-%lu.life",
+             (unsigned long)time(NULL), (unsigned long)clock());
+    (void)remove(path);
+    uint64_t h = life_hash(&acc);
+    CHECK(life_save(&acc, path));
+    LifeWorld loaded = {0};
+    CHECK(life_load(&loaded, path));
+    CHECK(life_hash(&loaded) == h);
+    CHECK((loaded.config.phases & LIFE_BOND_ACCOUNTING) != 0);
+    CHECK(life_validate(&loaded) && life_balanced(&loaded));
+    CHECK(remove(path) == 0);
+    life_world_destroy(&loaded);
+    life_world_destroy(&acc);
+}
+
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
     test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
@@ -2322,6 +2458,7 @@ int main(void) {
     test_external_substeps(); test_spatial_energy(); test_regions();
     test_structural_chemistry(); test_targeted_supply(); test_periodic_regions();
     test_structural_symmetry(); test_structure_tracking(); test_bond_props();
+    test_bond_accounting();
     puts("All life tests passed");
     return 0;
 }

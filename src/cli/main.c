@@ -40,6 +40,8 @@ static void usage(FILE *f) {
           "  --structural-chem     química estructural en sitios enlazados (implica --extended)\n"
           "  --bond-props          enlaces dependientes de componentes: compatibilidad,\n"
           "                        estabilidad local, coste y reparto de carga (implica --extended)\n"
+          "  --bond-accounting     contabilidad exacta de energía de enlace en química\n"
+          "                        estructural (implica --bond-props y --structural-chem)\n"
           "  --supply-zone all|left|right|center|border  zona que recibe carga del reservorio\n"
           "  --sink-zone none|right|center|border  zona del sumidero térmico (por defecto none)\n"
           "  --sink-rate N         calor máximo retirado por unidad virtual (por defecto 0)\n"
@@ -262,32 +264,50 @@ static unsigned long peak_rss_kib(void) {
     return 0;
 }
 static void track_header(FILE *f) {
-    fputs("tick,track_id,active,size,bonds,cycles,a,b,c,d,charge,heat,internal,energy,bond_energy,splits,merges,moves,family_active,primary_active,root_active,family_size,last_active_tick\n", f);
+    fputs("tick,track_id,active,size,bonds,cycles,a,b,c,d,charge,heat,internal,energy,bond_energy,splits,merges,moves,family_active,primary_active,root_active,family_size,last_active_tick,family_bonds,family_a,family_b,family_c,family_d,family_charge,family_heat,family_internal,family_energy,family_bond_energy\n", f);
 }
 static bool track_sample(FILE *f, const LifeTracker *tr, const LifeWorld *w) {
     const LifeTrackInfo *cur = life_tracker_current(tr);
     const LifeTrackInfo *prim = tr->primary_id ? life_tracker_info(tr, tr->primary_id) : NULL;
     const LifeTrackInfo *root = life_tracker_info(tr, tr->root_id);
     unsigned family_active = 0;
-    uint64_t family_size = 0;
-    for (size_t k = 0; k < tr->info_count; ++k)
+    uint64_t family_size = 0, family_bonds = 0;
+    uint64_t family_counts[LIFE_TYPE_COUNT] = {0};
+    uint64_t family_charge = 0, family_heat = 0, family_internal = 0;
+    uint64_t family_energy = 0, family_bond_energy = 0;
+    for (size_t k = 0; k < tr->info_count; ++k) {
         if (tr->infos[k].active && tr->infos[k].family) {
             ++family_active;
             family_size += tr->infos[k].size;
+            family_bonds += tr->infos[k].bonds;
+            for (unsigned t = 0; t < LIFE_TYPE_COUNT; ++t)
+                family_counts[t] += tr->infos[k].counts[t];
+            family_charge += tr->infos[k].charge;
+            family_heat += tr->infos[k].heat;
+            family_internal += tr->infos[k].internal;
+            family_energy += tr->infos[k].energy;
+            family_bond_energy += tr->infos[k].bond_energy;
         }
+    }
     int root_active = root && root->active;
     if (cur) {
-        return fprintf(f, "%" PRIu64 ",%u,%d,%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d,%" PRIu64 ",%" PRIu64 "\n",
+        return fprintf(f, "%" PRIu64 ",%u,%d,%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
             w->history.tick, cur->id, cur->active, cur->size, cur->bonds, cur->cycles,
             cur->counts[LIFE_A], cur->counts[LIFE_B], cur->counts[LIFE_C], cur->counts[LIFE_D],
             cur->charge, cur->heat, cur->internal, cur->energy, cur->bond_energy,
             cur->splits, cur->merges, cur->moves, family_active,
             prim && prim->active, root_active, family_size,
-            tr->last_active_tick) >= 0;
+            tr->last_active_tick,
+            family_bonds, family_counts[LIFE_A], family_counts[LIFE_B],
+            family_counts[LIFE_C], family_counts[LIFE_D], family_charge,
+            family_heat, family_internal, family_energy, family_bond_energy) >= 0;
     }
-    return fprintf(f, "%" PRIu64 ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,%u,0,%d,%" PRIu64 ",%" PRIu64 "\n",
+    return fprintf(f, "%" PRIu64 ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,%u,0,%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
                    w->history.tick, family_active, root_active, family_size,
-                   tr->last_active_tick) >= 0;
+                   tr->last_active_tick,
+                   family_bonds, family_counts[LIFE_A], family_counts[LIFE_B],
+                   family_counts[LIFE_C], family_counts[LIFE_D], family_charge,
+                   family_heat, family_internal, family_energy, family_bond_energy) >= 0;
 }
 int main(int argc, char **argv) {
     LifeConfig c=life_default_config();
@@ -351,6 +371,11 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(a,"--bond-props")) {
             c.phases |= LIFE_EXTENDED | LIFE_BOND_PROPS;
+            config_changed=true; continue;
+        }
+        if (!strcmp(a,"--bond-accounting")) {
+            c.phases |= LIFE_EXTENDED | LIFE_BOND_PROPS | LIFE_STRUCT_CHEM |
+                        LIFE_BOND_ACCOUNTING;
             config_changed=true; continue;
         }
         if (!strcmp(a,"--no-transport") || !strcmp(a,"--no-diffusion") ||
