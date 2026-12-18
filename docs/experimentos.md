@@ -74,27 +74,66 @@ Las diferencias siguen siendo pequeñas y no sistemáticas; el movimiento colect
 
 `experiments/prototype_bond_props.py` compara cinco variantes abstractas sobre una rejilla periódica 10×10 con materia, calor, carga y enlaces simétricos (`uniform`, `compatibility`, `weighted`, `stable`, `full`; 5 variantes × 10 semillas × 120 pasos) auditando masa, átomos, energía (`interna + calor + carga + energía de enlace ponderada`), conservación de carga y simetría tras cada operación. Resultados en `experiments/results/prototype_bond_props.csv`: **0 violaciones** en las 50 corridas. Medianas por variante: uniforme 88 formaciones aceptadas, 21 enlaces finales; compatibilidad 77 y 20; pesos 72 y 19 (rechaza ~20 pares incompatibles); estabilidad 72 y 19 con estabilidad media 1,24; completa (con reparto de carga) 72 y 19, 11 intercambios de carga y varianza de carga final 0,75 frente a 1,21 en las demás. La compatibilidad y el peso aportan expresividad sin romper la conservación; el reparto sin pérdida reduce el gradiente de carga dentro de las estructuras conectadas y se incorporó junto con compatibilidad, peso y estabilidad como `LIFE_BOND_PROPS`.
 
-### Crecimiento y estabilidad con propiedades de enlace
+### Crecimiento y estabilidad con propiedades de enlace (métricas corregidas)
 
 ```sh
 python3 experiments/growth_stability.py --binary build-linux/life-sim \
   --output experiments/results/growth_stability.csv \
-  --summary experiments/results/growth_stability_summary.csv --seeds 1 2 3 4 5 --steps 160
+  --summary experiments/results/growth_stability_summary.csv \
+  --seeds 1 2 3 4 5 --steps 160 --horizons 40 80 160
 ```
 
-7 condiciones × 5 semillas = 35 corridas (`--check`, conservación y energía total verificadas; 25 corridas con estructura sembrada comparan además el tracker con/sin él y preservan el hash 25/25). Mundo 24×24, densidad 250, calor 4, sin transporte/difusión/reacciones libres, con química estructural y enlaces; cadena sembrada de 7 C; suministro dirigido finito de 240 unidades en el centro. Resumen de medianas (y recuentos donde aplica):
+10 condiciones × 5 semillas = 50 corridas base (35 con estructura sembrada) × 3 horizontes progresivos = 150 filas; todas con `--check` y conservación global comprobada, las 35 sembradas con invariantes del tracker y hash idéntico con/sin tracker 35/35. Mundo 24×24 periódico, calor 4, mutación 0, sin transporte/difusión/reacciones libres, con química estructural y enlaces; cadena sembrada de 7 C; densidad 250 (o 0 en controles aislados); cuando hay suministro, el mismo presupuesto configurado (reservorio finito 240, 16 intentos/paso, zona central, sin sumidero). Condiciones emparejadas: positivas (`props_supply_chain`, `props_nosupply_chain`), controles negativos legacy (`legacy_supply_chain`, `legacy_nosupply_chain`), controles aislados sin materia libre (`props_supply_chain_isolated`, `props_nosupply_chain_isolated`, `legacy_supply_chain_isolated`) y controles sin estructura inicial (`props_supply_dispersed`, `props_nosupply_dispersed`, `legacy_supply_dispersed`).
 
-| Condición | Raíz / familia / fragmento / extinción | Tamaño máx / final | Inc. / lib. / transm. globales | Form. / rupt. prop. | Intercambios | Enlaces globales | Enlaces fuera de familia | Grupos globales | Energía final |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `props_supply_chain` | 5 / 5 / 0 / 0 | 8 / 3 | 10 / 9 / 19 | 46 / 25 | 68 | 32 | 48 | 25 | 1696 |
-| `props_nosupply_chain` | 5 / 5 / 0 / 0 | 8 / 3 | 4 / 0 / 26 | 47 / 24 | 0 | 30 | 48 | 25 | 1456 |
-| `legacy_supply_chain` | 5 / 5 / 0 / 0 | 8 / 2 | 24 / 19 / 41 | 0 / 0 | 0 | 34 | 58 | 31 | 1696 |
-| `legacy_nosupply_chain` | 3 / 3 / 0 / 2 | 7 / 2 | 8 / 0 / 43 | 0 / 0 | 0 | 30 | 53 | 26 | 1456 |
-| `props_supply_dispersed` | n/a (sin estructura inicial) | 0 | 5 / 2 / 16 | 50 / 17 | 28 | 29 | 53 | 24 | 1691 |
-| `props_nosupply_dispersed` | n/a | 0 | 4 / 0 / 15 | 42 / 17 | 0 | 25 | 46 | 21 | 1451 |
-| `legacy_supply_dispersed` | n/a | 0 | 12 / 9 / 38 | 0 / 0 | 0 | 29 | 56 | 25 | 1691 |
+Disciplina de métricas: los campos `track_*` y `outside_world_energy` valen `N/A` cuando no hay identidad seguida (nunca 0 ni atribuidos a una estructura); los contadores `global_*` son del mundo entero y se reportan aparte; enlaces (aristas) y sitios enlazados (sitios) se separan; la energía de la selección, de la familia completa (`family_energy = family_internal + family_heat + family_charge + family_bond_energy`), del mundo y del reservorio son columnas distintas; el crecimiento transitorio (máximo > inicial) se separa del sostenido (tamaño final > inicial en la selección o la familia al horizonte); las condiciones sembradas se etiquetan `designed_seed` y las no sembradas `dispersed_no_seed`.
 
-Resultados y límites: las propiedades de enlace producen diferencias observables en la trayectoria de la agrupación original y en el resto del universo —formaciones/rupturas ponderadas y reparto de carga solo aparecen con `--bond-props`; la cadena con propiedades conserva la identidad original 5/5 también sin suministro, mientras la equivalente legacy sin suministro la pierde en 2/5 con extinciones de familia; la incorporación/liberación con suministro es menor en props que en legacy (10/9 frente a 24/19) y los enlaces globales/fuera de familia también difieren; sin embargo, el tamaño máximo (8) y final (2–3) son pequeños y la estructura original se reduce en todas las condiciones con cadena. En los controles sin estructura inicial las propiedades también forman enlaces y muestran recambio, de modo que parte del cambio global no requiere estructura inicial. Las corridas son exploratorias (5 semillas, un tamaño y horizonte), no demuestran crecimiento sostenido, mantenimiento autónomo ni ventaja adaptativa.
+Medianas al horizonte 160 (5 semillas; recuentos entre paréntesis):
+
+| Condición | Raíz / familia activas | Tamaño sel. final (máx.) | Tamaño familia final (máx.) | Crecimiento sel. transitorio / sostenido | Crecimiento familia transitorio / sostenido | Inc. / lib. / transm. globales | Form. / rupt. props | Intercambios | Enlaces / sitios enlazados globales | Energía mundo / reservorio suministrado |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `props_supply_chain` | 5/5 · 5/5 | 3 (8) | 7 (9) | 5/5 · 0/5 | 5/5 · 0/5 | 10 / 9 / 19 | 46 / 25 | 68 | 32 / 57 | 1696 / 240 |
+| `props_nosupply_chain` | 5/5 · 5/5 | 3 (8) | 7 (8) | 5/5 · 0/5 | 5/5 · 0/5 | 4 / 0 / 26 | 47 / 24 | 0 | 30 / 55 | 1456 / 0 |
+| `legacy_supply_chain` | 5/5 · 5/5 | 2 (8) | 5 (8) | 5/5 · 0/5 | 5/5 · 0/5 | 24 / 19 / 41 | 0 / 0 | 0 | 34 / 65 | 1696 / 240 |
+| `legacy_nosupply_chain` | 3/5 · 3/5 | 2 (7) | 3 (7) | 4/5 · 0/5 | 4/5 · 0/5 | 8 / 0 / 43 | 0 / 0 | 0 | 30 / 56 | 1456 / 0 |
+| `props_supply_chain_isolated` | 5/5 · 5/5 | 3 (7) | 4 (7) | 0/5 · 0/5 | 0/5 · 0/5 | 6 / 8 / 0 | 1 / 5 | 42 | 3 / 5 | 1342 / 210 |
+| `props_nosupply_chain_isolated` | 5/5 · 5/5 | 4 (7) | 5 (7) | 0/5 · 0/5 | 0/5 · 0/5 | 0 / 0 / 0 | 2 / 5 | 0 | 3 / 5 | 1132 / 0 |
+| `legacy_supply_chain_isolated` | 5/5 · 5/5 | 2 (7) | 3 (7) | 0/5 · 0/5 | 0/5 · 0/5 | 9 / 13 / 4 | 0 / 0 | 0 | 3 / 6 | 1325 / 192 |
+| `props_supply_dispersed` | `N/A` (sin semilla) | `N/A` | `N/A` | `N/A` | `N/A` | 5 / 2 / 16 | 50 / 17 | 28 | 29 / 53 | 1691 / 240 |
+| `props_nosupply_dispersed` | `N/A` | `N/A` | `N/A` | `N/A` | `N/A` | 4 / 0 / 15 | 42 / 17 | 0 | 25 / 46 | 1451 / 0 |
+| `legacy_supply_dispersed` | `N/A` | `N/A` | `N/A` | `N/A` | `N/A` | 12 / 9 / 38 | 0 / 0 | 0 | 29 / 56 | 1691 / 240 |
+
+Resultados y límites: con propiedades la raíz y la familia sobreviven 5/5 a los tres horizontes, con o sin suministro; legacy sin suministro pierde la raíz en 2/5 y extingue la familia en 2/5 al horizonte 160. Sin embargo, **ninguna** condición muestra crecimiento sostenido (0/5 en selección y familia en todos los grupos; el máximo transitorio es 8–9 en selección/familia con materia libre y 7 en aislados). La familia conserva 3–7 sitios mientras la selección/raíz baja a 2–4: mirar solo la raíz confunde fragmentación con extinción, y mirar solo totales globales atribuye al experimento eventos de todo el mundo. Con materia libre, las propiedades muestran formaciones/rupturas ponderadas e intercambios de carga (68 con suministro) que no existen en legacy; los controles sin estructura inicial también forman enlaces y muestran recambio, de modo que parte del cambio global no requiere semilla. Los controles aislados retienen 4–5 sitios de familia sin crecimiento (0/5) y el suministro dirigido entrega 210–240 unidades según condición, con el mismo presupuesto configurado. Las cifras son exploratorias (5 semillas, un tamaño, tres horizontes anidados) y no demuestran mantenimiento autónomo, crecimiento sostenido, adaptación ni vida.
+
+### Auditoría del “encogimiento” de estructuras sembradas
+
+```sh
+python3 experiments/audit_shrinkage.py --binary build-linux/life-sim \
+  --output experiments/results/audit_shrinkage.csv \
+  --summary experiments/results/audit_shrinkage_summary.csv --seeds 1 2 3 4 5 --steps 160
+```
+
+20 condiciones × 5 semillas = 100 corridas con `--check`, tracker y hash idéntico con/sin tracker 100/100. Mundo 24×24 periódico, calor 4, sin transporte/difusión/reacciones libres, cadena sembrada de 7 C; condiciones congeladas (sin enlaces), química sola (sin enlaces), enlaces solos legacy/props, y química completa legacy / props (control duro) / props+contabilidad exacta (`--bond-accounting`), con/sin materia libre (densidad 0/250) y con/sin suministro dirigido finito (240 unidades en el centro). Resultados y medianas finales (5 semillas; resumen en `experiments/results/audit_shrinkage_summary.csv`):
+
+| Condición | Tamaño raíz final | Tamaño familia final | Raíz activa | Inc. / lib. / transm. globales | Enlaces / sitios enlazados globales |
+|---|---:|---:|---:|---:|---:|
+| `frozen_seed` / `frozen_seed_with_matter` | 7 | 7 | 5/5 | 0 / 0 / 0 | 6 / 7 |
+| `chem_only_no_matter` / `chem_only_matter_nosupply` | 7 | 7 | 5/5 | 0 / 0 / 6 | 6 / 7 |
+| `chem_only_matter_finite_supply` | 7 | 7 | 5/5 | 4 / 0 / 6 | 6 / 7 |
+| `chem_props_only_no_matter` / `chem_props_only_matter_finite_supply` | 7 | 7 | 5/5 | 0–5 / 0 / 6 | 6 / 7 |
+| `bonds_props_only_no_matter` / `bonds_props_only_matter` | 3 | 5 | 5/5 · 4/5 | 0 / 0 / 0 | 3 / 5 · 32 / 55 |
+| `bonds_legacy_only_matter` | 3 | 7 | 4/5 | 0 / 0 / 0 | 34 / 65 |
+| `full_props_matter_nosupply` | 3 | 7 | 5/5 | 4 / 0 / 26 | 30 / 55 |
+| `full_props_matter_finite_supply` | 3 | 7 | 5/5 | 10 / 9 / 19 | 32 / 57 |
+| `full_accounted_matter_nosupply` | 3 | 6 | 5/5 | 6 / 0 / 33 | 29 / 52 |
+| `full_accounted_matter_finite_supply` | 4 | 6 | 4/5 | 15 / 15 / 30 | 31 / 55 |
+| `full_legacy_matter_nosupply` | 2 | 3 | 3/5 | 8 / 0 / 43 | 30 / 56 |
+| `full_legacy_matter_finite_supply` | 2 | 5 | 5/5 | 24 / 19 / 41 | 34 / 65 |
+
+Lectura honesta: sin enlaces (congelada o química sola) el tamaño de la raíz y de la familia permanece en 7 aunque cambie la composición/masa de la familia; con dinámica de enlaces la **identidad/raíz** se fragmenta hasta mediana 3–4 porque el tracker sigue un componente principal, mientras la familia suele conservar 5–7 sitios y el mundo global mantiene 30–65 sitios enlazados. No es extinción ni “encogimiento” de toda la estructura, y los eventos globales (incorporación/liberación/transmutación) ocurren también fuera de la familia. La contabilidad exacta restaura intercambios (33/30 frente a 26/19 con control duro) y conserva la energía sin cambiar el cuadro de fragmentación. Los controles aislados con suministro (`full_props_no_matter_supply`, `full_accounted_no_matter_supply`) muestran recambio y cierta fragmentación con solo 5 sitios enlazados globales; los controles sin materia libre no tienen química global si no hay suministro. Resultado negativo registrado: ninguna variante produce crecimiento sostenido ni evita la pérdida de la identidad original al fragmentarse.
+
+### Química estructural dependiente del contexto: prototipo comparativo
+
+`experiments/prototype_context_chem.py` compara cinco variantes sobre una rejilla periódica 10×10 con densidad 400, calor, carga, cadena sembrada y enlaces dependientes de componentes (5 variantes × 10 semillas, 800 pasos; 50 corridas): `uniform` (química estructural legacy), `props_hard_share` (control duro de energía de enlace + reparto de carga actual), `accounted_share` (contabiliza exactamente la diferencia de energía de enlace incidente en calor local), `catalyzed_accounted_share` (añade puerta catalítica por tipo vecino) y `accounted_weighted_share` (umbral de reparto = peso del enlace). Cada operación aceptada audita energía total, valencia, compatibilidad y simetría. Resultados en `experiments/results/prototype_context_chem.csv`: **0 violaciones** en las 50 corridas (conservación, valencia e incompatibilidad). Medianas por variante: uniforme 2,0 inc. / 1,5 lib. / 58,5 transm.; control duro 4,5 / 3,5 / 9,5 con 44 rechazos por puerta energética; contabilidad exacta 4,5 / 3,5 / 57,5 con 0 rechazos por esa puerta; catalítica 2,0 / 1,5 / 0 con 117,5 rechazos por catálisis; ponderada 6,5 / 6,0 / 57,0 con 444 intercambios. La contabilidad exacta conserva energía y restaura la actividad sin crear energía; la puerta catalítica sobre-restringe y el reparto ponderado añade eventos sin mejorar la varianza, por lo que se implementó solo la contabilidad exacta como fase opcional 15 (`--bond-accounting`), conservando el control duro de `--bond-props` como referencia.
 
 ### Perfilado del rastreador
 
