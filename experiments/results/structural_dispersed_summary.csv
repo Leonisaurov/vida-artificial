@@ -1,0 +1,7 @@
+condition,size,n,groups_median,largest_median,bonds_median,bonded_sites_median,structural_copies_median,structural_copies_mean,structural_copies_max,runs_with_copies
+default,24,10,87.0,4.5,105.0,191.5,0.0,0,0,0
+default,48,10,360.0,5.0,429.5,788.5,0.0,0,0,0
+default,96,10,1443.0,6.0,1714.5,3158.5,0.0,0,0,0
+structural_copy,24,10,91.5,4.0,112.0,205.5,13.5,14.3,22,10
+structural_copy,48,10,369.5,5.0,438.0,804.5,54.5,55.4,71,10
+structural_copy,96,10,1461.5,6.0,1731.5,3193.0,222.5,223.6,253,10

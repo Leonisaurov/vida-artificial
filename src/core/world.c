@@ -463,10 +463,15 @@ static void structural_copy_phase(LifeWorld *w) {
             bool can = true;
             for (size_t m = 0; m < tail && can; ++m) {
                 size_t a = w->queue[m];
+                LifeSite tpl = w->sites[a];
+                /* Reject templates whose bonds wrap across a periodic edge:
+                   the rigid translation below uses non-wrapping coordinates. */
+                if (((tpl.bonds & LIFE_E) && a % ww == ww - 1) ||
+                    ((tpl.bonds & LIFE_S) && a / ww == wh - 1)) { can = false; break; }
                 int tx = (int)(a % ww) + dx, ty = (int)(a / ww) + dy;
                 if (tx < 0 || ty < 0 || tx >= (int)ww || ty >= (int)wh) { can = false; break; }
                 size_t ti = (size_t)ty * ww + (size_t)tx;
-                LifeSite ts = w->sites[ti], tpl = w->sites[a];
+                LifeSite ts = w->sites[ti];
                 if (w->visited[ti] || ts.bonds || ts.type != tpl.type ||
                     ts.type < LIFE_A || ts.type >= LIFE_R) { can = false; break; }
                 unsigned outgoing = !!(tpl.bonds & LIFE_E) + !!(tpl.bonds & LIFE_S);

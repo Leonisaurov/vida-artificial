@@ -1,0 +1,1 @@
+tick=300 mass=1471 energy=19463 replicators=0 births=4 hash=54752db6adffa0dd balanced=yes seconds=0.047570 steps_per_second=6306.43

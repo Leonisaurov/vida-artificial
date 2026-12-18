@@ -562,6 +562,29 @@ static void test_structural_copy(void) {
     CHECK(life_validate(&a) && life_balanced(&a));
     life_world_destroy(&a);
 
+    /* A template bonded across a periodic edge cannot be copied by rigid
+       translation; it must be rejected without breaking symmetry or balance. */
+    {
+        LifeConfig pc = small(); pc.width = 14; pc.height = 8; pc.density = 0;
+        pc.heat = 0; pc.mutation = 0; pc.phases = LIFE_STRUCT_COPY; pc.boundary = LIFE_PERIODIC;
+        LifeWorld wrap = {0};
+        CHECK(life_world_create(&wrap, &pc, 11));
+        const size_t ww = pc.width;
+        wrap.sites[2 * ww + 13] = (LifeSite){.heat = 5, .type = LIFE_A};
+        wrap.sites[2 * ww + 0] = (LifeSite){.heat = 5, .type = LIFE_B};
+        CHECK(life_try_bond(&wrap, 2 * ww + 13, LIFE_E));
+        /* South translation targets (same x, y = 4); the wrapping bond used to
+           write into a wrong linear neighbour and corrupt validation. */
+        wrap.sites[4 * ww + 13] = (LifeSite){.heat = 5, .type = LIFE_A};
+        wrap.sites[4 * ww + 0] = (LifeSite){.heat = 5, .type = LIFE_B};
+        reset_totals(&wrap);
+        CHECK(life_events_enable(&wrap, LIFE_EMASK_ALL));
+        CHECK(!run_until_copy(&wrap, 200, &ev));
+        CHECK(life_validate(&wrap) && life_balanced(&wrap));
+        CHECK(life_groups(&wrap, &g) && g.groups == 1);
+        life_world_destroy(&wrap);
+    }
+
     /* Partial mutation (500 per mil) on a 3-site chain can drop one bond. */
     bool partial = false;
     for (uint64_t seed = 0; seed < 200 && !partial; ++seed) {

@@ -20,7 +20,7 @@ La perturbación rompe enlaces existentes y conserva energía. Su selección rec
 
 ## Métricas
 
-`metrics.csv` registra balances, grupos, descendencia, mutaciones, muertes, entradas y salidas. `exposure_g` cuenta visitas de progenitores con gen g y `offspring_g` cuenta sus descendientes. La tasa correspondiente se obtiene dividiendo descendencia por exposición cuando esta es positiva.
+`metrics.csv` registra balances, grupos, descendencia, mutaciones, muertes, entradas y salidas. `exposure_g` cuenta visitas de progenitores con gen g y `offspring_g` cuenta sus descendientes. La tasa correspondiente se obtiene dividiendo descendencia por exposición cuando esta es positiva. La columna `structural_copies` cuenta eventos `STRUCT_COPY` aceptados cuando la fase experimental de copia estructural está activa (0 en el resto de mundos).
 
 `tracking.csv` identifica grupos por enlaces. Entre muestras se compara el conjunto de pares sitio-tipo. Una coincidencia con Jaccard ≥ 0,5 puede conservar identidad mediante emparejamiento voraz uno a uno. Se registran candidatos a separación y fusión, edad máxima en muestras y similitud media de coincidencias. Los empates se resuelven de manera determinista.
 
@@ -34,9 +34,9 @@ En el lote original de cinco semillas, el modo disperso terminó con 344 a 380 g
 
 El control con flujo 16 y mutación 500 por mil produjo entre 0 y 14 nacimientos y entre 0 y 5 mutaciones por corrida. Algunas poblaciones se extinguieron. El control con el mismo flujo y sin mutación produjo entre 0 y 37 nacimientos. Las diferencias entre estas pocas trayectorias no permiten concluir una ventaja adaptativa.
 
-Se amplió el lote a diez semillas (`experiments/results/reference10`, 90 corridas con `--check`, todas balanceadas). En ese lote el control con flujo 16 y mutación 500 produjo entre 0 y 23 nacimientos (mediana 1, 24 mutaciones en total) y se extinguió en 8 de 10 corridas; el mismo control sin mutación produjo entre 0 y 42 nacimientos (mediana 14) y se extinguió en 3 de 10. Las tasas por gen progenitor siguen siendo muy dispersas (mediana 0,0105 para el gen 1 con mutación frente a 0,0098 sin mutación) y el tamaño de muestra sigue siendo pequeño: no se interpreta como ventaja adaptativa.
+Se amplió el lote a diez semillas (`experiments/results/reference10`, 90 corridas con `--check`) y después a veinte (`experiments/results/reference20`, 180 corridas con `--check`, todas balanceadas). En el lote de 20 semillas: el control con flujo 16 y mutación 500 produjo entre 0 y 35 nacimientos (mediana 8,5, 127 mutaciones en total) y se extinguió en 9 de 20 corridas; el mismo control sin mutación produjo entre 0 y 42 nacimientos (mediana 16) y se extinguió en 4 de 20; el control base produjo entre 0 y 33 nacimientos (mediana 13, 7 mutaciones) y el control base sin mutación entre 0 y 36 (mediana 16). Las tasas por gen progenitor siguen siendo muy dispersas (en el lote de 20, mediana 0,0129 para el gen 1 con mutación frente a 0,0108 sin mutación; el gen 3 con mutación mediana 0,0120 en 13 corridas con progenitores). El tamaño de muestra sigue siendo pequeño y no se interpreta como ventaja adaptativa.
 
-Los datos por semilla están en `experiments/results/reference` y `experiments/results/reference10`. Para repetir el lote
+Los datos por semilla están en `experiments/results/reference`, `experiments/results/reference10` y `experiments/results/reference20`. Para repetir el lote
 
 ```sh
 python3 experiments/run.py --binary build-linux/life-sim --output experiments/results/repeated --size 48 --steps 300 --every 30 --seeds 1 2 3 4 5
@@ -56,10 +56,19 @@ En el tamaño 48, las medianas de grupos fueron 360, 350 y 322 para 1, 2 y 4 sub
 ### Sensibilidad del movimiento colectivo
 
 ```sh
-python3 experiments/collective_sensitivity.py --binary build-linux/life-sim --output experiments/results/collective_sensitivity.csv --duration 120 --seeds 1 2 3 4 5 6 7 8 9 10 --sizes 24 48 96 --substeps 1 2 4
+python3 experiments/collective_sensitivity.py --binary build-linux/life-sim --output experiments/results/collective_sensitivity.csv --duration 120 --seeds 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 --sizes 24 48 96 --substeps 1 2 4 --boundaries periodic closed
 ```
 
-Compara las reglas predeterminadas (`dispersed`) con `--collective` en la misma rejilla de 3 tamaños × 3 subpasos × 10 semillas = 180 corridas, todas con `--check` y balance correcto. Resultados en `experiments/results/collective_sensitivity.csv` y su resumen `collective_sensitivity_summary.csv`. En el tamaño 48, las medianas de grupos fueron 355,5 / 350,0 / 345,0 (dispersed) frente a 353,5 / 340,5 / 339,0 (collective) para 1, 2 y 4 subpasos; las medianas del desequilibrio de orientación fueron −0,0199 / −0,0256 / −0,0015 frente a −0,00004 / 0,0124 / 0,0075. Las diferencias son pequeñas y no sistemáticas en esta muestra; el movimiento colectivo no muestra un sesgo de orientación grande ni cambia la conservación. Sigue siendo una fase experimental: no se interpreta como selección adaptativa y conviene repetir con más semillas y condiciones de borde.
+Compara las reglas predeterminadas (`dispersed`) con `--collective` en la rejilla ampliada de 2 condiciones × 2 bordes × 3 tamaños × 3 subpasos × 20 semillas = 720 corridas, todas con `--check` y balance correcto. Resultados en `experiments/results/collective_sensitivity.csv` y su resumen `collective_sensitivity_summary.csv` (columna `boundary`). En el tamaño 48, para 1, 2 y 4 subpasos:
+
+| Borde | Condición | Grupos (mediana) | Enlaces (mediana) | Desequilibrio de orientación (mediana) |
+|---|---|---:|---:|---:|
+| closed | dispersed | 341,5 / 343,0 / 329,0 | 409,5 / 409,0 / 393,5 | 0,0022 / 0,0000 / 0,0149 |
+| closed | collective | 345,5 / 341,0 / 328,0 | 412,0 / 406,0 / 392,0 | 0,0035 / 0,0192 / −0,0260 |
+| periodic | dispersed | 351,5 / 347,0 / 339,5 | 416,0 / 412,5 / 396,5 | −0,0111 / −0,0293 / −0,0141 |
+| periodic | collective | 351,5 / 340,5 / 337,0 | 421,5 / 408,5 / 403,5 | −0,0166 / 0,0156 / 0,0013 |
+
+Las diferencias siguen siendo pequeñas y no sistemáticas; el movimiento colectivo no muestra un sesgo de orientación grande ni altera la conservación. Sigue siendo una fase experimental y no se interpreta como selección adaptativa.
 
 ## Rendimiento
 
@@ -127,12 +136,41 @@ El script genera mundos válidos (formato `.life` v1) con una plantilla enlazada
 
 Las copias exactas conservan masa y energía (el calor baja una unidad por enlace formado). Con mutación 500‰ sobre una cadena de tres sitios aparecen copias exactas de tres sitios y copias mutantes de dos sitios; con 1000‰ no sobrevive ningún enlace y no se registra copia. Este mecanismo es diseñado y opcional; no altera los hashes predeterminados ni demuestra replicación espontánea.
 
-## Medición de la interfaz y regresión
-
-Los benchmarks del motor con la configuración predeterminada se repitieron tras los cambios (`benchmarks/run.py`, 9 combinaciones, 100 pasos, 3 repeticiones): los 9 hashes coinciden exactamente con `benchmarks/results/reference.csv`. En una corrida local bajo X11/Xvfb con renderizador software, 300 fotogramas forzados de la interfaz sobre el escenario disperso (48×48) tardaron 8,93 s de pared y 14,23 s de CPU de usuario antes del cambio de caché (incluye el coste de `--ui-frames` forzando dibujo en pausa; no es una medida de GPU). Tras sustituir el vaciado completo de la caché de texto por un reemplazo circular de una entrada al llenarse, tres corridas con `benchmarks/ui_frames.py` dieron 6,65 s, 8,80 s y 6,68 s de pared (10,66 s, 13,81 s y 10,65 s de CPU); la varianza de la máquina compartida es alta, así que no se afirma una ganancia numérica concluyente. El resultado queda en `experiments/results/ui_frames.csv`:
+### Mundo disperso grande con copia estructural
 
 ```sh
-python3 benchmarks/ui_frames.py --binary build-linux/life-sim --label after-eviction --output experiments/results/ui_frames.csv --frames 300
+python3 experiments/structural_dispersed.py --binary build-linux/life-sim --output experiments/results/structural_dispersed.csv --seeds 1 2 3 4 5 6 7 8 9 10 --sizes 24 48 96 --steps 300 --density 450
 ```
 
-No se dispone de una sesión gráfica con GPU real y vsync en este entorno (solo Xvfb con renderizador software), por lo que la medición en GPU real sigue pendiente. La interfaz reutiliza textura, sprites y caché de texto, dibuja solo el rango visible y no asigna memoria por sitio; en pausa espera eventos y no actualiza la textura si no cambia el estado.
+60 corridas (2 condiciones × 3 tamaños × 10 semillas) con `--check`; todas balanceadas. Resultados en `experiments/results/structural_dispersed.csv` y resumen:
+
+| Tamaño | Condición | Grupos (mediana) | Enlaces (mediana) | Copias estructurales (media por corrida) | Corridas con copias |
+|---:|---|---:|---:|---:|---:|
+| 24 | dispersed | 87,0 | 105,0 | 0 | 0/10 |
+| 24 | structural_copy | 91,5 | 112,0 | 14,3 | 10/10 |
+| 48 | dispersed | 360,0 | 429,5 | 0 | 0/10 |
+| 48 | structural_copy | 369,5 | 438,0 | 55,4 | 10/10 |
+| 96 | dispersed | 1443,0 | 1714,5 | 0 | 0/10 |
+| 96 | structural_copy | 1461,5 | 1731,5 | 223,6 | 10/10 |
+
+La fase activa produce copias en todos los mundos dispersos probados, con aumentos moderados de grupos y enlaces y sin pérdida de conservación. El número de copias crece con el tamaño del mundo. Sigue siendo un mecanismo diseñado y opcional: no se usa para afirmar emergencia espontánea. Durante estas pruebas se detectó y corrigió un caso de plantillas con enlaces que cruzan el borde periódico; ahora se rechazan en lugar de trasladarse con coordenadas lineales incorrectas (cubierto por `tests/test_life.c`).
+
+## Medición de la interfaz y regresión
+
+Los benchmarks del motor con la configuración predeterminada se repitieron tras los cambios (`benchmarks/run.py`, 9 combinaciones, 100 pasos, 3 repeticiones): los 9 hashes coinciden exactamente con `benchmarks/results/reference.csv`. En una corrida local bajo X11/Xvfb con renderizador software, 300 fotogramas forzados de la interfaz sobre el escenario disperso (48×48) tardaron 8,93 s de pared y 14,23 s de CPU de usuario antes del cambio de caché (incluye el coste de `--ui-frames` forzando dibujo en pausa; no es una medida de GPU). Tras sustituir el vaciado completo de la caché de texto por un reemplazo circular de una entrada al llenarse, tres corridas con `benchmarks/ui_frames.py` dieron 6,65 s, 8,80 s y 6,68 s de pared (10,66 s, 13,81 s y 10,65 s de CPU); la varianza de la máquina compartida es alta, así que no se afirma una ganancia numérica concluyente. El script admite medir en la sesión gráfica actual con `--no-xvfb` y driver `wayland`/`x11`; los resultados finales están en `experiments/results/ui_frames.csv`:
+
+```sh
+python3 benchmarks/ui_frames.py --binary build-linux/life-sim --label xvfb-software --output experiments/results/ui_frames.csv --frames 300
+python3 benchmarks/ui_frames.py --binary build-linux/life-sim --no-xvfb --video-driver wayland --renderer auto --label wayland-gpu-opengl --output experiments/results/ui_frames.csv --frames 120
+```
+
+Mediciones con GPU integrada AMD Radeon (sesión local, `benchmarks/ui_frames.py`, escenario `disperso`, vsync activado; `experiments/results/ui_frames.csv`):
+
+| Entorno | Driver / renderer | Fotogramas | Pared (s) | CPU usuario (s) | Pared ms/fotograma | CPU ms/fotograma |
+|---|---|---:|---:|---:|---:|---:|
+| Xvfb aislado | x11 / software | 300 | 7,30 | 11,06 | 24,35 | 37,49 |
+| Wayland real (sesión del host) | wayland / opengl | 120 | 3,02 | 0,49 | 25,13 | 5,47 |
+| X11 (XWayland) | x11 / opengl | 120 | 3,31 | 0,37 | 27,56 | 4,11 |
+| Wayland real, forzando software | wayland / software | 120 | 4,01 | 2,17 | 33,45 | 19,11 |
+
+El coste de CPU por fotograma con `opengl` en GPU integrada es ~4–5 ms frente a ~37 ms del render software en Xvfb; el tiempo de pared (~25–28 ms/fotograma) está dominado por la presentación/vsync en la sesión real. La prueba en Wayland se hizo sobre la sesión Wayland del host (GNOME, AMD Radeon), no en un compositor aislado; el smoke test de Weston headless queda en CI. La interfaz reutiliza textura, sprites y caché de texto, dibuja solo el rango visible y no asigna memoria por sitio; en pausa espera eventos y no actualiza la textura si no cambia el estado.

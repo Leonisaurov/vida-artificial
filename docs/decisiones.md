@@ -27,11 +27,9 @@ El control inicial siembra R y programa la reproducción. La descendencia observ
 
 ## Trabajo pendiente
 
-- Ejecutar Wayland real con Weston headless/CI y validar HiDPI multipantalla en hardware.
-- Medir la interfaz en GPU real con vsync; las mediciones actuales son con Xvfb y renderizador software.
-- Completar la accesibilidad con lector de pantalla y auditoría automática de contraste/foco.
-- Ampliar semillas y tamaños antes de interpretar selección adaptativa o recuperación funcional; los lotes actuales son exploratorios.
-- Probar la fase experimental de copia estructural en mundos dispersos más grandes y con más semillas para detectar dinámicas indeseadas antes de cualquier uso fuera de docencia.
+- Instalar Weston en local y validar Wayland aislado y HiDPI multipantalla; la CI ya define el smoke test headless.
+- Completar la accesibilidad con lector de pantalla y auditoría automática de foco/contraste en todas las vistas.
+- Ampliar semillas y tamaños antes de interpretar selección adaptativa o recuperación funcional como conclusiones generales; los lotes actuales son exploratorios.
 - Evaluar regiones activas y paralelismo después de medir sus costes y verificar balances.
 
 ## Referencias de partida
@@ -64,10 +62,12 @@ La conversión de sitios a píxeles utiliza una paleta de calor reutilizable. La
 | Foco de teclado | `Tab`/`Shift+Tab` recorren controles en orden visual, `Enter`/`Espacio` activan el control enfocado y `Esc` suelta el foco | Accesibilidad básica sin lector de pantalla; el foco se dibuja con un contorno claro |
 | Caché de texto | 1024 entradas con reemplazo circular al llenarse | Evita vaciar toda la caché de glifos en un fotograma |
 | Errores de control | `experiments/emergence.py` no calcula candidatos en el control programado; `summary.json` y `summary.csv` coinciden | Evita contar el control como replicación espontánea |
+| LSan X11 | `tests/lsan.supp` suprime solo la fuga externa de `libX11` (`_Xutf8TextListToTextProperty`) | Permite ejecutar X11 con LeakSanitizer y detectar fugas propias |
+| Accesibilidad automática | `tests/test_accessibility.py` verifica contraste de la paleta y presencia de foco de teclado | Evita regresiones de contraste/foco sin depender de revisión manual |
 
 ### Límites de la interfaz
 
 - El texto de SDL es respaldo si falta SDL3_ttf; no incluye escalado fino como la ruta TTF.
 - La interfaz incluye foco de teclado visible y contraste corregido para texto atenuado (`COL_DIM` ≥ 4.5:1 sobre paneles), pero no es un lector de pantalla ni una aplicación accesible completa para tecnologías de asistencia.
-- Las capturas y validación local se hicieron en X11 bajo Xvfb aislado con renderizador software y OpenGL; Wayland headless está definido en CI con Weston y SDL3_ttf, pero no se ejecutó aquí porque no hay compositor aislado instalado. HiDPI multipantalla real queda pendiente de hardware.
+- Las capturas y validación local se hicieron en X11 bajo Xvfb aislado con renderizador software y OpenGL; también se ejecutó un smoke test Wayland real no aislado sobre la sesión GNOME Wayland del host con GPU AMD Radeon. Wayland headless está definido en CI con Weston y SDL3_ttf; en local falta instalar `weston` (`sudo pacman -S --needed weston`). HiDPI multipantalla real queda pendiente de hardware.
 - El experimento de emergencia no demuestra replicación estructural espontánea con las reglas predeterminadas: los criterios y resultados negativos están en [experimentos.md](experimentos.md). La fase opcional `--structural-copy` es un mecanismo diseñado de copia por plantilla, con controles negativos separados.

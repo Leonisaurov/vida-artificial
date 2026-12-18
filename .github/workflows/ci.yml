@@ -11,7 +11,7 @@ jobs:
           sudo apt-get install -y cmake ninja-build pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxrender-dev libfreetype-dev libharfbuzz-dev libfribidi-dev weston xvfb xauth xdotool
       - name: Build SDL3
         run: |
-          git clone --depth 1 --branch release-3.2.0 https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          git clone --depth 1 --branch release-3.4.22 https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
           cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/sdl-build" -G Ninja -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl-install"
           cmake --build "$RUNNER_TEMP/sdl-build" --target install
       - name: Build SDL3_ttf
@@ -52,4 +52,12 @@ jobs:
         run: |
           cmake -S . -B build-sanitize -G Ninja -DLIFE_GRAPHICS=OFF -DLIFE_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
           cmake --build build-sanitize
-          ctest --test-dir build-sanitize --output-on-failure
+          ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-sanitize --output-on-failure
+      - name: X11 sanitizers with LSan suppression
+        run: |
+          cmake -S . -B build-san-sdl -G Ninja -DLIFE_REQUIRE_SDL=ON -DLIFE_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl-install"
+          cmake --build build-san-sdl
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/sdl-install/lib:$RUNNER_TEMP/sdl-install/lib64:${LD_LIBRARY_PATH:-}"
+          ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions="$PWD/tests/lsan.supp" \
+            xvfb-run -a -s "-screen 0 1440x900x24" build-san-sdl/life-sim \
+            --video-driver x11 --renderer software --scenario reaccion --ui-frames 3

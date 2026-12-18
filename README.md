@@ -8,7 +8,7 @@ El modo disperso estudia organización local mediante enlaces. Los grupos enlaza
 
 ## Inicio rápido en Linux
 
-Requisitos: compilador C17, CMake, Ninja (opcional), SDL3 3.2 o posterior y, para tipografía escalable, SDL3_ttf (si no está, se usa el texto básico de SDL). En Arch Linux: `base-devel cmake ninja sdl3 sdl3-ttf`. En Debian/Ubuntu: `build-essential cmake ninja-build libsdl3-dev libsdl3-ttf-dev`.
+Requisitos: compilador C17, CMake, Ninja (opcional), SDL3 3.2 o posterior (validado con 3.4.22) y, para tipografía escalable, SDL3_ttf (validado con 3.2.2; si no está, se usa el texto básico de SDL). En Arch Linux: `base-devel cmake ninja sdl3 sdl3-ttf`. En Debian/Ubuntu: `build-essential cmake ninja-build libsdl3-dev libsdl3-ttf-dev`.
 
 ```sh
 ./scripts/prepare-linux.sh
@@ -99,7 +99,7 @@ make BUILD=build-linux test
 python3 tests/test_cli.py build-linux/life-sim
 ```
 
-Pruebas incluidas: motor, generador, conservación, guardados, eventos, escenarios, movimiento colectivo, copia estructural experimental, paleta de píxeles, geometría de cámara/selección, integración CLI y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado y arranque. Con CMake se añade `x11-ui`, una prueba real bajo Xvfb con clics, selector, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados (7 pruebas en total). Para sanitizadores:
+Pruebas incluidas: motor, generador, conservación, guardados, eventos, escenarios, movimiento colectivo, copia estructural experimental, paleta de píxeles, geometría de cámara/selección, integración CLI, accesibilidad estática de contraste/foco y pruebas SDL de entrada, pausa de solo lectura, selector, foco de teclado y arranque. Con CMake se añade `x11-ui`, una prueba real bajo Xvfb con clics, selector, redimensionado, guardado + hash y reinicio si `Xvfb` y `xdotool` están instalados (8 pruebas en total). Para sanitizadores:
 
 ```sh
 cmake -S . -B build-sanitize -G Ninja -DLIFE_GRAPHICS=OFF -DLIFE_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
@@ -107,7 +107,31 @@ cmake --build build-sanitize
 ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-sanitize --output-on-failure
 ```
 
-LeakSanitizer funciona en las pruebas de motor, CLI y SDL con driver dummy. En X11 real, `detect_leaks=1` señala una fuga externa de `libX11` (`_Xutf8TextListToTextProperty`, 2×51 bytes) ajena al proyecto; para esa ejecución X11 se usa `detect_leaks=0` o una supresión de LSan.
+LeakSanitizer funciona en las pruebas de motor, CLI, accesibilidad y SDL con driver dummy. En X11 real, `detect_leaks=1` señala una fuga externa de `libX11` (`_Xutf8TextListToTextProperty`, 2×51 bytes) ajena al proyecto; el repositorio incluye `tests/lsan.supp` para suprimirla:
+
+```sh
+ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions="$PWD/tests/lsan.supp" \
+  xvfb-run -a ./build-san-sdl/life-sim --video-driver x11 --renderer software --ui-frames 3
+```
+
+### Wayland aislado en Arch Linux
+
+Para ejecutar pruebas en un compositor Wayland aislado (sin tocar la sesión de escritorio) instala Weston:
+
+```sh
+sudo pacman -S --needed weston
+```
+
+Smoke test headless (el mismo que ejecuta la CI):
+
+```sh
+export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
+weston --backend=headless-backend.so --socket=wayland-life --idle-time=0 &
+export WAYLAND_DISPLAY=wayland-life SDL_VIDEODRIVER=wayland
+./build-linux/life-sim --video-driver wayland --ui-frames 3
+```
+
+También se validó localmente el driver Wayland real sobre una sesión GNOME Wayland con GPU integrada AMD Radeon (`SDL video: wayland`, `SDL renderer: opengl`), pero esa prueba no es un compositor aislado; para Wayland aislado y HiDPI multipantalla se usa Weston headless/nested o la CI.
 
 Validación X11 aislada con Xvfb (no usa la sesión gráfica del usuario):
 
@@ -118,7 +142,7 @@ DISPLAY=:99 import -window root captura.png
 python3 tests/test_x11.py build-linux/life-sim assets/fonts
 ```
 
-Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por ejemplo Weston headless en CI, que ahora también construye SDL3_ttf para ejercer la tipografía escalable). En el entorno de desarrollo local no hay compositor Wayland aislado instalado; se validó X11 bajo Xvfb y el escalado mínimo 820×560, mientras el smoke test de Wayland queda para CI o una máquina con compositor (ver [docs/estado.md](docs/estado.md)).
+Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por ejemplo Weston headless en CI, que construye SDL3 3.4.22, SDL3_ttf y ejecuta el smoke test aislado). En este entorno no había Weston instalado; se validó X11 bajo Xvfb, el escalado mínimo 820×560 y un smoke test Wayland real sobre la sesión del host (no aislado), mientras que el Wayland aislado queda en CI o tras instalar `weston` (ver [docs/estado.md](docs/estado.md)).
 
 ## Ejecutar sin ventana
 
@@ -157,6 +181,7 @@ python3 experiments/collective_sensitivity.py --binary build-linux/life-sim --ou
 python3 experiments/structural_copy.py --binary build-linux/life-sim --output experiments/results/structural_copy --seeds 1 2 3 4 5 6 7 8 9 10 --steps 300
 python3 benchmarks/run.py --binary build-linux/life-sim --output benchmarks/results/my-machine.csv --steps 100 --repeats 3
 python3 benchmarks/ui_frames.py --binary build-linux/life-sim --output experiments/results/ui_frames.csv --frames 300
+python3 benchmarks/ui_frames.py --binary build-linux/life-sim --no-xvfb --video-driver wayland --renderer auto --output experiments/results/ui_frames_gpu.csv --frames 120
 ```
 
 `emergence.py` aplica criterios predefinidos de persistencia, mantenimiento, recambio de componentes, recuperación tras perturbación y replicación estructural independientes de la posición, separando el control programado de los mundos dispersos. `structural_copy.py` ejecuta los controles positivos y negativos de la fase experimental de copia estructural. Los resultados de referencia y su interpretación están en [docs/experimentos.md](docs/experimentos.md).
