@@ -286,8 +286,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 "root_active", "family_size", "last_active_tick",
                 "bond_energy", "family_bonds", "family_a", "family_b",
                 "family_c", "family_d", "family_charge", "family_heat",
-                "family_internal", "family_energy",
-                "family_bond_energy"} <= set(treader.fieldnames)
+                "family_internal", "family_energy", "family_bond_energy",
+                "root_size", "root_bonds", "root_cycles", "root_a", "root_b",
+                "root_c", "root_d", "root_charge", "root_heat", "root_internal",
+                "root_energy", "root_bond_energy", "descendant_active",
+                "descendant_size", "descendant_bonds", "descendant_a",
+                "descendant_b", "descendant_c", "descendant_d",
+                "descendant_charge", "descendant_heat", "descendant_internal",
+                "descendant_energy", "descendant_bond_energy"} <= set(treader.fieldnames)
         trows = list(treader)
     assert len(trows) >= 3 and all("None" not in r for r in trows)
     assert int(trows[0]["track_id"]) == 1 and int(trows[0]["active"]) == 1
@@ -303,6 +309,18 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (int(r["family_a"]) + int(r["family_b"]) +
                 int(r["family_c"]) + int(r["family_d"]) <=
                 int(r["family_size"]))
+        root_active = int(r["root_active"])
+        assert int(r["family_active"]) == (root_active +
+                                           int(r["descendant_active"]))
+        assert int(r["family_size"]) == (int(r["root_size"]) +
+                                         int(r["descendant_size"]))
+        assert int(r["family_energy"]) == (int(r["root_energy"]) +
+                                           int(r["descendant_energy"]))
+        assert int(r["descendant_size"]) <= int(r["family_size"])
+        if not root_active:
+            assert int(r["root_size"]) == 0 and int(r["root_energy"]) == 0
+        if int(r["track_id"]) != 1:
+            assert int(r["descendant_active"]) >= 1
     with tracked_metrics.open(newline="") as f:
         tracked_hash = list(csv.DictReader(f))[-1]["hash"]
     with plain_metrics.open(newline="") as f:
@@ -343,4 +361,58 @@ with tempfile.TemporaryDirectory() as tmp:
     damaged[-1] ^= 1
     state.write_bytes(damaged)
     run("--headless", "--load", state, ok=False)
+
+    # Regression: audit_shrinkage must distinguish original root, selected
+    # component (possibly a descendant), descendants and whole family.
+    import importlib.util
+    audit_path = (pathlib.Path(__file__).resolve().parent.parent /
+                  "experiments" / "audit_shrinkage.py")
+    sys.path.insert(0, str(audit_path.parent))
+    spec = importlib.util.spec_from_file_location("audit_shrinkage", audit_path)
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    def base_row(tick, **kw):
+        row = {k: "0" for k in (
+            "struct_incorporations", "struct_releases", "struct_transmutes",
+            "bond_changes", "bond_prop_formations", "bond_prop_breaks",
+            "energy_shares", "reservoir_supplied", "charge", "energy",
+            "mass", "heat", "internal", "bond_energy", "external_supply_units",
+            "bonded_sites", "groups", "largest")}
+        row.update({
+            "tick": str(tick), "track_id": "1", "active": "1", "size": "7",
+            "bonds": "6", "a": "0", "b": "0", "c": "7", "d": "0",
+            "family_active": "1", "root_active": "1", "family_size": "7",
+            "family_a": "0", "family_b": "0", "family_c": "7", "family_d": "0",
+            "root_size": "7", "root_a": "0", "root_b": "0", "root_c": "7",
+            "root_d": "0", "descendant_active": "0", "descendant_size": "0",
+            "descendant_a": "0", "descendant_b": "0", "descendant_c": "0",
+            "descendant_d": "0", "family_energy": "0", "hash": "h"})
+        row.update({k: str(v) for k, v in kw.items()})
+        return row
+    sample0 = base_row(0)
+    sample0.update({"bonds": "6", "bonded_sites": "7", "groups": "1",
+                    "largest": "7", "energy": "0"})
+    sample1 = base_row(40)
+    sample1.update({"bonds": "6", "bonded_sites": "7", "groups": "1",
+                    "largest": "7", "energy": "0"})
+    t0row = base_row(0)
+    tfrow = base_row(40, track_id=2, size=3, bonds=2, c=3,
+                     root_active=0, root_size=0, root_c=0,
+                     descendant_active=1, descendant_size=3, descendant_c=3,
+                     family_size=3, family_c=3, root_a=0, root_b=0, root_d=0,
+                     descendant_a=0, descendant_b=0, descendant_d=0,
+                     family_a=0, family_b=0, family_d=0)
+    # Mark the initial root state as a separate observation row.
+    t0row.update({"root_c": 7, "root_size": 7})
+    row = audit.summarize("x", 1, [sample0, sample1], [t0row, tfrow], 40, 0)
+    assert row["final_root_active"] == 0
+    assert row["final_root_size"] == 0 and row["final_root_mass"] == 0
+    assert row["final_selected_active"] == 1
+    assert row["final_selected_track_id"] == 2
+    assert row["final_selected_size"] == 3
+    assert row["final_descendants_active"] == 1
+    assert row["final_descendants_size"] == 3
+    assert row["final_family_size"] == 3
+    assert row["selection_is_descendant"] == 1
+    assert row["family_accounting_ok"] == 1
 print("CLI integration passed")

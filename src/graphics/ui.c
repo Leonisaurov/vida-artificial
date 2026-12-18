@@ -3702,8 +3702,8 @@ static void draw_tracker_panel(App *app, Layout *L) {
                      16.0f * s, "El seguimiento no tiene componentes activos.", 2, true, true, NULL);
         return;
     }
-    unsigned family_active = 0;
-    uint64_t family_size = 0, family_bonds = 0;
+    unsigned family_active = 0, desc_active = 0;
+    uint64_t family_size = 0, family_bonds = 0, desc_size = 0;
     uint64_t family_counts[LIFE_TYPE_COUNT] = {0};
     uint64_t family_charge = 0, family_heat = 0, family_internal = 0;
     uint64_t family_bond_energy = 0, family_energy = 0;
@@ -3719,6 +3719,10 @@ static void draw_tracker_panel(App *app, Layout *L) {
             family_internal += tr->infos[k].internal;
             family_bond_energy += tr->infos[k].bond_energy;
             family_energy += tr->infos[k].energy;
+            if (tr->infos[k].id != tr->root_id) {
+                ++desc_active;
+                desc_size += tr->infos[k].size;
+            }
         }
     bool root_active = root && root->active;
     float y = area.y;
@@ -3764,6 +3768,11 @@ static void draw_tracker_panel(App *app, Layout *L) {
              cur->internal, cur->heat, cur->charge, cur->bond_energy,
              cur->energy);
     draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Energía sel.", val);
+    y += 16.0f * s;
+    snprintf(val, sizeof val, "raíz #%u %s (%u sitios) · descendientes %u comp., %" PRIu64 " sitios",
+             tr->root_id, root_active ? "activa" : "perdida",
+             root_active ? root->size : 0, desc_active, desc_size);
+    draw_stat_row(app, area.x, y, area.w, 16.0f * s, "Raíz / desc.", val);
     y += 16.0f * s;
     snprintf(val, sizeof val, "%u comp. · %" PRIu64 " sitios · %" PRIu64 " enl. (A %" PRIu64 " B %" PRIu64 " C %" PRIu64 " D %" PRIu64 ")",
              family_active, family_size, family_bonds,

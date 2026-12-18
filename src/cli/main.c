@@ -264,50 +264,98 @@ static unsigned long peak_rss_kib(void) {
     return 0;
 }
 static void track_header(FILE *f) {
-    fputs("tick,track_id,active,size,bonds,cycles,a,b,c,d,charge,heat,internal,energy,bond_energy,splits,merges,moves,family_active,primary_active,root_active,family_size,last_active_tick,family_bonds,family_a,family_b,family_c,family_d,family_charge,family_heat,family_internal,family_energy,family_bond_energy\n", f);
+    fputs("tick,track_id,active,size,bonds,cycles,a,b,c,d,charge,heat,internal,energy,bond_energy,splits,merges,moves,family_active,primary_active,root_active,family_size,last_active_tick,family_bonds,family_a,family_b,family_c,family_d,family_charge,family_heat,family_internal,family_energy,family_bond_energy,"
+          "root_size,root_bonds,root_cycles,root_a,root_b,root_c,root_d,root_charge,root_heat,root_internal,root_energy,root_bond_energy,"
+          "descendant_active,descendant_size,descendant_bonds,descendant_a,descendant_b,descendant_c,descendant_d,descendant_charge,descendant_heat,descendant_internal,descendant_energy,descendant_bond_energy\n", f);
 }
 static bool track_sample(FILE *f, const LifeTracker *tr, const LifeWorld *w) {
     const LifeTrackInfo *cur = life_tracker_current(tr);
     const LifeTrackInfo *prim = tr->primary_id ? life_tracker_info(tr, tr->primary_id) : NULL;
     const LifeTrackInfo *root = life_tracker_info(tr, tr->root_id);
+    bool root_active = root && root->active;
     unsigned family_active = 0;
     uint64_t family_size = 0, family_bonds = 0;
     uint64_t family_counts[LIFE_TYPE_COUNT] = {0};
     uint64_t family_charge = 0, family_heat = 0, family_internal = 0;
     uint64_t family_energy = 0, family_bond_energy = 0;
+    unsigned desc_active = 0;
+    uint64_t desc_size = 0, desc_bonds = 0;
+    uint64_t desc_counts[LIFE_TYPE_COUNT] = {0};
+    uint64_t desc_charge = 0, desc_heat = 0, desc_internal = 0;
+    uint64_t desc_energy = 0, desc_bond_energy = 0;
     for (size_t k = 0; k < tr->info_count; ++k) {
-        if (tr->infos[k].active && tr->infos[k].family) {
-            ++family_active;
-            family_size += tr->infos[k].size;
-            family_bonds += tr->infos[k].bonds;
+        const LifeTrackInfo *info = &tr->infos[k];
+        if (!info->active || !info->family) continue;
+        ++family_active;
+        family_size += info->size;
+        family_bonds += info->bonds;
+        for (unsigned t = 0; t < LIFE_TYPE_COUNT; ++t)
+            family_counts[t] += info->counts[t];
+        family_charge += info->charge;
+        family_heat += info->heat;
+        family_internal += info->internal;
+        family_energy += info->energy;
+        family_bond_energy += info->bond_energy;
+        if (info->id != tr->root_id) {
+            ++desc_active;
+            desc_size += info->size;
+            desc_bonds += info->bonds;
             for (unsigned t = 0; t < LIFE_TYPE_COUNT; ++t)
-                family_counts[t] += tr->infos[k].counts[t];
-            family_charge += tr->infos[k].charge;
-            family_heat += tr->infos[k].heat;
-            family_internal += tr->infos[k].internal;
-            family_energy += tr->infos[k].energy;
-            family_bond_energy += tr->infos[k].bond_energy;
+                desc_counts[t] += info->counts[t];
+            desc_charge += info->charge;
+            desc_heat += info->heat;
+            desc_internal += info->internal;
+            desc_energy += info->energy;
+            desc_bond_energy += info->bond_energy;
         }
     }
-    int root_active = root && root->active;
+    uint32_t root_size = 0, root_bonds = 0, root_cycles = 0;
+    uint32_t root_counts[LIFE_TYPE_COUNT] = {0};
+    uint64_t root_charge = 0, root_heat = 0, root_internal = 0;
+    uint64_t root_energy = 0, root_bond_energy = 0;
+    if (root_active) {
+        root_size = root->size; root_bonds = root->bonds; root_cycles = root->cycles;
+        for (unsigned t = 0; t < LIFE_TYPE_COUNT; ++t)
+            root_counts[t] = root->counts[t];
+        root_charge = root->charge; root_heat = root->heat;
+        root_internal = root->internal; root_energy = root->energy;
+        root_bond_energy = root->bond_energy;
+    }
+    int root_flag = root_active ? 1 : 0;
     if (cur) {
-        return fprintf(f, "%" PRIu64 ",%u,%d,%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+        return fprintf(f, "%" PRIu64 ",%u,%d,%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ","
+            "%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ","
+            "%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
             w->history.tick, cur->id, cur->active, cur->size, cur->bonds, cur->cycles,
             cur->counts[LIFE_A], cur->counts[LIFE_B], cur->counts[LIFE_C], cur->counts[LIFE_D],
             cur->charge, cur->heat, cur->internal, cur->energy, cur->bond_energy,
             cur->splits, cur->merges, cur->moves, family_active,
-            prim && prim->active, root_active, family_size,
+            prim && prim->active, root_flag, family_size,
             tr->last_active_tick,
             family_bonds, family_counts[LIFE_A], family_counts[LIFE_B],
             family_counts[LIFE_C], family_counts[LIFE_D], family_charge,
-            family_heat, family_internal, family_energy, family_bond_energy) >= 0;
+            family_heat, family_internal, family_energy, family_bond_energy,
+            root_size, root_bonds, root_cycles, root_counts[LIFE_A], root_counts[LIFE_B],
+            root_counts[LIFE_C], root_counts[LIFE_D], root_charge, root_heat,
+            root_internal, root_energy, root_bond_energy,
+            desc_active, desc_size, desc_bonds, desc_counts[LIFE_A], desc_counts[LIFE_B],
+            desc_counts[LIFE_C], desc_counts[LIFE_D], desc_charge, desc_heat,
+            desc_internal, desc_energy, desc_bond_energy) >= 0;
     }
-    return fprintf(f, "%" PRIu64 ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,%u,0,%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
-                   w->history.tick, family_active, root_active, family_size,
+    return fprintf(f, "%" PRIu64 ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,%u,0,%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ","
+                   "%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ","
+                   "%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+                   w->history.tick, family_active, root_flag, family_size,
                    tr->last_active_tick,
                    family_bonds, family_counts[LIFE_A], family_counts[LIFE_B],
                    family_counts[LIFE_C], family_counts[LIFE_D], family_charge,
-                   family_heat, family_internal, family_energy, family_bond_energy) >= 0;
+                   family_heat, family_internal, family_energy, family_bond_energy,
+                   root_size, root_bonds, root_cycles, root_counts[LIFE_A], root_counts[LIFE_B],
+                   root_counts[LIFE_C], root_counts[LIFE_D], root_charge, root_heat,
+                   root_internal, root_energy, root_bond_energy,
+                   desc_active, desc_size, desc_bonds, desc_counts[LIFE_A], desc_counts[LIFE_B],
+                   desc_counts[LIFE_C], desc_counts[LIFE_D], desc_charge, desc_heat,
+                   desc_internal, desc_energy, desc_bond_energy) >= 0;
 }
 int main(int argc, char **argv) {
     LifeConfig c=life_default_config();

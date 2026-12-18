@@ -14,8 +14,9 @@ observed:
   incident-bond-energy accounting (``--bond-accounting``), with and without
   free matter, and with/without finite targeted supply.
 
-For every run we report root (primary tracked component), family (all active
-descendants), mass, composition, global bonds/bonded sites, global event
+For every run we report the original root identity (id 1), the currently
+selected component (which may be a descendant), active descendants, the whole
+active family, mass, composition, global bonds/bonded sites, global event
 counters and the charge reservoir ledger.  Global structural events are kept
 separate from tracked observations: the engine counters are world-global and
 are never attributed to the seeded structure.  Results are descriptive.
@@ -66,9 +67,23 @@ CONDITIONS = (
 )
 
 
-def tracked_mass(row):
+def selected_mass(row):
+    if not int(row["active"]):
+        return 0
     return (int(row["a"]) + int(row["b"]) + 2 * int(row["c"]) +
             2 * int(row["d"]))
+
+
+def root_mass(row):
+    if not int(row["root_active"]):
+        return 0
+    return (int(row["root_a"]) + int(row["root_b"]) +
+            2 * int(row["root_c"]) + 2 * int(row["root_d"]))
+
+
+def descendant_mass(row):
+    return (int(row["descendant_a"]) + int(row["descendant_b"]) +
+            2 * int(row["descendant_c"]) + 2 * int(row["descendant_d"]))
 
 
 def family_mass(row):
@@ -81,8 +96,11 @@ def summarize(name, seed, samples, tracked, steps, supply):
     t0, tf = tracked[0], tracked[-1]
     active = [r for r in tracked if int(r["active"])]
     sizes = [int(r["size"]) for r in active] or [0]
+    root_sizes = [int(r["root_size"]) for r in tracked]
+    desc_sizes = [int(r["descendant_size"]) for r in tracked]
     fam_sizes = [int(r["family_size"]) for r in tracked]
     fam_masses = [family_mass(r) for r in tracked]
+    desc_masses = [descendant_mass(r) for r in tracked]
     comp_changes = 0
     mass_changes = 0
     prev = None
@@ -103,25 +121,52 @@ def summarize(name, seed, samples, tracked, steps, supply):
     struct_events = (int(last["struct_incorporations"]) +
                      int(last["struct_releases"]) +
                      int(last["struct_transmutes"]))
+    initial_root_mass = root_mass(t0)
+    final_root_mass = root_mass(tf)
     initial_family_mass = family_mass(t0)
     final_family_mass = family_mass(tf)
+    selected_active = int(tf["active"])
+    root_active = int(tf["root_active"])
     return {
         "condition": name, "seed": seed, "steps": steps,
         "supply": int(supply),
-        "initial_root_size": int(t0["size"]),
-        "final_root_size": int(tf["size"]),
-        "max_root_size": max(sizes), "min_root_size": min(sizes),
+        # Selected component (the tracker's current primary row). When the
+        # original identity is lost this can be an active descendant; never
+        # label it as the original root.
+        "final_selected_track_id": int(tf["track_id"]),
+        "final_selected_active": selected_active,
+        "final_selected_size": int(tf["size"]) if selected_active else 0,
+        "final_selected_mass": selected_mass(tf),
+        "max_selected_size": max(sizes), "min_selected_size": min(sizes),
+        # Original root identity (id 1). Inactive => size/mass 0.
+        "initial_root_size": int(t0["root_size"]),
+        "final_root_size": int(tf["root_size"]),
+        "max_root_size": max(root_sizes), "min_root_size": min(root_sizes),
+        "final_root_active": root_active,
+        "root_lost_tick": next((int(r["tick"]) for r in tracked
+                                if int(r["root_active"]) == 0), 0),
+        "initial_root_mass": initial_root_mass,
+        "final_root_mass": final_root_mass,
+        # Descendants = active family members other than the original root.
+        "final_descendants_active": int(tf["descendant_active"]),
+        "final_descendants_size": int(tf["descendant_size"]),
+        "final_descendants_mass": descendant_mass(tf),
+        "max_descendants_size": max(desc_sizes),
+        "max_descendants_mass": max(desc_masses),
+        # Whole family = active root + active descendants.
         "final_family_size": int(tf["family_size"]),
         "max_family_size": max(fam_sizes),
         "final_family_active": int(tf["family_active"]),
-        "final_root_active": int(tf["root_active"]),
-        "root_lost_tick": next((int(r["tick"]) for r in tracked
-                                if int(r["root_active"]) == 0), 0),
-        "initial_root_mass": tracked_mass(t0),
-        "final_root_mass": tracked_mass(tf),
         "final_family_mass": final_family_mass,
         "family_mass_change": final_family_mass - initial_family_mass,
         "max_family_mass": max(fam_masses),
+        "selection_is_descendant": int(
+            selected_active and int(tf["track_id"]) != int(t0["track_id"])),
+        "family_accounting_ok": int(
+            int(tf["family_size"]) ==
+            int(tf["root_size"]) + int(tf["descendant_size"]) and
+            int(tf["family_active"]) ==
+            root_active + int(tf["descendant_active"])),
         "family_composition_change_ticks": comp_changes,
         "family_mass_change_ticks": mass_changes,
         "final_family_a": int(tf["family_a"]),

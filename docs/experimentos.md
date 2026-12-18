@@ -112,24 +112,32 @@ python3 experiments/audit_shrinkage.py --binary build-linux/life-sim \
   --summary experiments/results/audit_shrinkage_summary.csv --seeds 1 2 3 4 5 --steps 160
 ```
 
-20 condiciones × 5 semillas = 100 corridas con `--check`, tracker y hash idéntico con/sin tracker 100/100. Mundo 24×24 periódico, calor 4, sin transporte/difusión/reacciones libres, cadena sembrada de 7 C; condiciones congeladas (sin enlaces), química sola (sin enlaces), enlaces solos legacy/props, y química completa legacy / props (control duro) / props+contabilidad exacta (`--bond-accounting`), con/sin materia libre (densidad 0/250) y con/sin suministro dirigido finito (240 unidades en el centro). Resultados y medianas finales (5 semillas; resumen en `experiments/results/audit_shrinkage_summary.csv`):
+20 condiciones × 5 semillas = 100 corridas con `--check`, tracker y hash idéntico con/sin tracker 100/100. Mundo 24×24 periódico, calor 4, sin transporte/difusión/reacciones libres, cadena sembrada de 7 C; condiciones congeladas (sin enlaces), química sola (sin enlaces), enlaces solos legacy/props, y química completa legacy / props (control duro) / props+contabilidad exacta (`--bond-accounting`), con/sin materia libre (densidad 0/250) y con/sin suministro dirigido finito (240 unidades en el centro). Definiciones corregidas: **raíz** es solo la identidad original (id 1; 0 si se pierde); **selección** es el componente que sigue el tracker, que puede ser un descendiente; **descendientes** son los miembros activos de la familia distintos de la raíz; **familia** es raíz activa + descendientes. Resultados y medianas finales (5 semillas; resumen en `experiments/results/audit_shrinkage_summary.csv`):
 
-| Condición | Tamaño raíz final | Tamaño familia final | Raíz activa | Inc. / lib. / transm. globales | Enlaces / sitios enlazados globales |
+| Condición | Tamaño raíz final (selección si difiere) | Tamaño familia final | Raíz activa | Inc. / lib. / transm. globales | Enlaces / sitios enlazados globales |
 |---|---:|---:|---:|---:|---:|
 | `frozen_seed` / `frozen_seed_with_matter` | 7 | 7 | 5/5 | 0 / 0 / 0 | 6 / 7 |
-| `chem_only_no_matter` / `chem_only_matter_nosupply` | 7 | 7 | 5/5 | 0 / 0 / 6 | 6 / 7 |
-| `chem_only_matter_finite_supply` | 7 | 7 | 5/5 | 4 / 0 / 6 | 6 / 7 |
-| `chem_props_only_no_matter` / `chem_props_only_matter_finite_supply` | 7 | 7 | 5/5 | 0–5 / 0 / 6 | 6 / 7 |
-| `bonds_props_only_no_matter` / `bonds_props_only_matter` | 3 | 5 | 5/5 · 4/5 | 0 / 0 / 0 | 3 / 5 · 32 / 55 |
+| `chem_only_no_matter` | 7 | 7 | 5/5 | 0 / 0 / 0 | 6 / 7 |
+| `chem_only_matter_nosupply` | 7 | 7 | 5/5 | 0 / 0 / 6 | 6 / 7 |
+| `chem_only_matter_finite_supply` | 7 | 7 | 5/5 | 4 / 4 / 6 | 6 / 7 |
+| `chem_props_only_no_matter` | 7 | 7 | 5/5 | 0 / 0 / 0 | 6 / 7 |
+| `chem_props_only_matter_finite_supply` | 7 | 7 | 5/5 | 5 / 5 / 6 | 6 / 7 |
+| `bonds_props_only_no_matter` | 3 | 5 | 5/5 | 0 / 0 / 0 | 3 / 5 |
+| `bonds_props_only_matter` | 2 (sel. 3) | 5 | 4/5 | 0 / 0 / 0 | 32 / 55 |
 | `bonds_legacy_only_matter` | 3 | 7 | 4/5 | 0 / 0 / 0 | 34 / 65 |
+| `full_props_no_matter_supply` / `full_props_no_matter_nosupply` | 3 / 4 | 4 / 5 | 5/5 | 6 / 8 / 0 · 0 / 0 / 0 | 3 / 5 |
 | `full_props_matter_nosupply` | 3 | 7 | 5/5 | 4 / 0 / 26 | 30 / 55 |
 | `full_props_matter_finite_supply` | 3 | 7 | 5/5 | 10 / 9 / 19 | 32 / 57 |
+| `full_accounted_no_matter_supply` | 3 | 4 | 5/5 | 6 / 8 / 1 | 3 / 5 |
+| `full_accounted_no_matter_nosupply` | 4 | 5 | 5/5 | 0 / 0 / 0 | 3 / 5 |
 | `full_accounted_matter_nosupply` | 3 | 6 | 5/5 | 6 / 0 / 33 | 29 / 52 |
-| `full_accounted_matter_finite_supply` | 4 | 6 | 4/5 | 15 / 15 / 30 | 31 / 55 |
+| `full_accounted_matter_finite_supply` | 2 (sel. 4) | 6 | 4/5 | 15 / 15 / 30 | 31 / 55 |
 | `full_legacy_matter_nosupply` | 2 | 3 | 3/5 | 8 / 0 / 43 | 30 / 56 |
 | `full_legacy_matter_finite_supply` | 2 | 5 | 5/5 | 24 / 19 / 41 | 34 / 65 |
 
-Lectura honesta: sin enlaces (congelada o química sola) el tamaño de la raíz y de la familia permanece en 7 aunque cambie la composición/masa de la familia; con dinámica de enlaces la **identidad/raíz** se fragmenta hasta mediana 3–4 porque el tracker sigue un componente principal, mientras la familia suele conservar 5–7 sitios y el mundo global mantiene 30–65 sitios enlazados. No es extinción ni “encogimiento” de toda la estructura, y los eventos globales (incorporación/liberación/transmutación) ocurren también fuera de la familia. La contabilidad exacta restaura intercambios (33/30 frente a 26/19 con control duro) y conserva la energía sin cambiar el cuadro de fragmentación. Los controles aislados con suministro (`full_props_no_matter_supply`, `full_accounted_no_matter_supply`) muestran recambio y cierta fragmentación con solo 5 sitios enlazados globales; los controles sin materia libre no tienen química global si no hay suministro. Resultado negativo registrado: ninguna variante produce crecimiento sostenido ni evita la pérdida de la identidad original al fragmentarse.
+Corrección de atribución registrada: antes el resumen usaba la fila seleccionada como si fuera la raíz. Ahora `final_root_*` sale de `root_*` y valen 0 si `root_active=0`; `final_selected_*` y `final_descendants_*` se reportan por separado y `selection_is_descendant` marca cuando la selección ya no es la identidad original. Los tres casos afectados quedan explícitos: `bonds_props_only_matter` semilla 2 pierde la raíz en el tick 148 (raíz final 0 sitios; selección descendiente #3 con 5 sitios; familia 5); `bonds_legacy_only_matter` semilla 4 pierde la raíz en el tick 72 (raíz 0; selección descendiente #2 con 3; dos descendientes con 5 en total; familia 5); `full_accounted_matter_finite_supply` semilla 3 pierde la raíz en el tick 51 (raíz 0; selección descendiente #3 con 4; familia 4). En los 100 casos se cumple la identidad raíz + descendientes = familia.
+
+Lectura honesta: sin enlaces (congelada o química sola) el tamaño de la raíz y de la familia permanece en 7 aunque cambie la composición/masa de la familia; con dinámica de enlaces la **identidad original** puede perderse por fragmentación (raíz activa 3/5–5/5 según condición, mediana de raíz final 2–4 cuando se pierde en algunas semillas) mientras la familia suele conservar 5–7 sitios y el mundo global mantiene 30–65 sitios enlazados. No es extinción ni “encogimiento” de toda la estructura, y los eventos globales (incorporación/liberación/transmutación) ocurren también fuera de la familia. La contabilidad exacta restaura intercambios (33/30 frente a 26/19 con control duro) y conserva la energía sin cambiar el cuadro de fragmentación. Los controles aislados con suministro (`full_props_no_matter_supply`, `full_accounted_no_matter_supply`) muestran recambio y cierta fragmentación con solo 5 sitios enlazados globales; los controles sin materia libre no tienen química global si no hay suministro. Resultado negativo registrado: ninguna variante produce crecimiento sostenido ni evita la pérdida de la identidad original al fragmentarse.
 
 ### Química estructural dependiente del contexto: prototipo comparativo
 

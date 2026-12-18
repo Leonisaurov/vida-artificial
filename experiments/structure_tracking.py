@@ -114,6 +114,20 @@ def track_invariants(tracked, label):
         prev_tick = tick
         root_active = int(row["root_active"])
         family_active = int(row["family_active"])
+        root_size = int(row["root_size"])
+        desc_active = int(row["descendant_active"])
+        desc_size = int(row["descendant_size"])
+        if root_active not in (0, 1) or int(row["root_active"]) != root_active:
+            raise RuntimeError(f"invalid root_active flag: {label}")
+        if not root_active and (root_size != 0 or int(row["root_energy"]) != 0):
+            raise RuntimeError(f"inactive root has non-zero size/energy: {label}")
+        if desc_active != family_active - root_active:
+            raise RuntimeError(f"descendant_active mismatch: {label}")
+        if desc_size != int(row["family_size"]) - root_size:
+            raise RuntimeError(f"descendant_size mismatch: {label}")
+        if int(row["family_energy"]) != (
+                int(row["root_energy"]) + int(row["descendant_energy"])):
+            raise RuntimeError(f"family/root/descendant energy mismatch: {label}")
         if int(row["active"]):
             active_rows += 1
             counts = sum(int(row[k]) for k in ("a", "b", "c", "d"))
@@ -235,9 +249,21 @@ def summarize_run(name, seed, samples, tracked, steps, disturb,
         "track_final_internal": int(final_real["internal"]),
         "track_final_energy": int(final_real["energy"]),
         "track_final_bond_energy": int(final_real["bond_energy"]),
+        # The selected row above may be an active descendant when the original
+        # root identity was lost. Root, descendant and family aggregates are
+        # reported explicitly so they are never conflated with selection.
         "track_final_root_active": final_root_active,
+        "track_final_root_size": int(final_real["root_size"]),
+        "track_final_root_energy": int(final_real["root_energy"]),
+        "track_final_descendant_active": int(final_real["descendant_active"]),
+        "track_final_descendant_size": int(final_real["descendant_size"]),
+        "track_final_descendant_energy": int(final_real["descendant_energy"]),
         "track_final_family_active": final_family_active,
         "track_final_family_size": int(final_real["family_size"]),
+        "track_final_family_energy": int(final_real["family_energy"]),
+        "track_final_selection_is_descendant": int(
+            int(final_real["active"]) and
+            int(final_real["track_id"]) != int(t0["track_id"])),
         "track_original_survived": int(original_survived),
         "track_family_persisted": int(family_persisted),
         "track_fragment_survived": int(fragment_survived),

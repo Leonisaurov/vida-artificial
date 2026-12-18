@@ -2199,6 +2199,79 @@ static void test_structure_tracking(void) {
     life_world_destroy(&w);
 }
 
+static void test_tracker_root_selection(void) {
+    /* Regression: when the original root identity is lost, the tracker's
+       selected/primary component can be an active descendant. The family
+       remains alive and the root identity must stay inactive (never
+       resurrected and never confused with the descendant). */
+    LifeConfig c = small();
+    c.width = 14; c.height = 9; c.density = 0; c.heat = 0; c.flux = 0;
+    c.mutation = 0; c.boundary = LIFE_CLOSED; c.phases = 0;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 302));
+    size_t y = 4, x0 = 2;
+    for (size_t k = 0; k < 5; ++k)
+        w.sites[y * 14 + x0 + k] = (LifeSite){.type = LIFE_C, .heat = 0};
+    for (size_t k = 0; k < 4; ++k) {
+        w.sites[y * 14 + x0 + k].bonds |= LIFE_E;
+        w.sites[y * 14 + x0 + k + 1].bonds |= LIFE_W;
+    }
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeTracker tr;
+    life_tracker_init(&tr);
+    CHECK(life_tracker_begin(&tr, &w, y * 14 + x0 + 2));
+    /* Break the middle bond: root keeps one side, a child gets the other. */
+    CHECK(life_break_bond(&w, y * 14 + x0 + 2, LIFE_W));
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    const LifeTrackInfo *root = life_tracker_info(&tr, tr.root_id);
+    const LifeTrackInfo *child = life_tracker_info(&tr, 2);
+    CHECK(root && root->active && root->id == 1);
+    CHECK(child && child->active && child->parent_id == 1 &&
+          child->root_id == 1);
+    /* Remove all bonds belonging to the root component; child persists. */
+    for (size_t k = 0; k < 5; ++k) {
+        size_t idx = y * 14 + x0 + k;
+        const LifeTrackInfo *at = life_tracker_at_site(&tr, idx);
+        if (!at || at->id != tr.root_id) continue;
+        if (w.sites[idx].bonds & LIFE_E) CHECK(life_break_bond(&w, idx, LIFE_E));
+        if (w.sites[idx].bonds & LIFE_W) CHECK(life_break_bond(&w, idx, LIFE_W));
+    }
+    ++w.history.tick;
+    uint64_t hash_before = life_hash(&w);
+    CHECK(life_tracker_advance(&tr, &w));
+    CHECK(life_hash(&w) == hash_before);
+    root = life_tracker_info(&tr, tr.root_id);
+    child = life_tracker_info(&tr, 2);
+    CHECK(root && !root->active);
+    CHECK(child && child->active && child->root_id == tr.root_id);
+    const LifeTrackInfo *cur = life_tracker_current(&tr);
+    CHECK(cur && cur->id == child->id && cur->id != tr.root_id);
+    CHECK(tr.primary_id == child->id && tr.primary_id != tr.root_id);
+    CHECK(tr.active && tr.last_active_tick == w.history.tick);
+    /* Family still contains the active child; root cannot reactivate. */
+    bool saw_child = false;
+    for (size_t k = 0; k < tr.info_count; ++k) {
+        if (tr.infos[k].id == child->id && tr.infos[k].active &&
+            tr.infos[k].family) saw_child = true;
+    }
+    CHECK(saw_child);
+    /* Now remove the remaining bonds: whole family becomes extinct. */
+    for (size_t k = 0; k < 5; ++k) {
+        size_t idx = y * 14 + x0 + k;
+        if (w.sites[idx].bonds & LIFE_E) life_break_bond(&w, idx, LIFE_E);
+        if (w.sites[idx].bonds & LIFE_W) life_break_bond(&w, idx, LIFE_W);
+    }
+    ++w.history.tick;
+    CHECK(life_tracker_advance(&tr, &w));
+    CHECK(!life_tracker_current(&tr));
+    CHECK(!tr.active);
+    CHECK(life_validate(&w));
+    life_tracker_free(&tr);
+    life_world_destroy(&w);
+}
+
 static void test_bond_props(void) {
     /* Component-dependent bonds: compatibility, weight/cost, local
        stability, strict energy accounting and charge sharing. */
@@ -2457,8 +2530,8 @@ int main(void) {
     test_open_energy(); test_compartments();
     test_external_substeps(); test_spatial_energy(); test_regions();
     test_structural_chemistry(); test_targeted_supply(); test_periodic_regions();
-    test_structural_symmetry(); test_structure_tracking(); test_bond_props();
-    test_bond_accounting();
+    test_structural_symmetry(); test_structure_tracking(); test_tracker_root_selection();
+    test_bond_props(); test_bond_accounting();
     puts("All life tests passed");
     return 0;
 }
