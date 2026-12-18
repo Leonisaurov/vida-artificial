@@ -148,7 +148,7 @@ DISPLAY=:99 import -window root captura.png
 python3 tests/test_x11.py build-linux/life-sim assets/fonts
 ```
 
-Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por ejemplo Weston headless en CI, que construye SDL3 3.4.22, SDL3_ttf y ejecuta el smoke test aislado). En este entorno no había Weston instalado; se validó X11 bajo Xvfb, el escalado mínimo 820×560 y un smoke test Wayland real sobre la sesión del host (no aislado), mientras que el Wayland aislado queda en CI o tras instalar `weston` (ver [docs/estado.md](docs/estado.md)).
+Para Wayland se usa `--video-driver wayland` en una sesión con compositor (por ejemplo Weston headless en CI, que usa SDL3 del sistema, construye SDL3_ttf y ejecuta el smoke test aislado). En este entorno se validó X11 bajo Xvfb, el escalado mínimo 820×560, Wayland real sobre la sesión del host (no aislado) y Wayland aislado con Weston headless a escalas 1 y 2 (ver [docs/estado.md](docs/estado.md)).
 
 ## Ejecutar sin ventana
 

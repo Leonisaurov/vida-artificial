@@ -28,7 +28,7 @@ Hechos comprobados: el motor conserva masa y energía con `--check`; los escenar
 | 12. Fase 7 experimental colectiva | Verificada y acotada | Movimiento colectivo opcional con colisiones y balance; sensibilidad en 720 corridas con 20 semillas y bordes periódico/cerrado |
 | 13. Correcciones y accesibilidad | Verificada | `emergence.py` coherente, pluralización, contraste ≥4.5:1 en texto atenuado, reinicio exacto tras `--load`, foco de teclado `Tab`/`Enter`, prueba X11 real y test estático `accessibility` |
 | 14. Copia estructural experimental | Verificada y acotada | Fase opcional `--structural-copy` con coste de enlaces, mutación por pérdida de enlace, rechazo de plantillas con enlaces que cruzan borde periódico y 130 corridas de controles/dispersión |
-| 15. LSan y CI | Verificada | `tests/lsan.supp` suprime la fuga externa de libX11; CI construye SDL3 3.4.22 y SDL3_ttf, ejecuta ctest, Weston headless, X11, sanitizers y LSan X11 |
+| 15. LSan y CI | Verificada | `tests/lsan.supp` suprime la fuga externa de libX11; CI usa SDL3 del sistema (Ubuntu), construye SDL3_ttf, ejecuta ctest, Weston headless aislado, X11, sanitizers y LSan X11 |
 
 ## Pruebas ejecutadas
 

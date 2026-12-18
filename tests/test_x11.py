@@ -70,19 +70,30 @@ class Client:
             [str(BINARY), "--video-driver", "x11", "--renderer", "software", *extra_args],
             cwd=cwd, env=env, stdout=self.log_out, stderr=self.log_err,
         )
-        self.wid = wait_for(self._window, timeout=8.0, message="window not found")
-        time.sleep(0.45)
-        self.width, self.height = self.geometry()
+        self.wid, self.width, self.height = wait_for(
+            self._window_ready, timeout=8.0, message="window not ready")
         self.scale = round(max(0.9, min(1.6, min(self.width / 1360.0, self.height / 860.0))) * 20.0) / 20.0
 
-    def _window(self):
+    def _window_ready(self):
         if self.proc.poll() is not None:
-            self.log_err.flush()
             raise AssertionError(f"life-sim exited early: {self.err_text()}")
-        p = subprocess.run(["xdotool", "search", "--name", "Vida artificial"],
+        p = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Vida artificial"],
                            env=self.env, text=True, capture_output=True)
         ids = [line.strip() for line in p.stdout.splitlines() if line.strip()]
-        return ids[0] if ids else None
+        if not ids:
+            return None
+        wid = ids[0]
+        p = subprocess.run(["xdotool", "getwindowgeometry", "--shell", wid],
+                           env=self.env, text=True, capture_output=True)
+        if p.returncode != 0:
+            if self.proc.poll() is not None:
+                raise AssertionError(f"life-sim exited early: {self.err_text()}")
+            return None
+        values = dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
+        if "WIDTH" not in values or "HEIGHT" not in values:
+            return None
+        time.sleep(0.35)
+        return wid, int(values["WIDTH"]), int(values["HEIGHT"])
 
     def err_text(self):
         self.log_err.flush()
