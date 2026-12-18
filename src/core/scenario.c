@@ -107,6 +107,30 @@ static const LifeScenarioInfo infos[] = {
         "Observa en Estructuras (4) las paredes enlazadas, las regiones interiores delimitadas y las zonas energéticas. La cobertura, la permeabilidad y el calor exterior se contabilizan en Detalles. La copia estructural programada no está activa por defecto para separar autoorganización de copia diseñada.",
         "Puedes activarla y ajustar densidad, calor, semilla, suministro y mecanismos en el laboratorio experimental. La conservación incluye el reservorio y el calor retirado por el sumidero.",
         20260003u, 0u, true, LIFE_SCENARIO_EXPERIMENTAL
+    },
+    {
+        "quimica-estructural",
+        "Química estructural en sitios enlazados",
+        "Tres estructuras controladas: un dímero con un componente libre que puede incorporarse (A o B + libre → C, calor +1), un dímero C con carga que puede liberar A + B a un hueco vecino, y un C enlazado que puede intercambiar tipo con un vecino libre.",
+        "Avanza paso a paso y observa los avisos de incorporación, liberación y transmutación. Los enlaces de la estructura se conservan y la masa, los átomos y la energía total no cambian.",
+        "Vista Estructuras (4) y vista Carga (5): la química estructural es una regla local diseñada y opcional, no un organismo ni replicación.",
+        71u, 0u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "topologia-periodica",
+        "Compartimentos: bandas periódicas y región delimitada",
+        "Mundo periódico con dos paredes verticales enlazadas que atraviesan todo el alto (se cierran por el borde periódico), más un anillo enlazado cerrado dentro de una banda que encierra un interior caliente.",
+        "Cambia a la vista Estructuras (4): las dos bandas que recorren el mundo son regiones periódicas, mientras que el centro del anillo es una región interior delimitada.",
+        "La clasificación distingue regiones que atraviesan el espacio periódico de regiones encerradas; usa Detalles para ver regiones y sitios periódicos/interiores.",
+        73u, 3u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "experimental-integrado-estructural",
+        "Universo experimental · integrado con química estructural",
+        "Extiende el universo integrado con química estructural en sitios enlazados y suministro dirigido uniforme dentro de la zona izquierda: las estructuras pueden incorporar, liberar e intercambiar composición sin romper sus enlaces.",
+        "Observa en Estructuras (4) las regiones periódicas e interiores, y en Actividad los sucesos de incorporación, liberación y transmutación. El suministro dirigido contabiliza intentos aceptados y rechazos dentro de la zona.",
+        "La conservación incluye el reservorio y el sumidero; la copia estructural programada sigue separada y desactivada por defecto.",
+        20260004u, 0u, true, LIFE_SCENARIO_EXPERIMENTAL
     }
 };
 
@@ -193,6 +217,27 @@ static LifeConfig scenario_config(int index) {
         c.supply_zone = LIFE_ZONE_LEFT; c.sink_zone = LIFE_SINK_RIGHT;
         c.sink_rate = 1;
         break;
+    case 13:
+        c.width = 26; c.height = 16; c.density = 0; c.heat = 0;
+        c.mutation = 0; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_EXTENDED | LIFE_STRUCT_CHEM;
+        break;
+    case 14:
+        c.width = 16; c.height = 10; c.density = 0; c.heat = 0;
+        c.mutation = 0; c.boundary = LIFE_PERIODIC;
+        c.phases = LIFE_DIFFUSION | LIFE_BONDS | LIFE_COMPARTMENTS;
+        break;
+    case 15:
+        c.width = 64; c.height = 64; c.density = 450; c.heat = 12;
+        c.mutation = 25; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_ALL | LIFE_EXTENDED | LIFE_CARRIED | LIFE_COLLECTIVE |
+                   LIFE_REORGANIZE | LIFE_COMPARTMENTS | LIFE_OPEN_ENERGY |
+                   LIFE_SPATIAL_ENERGY | LIFE_STRUCT_CHEM | LIFE_SUPPLY_TARGETED;
+        c.ext_mode = LIFE_EXT_CONSTANT; c.ext_stock = 300; c.ext_rate = 1;
+        c.ext_period = 100; c.ext_xfer = 4;
+        c.supply_zone = LIFE_ZONE_LEFT; c.sink_zone = LIFE_SINK_RIGHT;
+        c.sink_rate = 1;
+        break;
     default: break;
     }
     return c;
@@ -226,7 +271,7 @@ bool life_scenario_create(LifeWorld *w, int index) {
     if (!w || index < 0 || index >= life_scenario_count()) return false;
     LifeConfig c = scenario_config(index);
     const LifeScenarioInfo *info = &infos[index];
-    if (index == 0 || index == 5 || index == 8 || index == 9 || index == 11 || index == 12)
+    if (index == 0 || index == 5 || index == 8 || index == 9 || index == 11 || index == 12 || index == 15)
         return life_world_create(w, &c, info->seed);
     if (!begin_empty(w, &c, info->seed)) return false;
     if (index == 1) {
@@ -336,6 +381,50 @@ bool life_scenario_create(LifeWorld *w, int index) {
         set_cell(w, 19, 8, LIFE_D, 1);
         set_cell(w, 19, 7, LIFE_C, 0);
         set_cell(w, 20, 8, LIFE_A, 0);
+    } else if (index == 13) {
+        /* Incorporated, release and transmutation targets. */
+        set_cell(w, 5, 8, LIFE_A, 1);
+        set_cell(w, 6, 8, LIFE_B, 2);
+        (void)life_try_bond(w, (size_t)8 * c.width + 5, LIFE_E);
+        set_cell(w, 4, 8, LIFE_B, 3); /* free B next to bonded A */
+        set_cell(w, 5, 7, LIFE_B, 2); /* free B next to bonded B? free? */
+        /* Bonded C dimer with charge and a free empty slot for release. */
+        set_cell(w, 15, 8, LIFE_C, 2);
+        set_cell(w, 16, 8, LIFE_C, 2);
+        (void)life_try_bond(w, (size_t)8 * c.width + 15, LIFE_E);
+        w->sites[(size_t)8 * c.width + 15].charge = 1;
+        /* Bonded C with a free A neighbour for composition exchange. */
+        set_cell(w, 21, 8, LIFE_C, 2);
+        set_cell(w, 22, 8, LIFE_C, 2);
+        (void)life_try_bond(w, (size_t)8 * c.width + 21, LIFE_E);
+        set_cell(w, 21, 7, LIFE_A, 0);
+    } else if (index == 14) {
+        /* Two periodic vertical walls (columns 4 and 12) spanning all rows,
+           plus a closed 3x3 C ring enclosing a hot centre in one band. */
+        uint32_t ww = c.width, wh = c.height;
+        for (uint32_t y = 0; y < wh; ++y) {
+            set_cell(w, 4, y, LIFE_C, 2);
+            set_cell(w, 12, y, LIFE_C, 2);
+        }
+        for (uint32_t y = 0; y < wh; ++y) {
+            (void)life_try_bond(w, (size_t)y * ww + 4, LIFE_S);
+            (void)life_try_bond(w, (size_t)y * ww + 12, LIFE_S);
+        }
+        for (uint32_t y = 4; y <= 6; ++y) for (uint32_t x = 7; x <= 9; ++x) {
+            if (x != 7 && x != 9 && y != 4 && y != 6) continue;
+            set_cell(w, x, y, LIFE_C, 2);
+        }
+        for (uint32_t y = 4; y <= 6; ++y) for (uint32_t x = 7; x <= 9; ++x) {
+            if (x != 7 && x != 9 && y != 4 && y != 6) continue;
+            size_t i = (size_t)y * ww + x;
+            if (x < 9 && (y == 4 || y == 6)) (void)life_try_bond(w, i, LIFE_E);
+            if (y < 6 && (x == 7 || x == 9)) (void)life_try_bond(w, i, LIFE_S);
+        }
+        for (uint32_t y = 4; y <= 6; ++y) for (uint32_t x = 7; x <= 9; ++x) {
+            if (x == 7 || x == 9 || y == 4 || y == 6)
+                w->sites[(size_t)y * ww + x].heat = 0;
+        }
+        w->sites[(size_t)5 * ww + 8].heat = 60;
     }
     finish_totals(w);
     return w->config.mode != LIFE_CONTROL || life_validate(w);

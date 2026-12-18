@@ -43,7 +43,17 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
        /* Optional spatial energy environment (requires LIFE_OPEN_ENERGY):
           restrict reservoir supply to a spatial zone and remove accounted
           heat through a delimited heat-sink zone. */
-       LIFE_SPATIAL_ENERGY = 2048 };
+       LIFE_SPATIAL_ENERGY = 2048,
+       /* Optional structural chemistry: local rules let bonded sites
+          incorporate, release and exchange composition with free neighbours,
+          conserving mass, atoms, energy and bond-valence limits. Implies
+          LIFE_EXTENDED. */
+       LIFE_STRUCT_CHEM = 4096,
+       /* Optional supply selection inside a spatial environment: the external
+          transfer budget counts accepted transfers drawn uniformly from
+          eligible sites inside the supply zone instead of raw random attempts
+          that may fall outside the zone. Requires LIFE_SPATIAL_ENERGY. */
+       LIFE_SUPPLY_TARGETED = 8192 };
 enum { LIFE_EXT_FINITE = 0, LIFE_EXT_CONSTANT = 1, LIFE_EXT_VARIABLE = 2 };
 /* Spatial zones for experimental energy availability and accounted heat sinks. */
 enum { LIFE_ZONE_ALL = 0, LIFE_ZONE_LEFT = 1, LIFE_ZONE_RIGHT = 2,
@@ -52,7 +62,7 @@ enum { LIFE_ZONE_ALL = 0, LIFE_ZONE_LEFT = 1, LIFE_ZONE_RIGHT = 2,
        LIFE_SINK_CENTER = LIFE_ZONE_CENTER, LIFE_SINK_BORDER = LIFE_ZONE_BORDER };
 /* Region classification filled by life_groups() for inspection/visualisation. */
 enum { LIFE_REGION_NONE = 0, LIFE_REGION_EXTERIOR = 1, LIFE_REGION_INTERIOR = 2,
-       LIFE_REGION_WALL = 3 };
+       LIFE_REGION_WALL = 3, LIFE_REGION_PERIODIC = 4 };
 
 /* Instrumentation only: event log is never saved, hashed or used by rules. */
 #define LIFE_EVENT_CAPACITY 2048u
@@ -79,6 +89,12 @@ typedef enum {
     LIFE_EVENT_SUPPLY,               /* optional open: reservoir -> charge at index; amount units */
     LIFE_EVENT_RESERVOIR_INFLOW,     /* optional open: amount usable units entered reservoir */
     LIFE_EVENT_HEAT_SINK,            /* optional spatial: amount heat removed by a sink */
+    LIFE_EVENT_INCORPORATE,          /* structural chemistry: bonded site incorporates free matter;
+                                        aux = old bonded type, amount = free consumed type, other = consumed site */
+    LIFE_EVENT_RELEASE,              /* structural chemistry: bonded C releases free matter using charge;
+                                        aux = old type C, amount = free released type, other = new free site */
+    LIFE_EVENT_TRANSMUTE,            /* structural chemistry: bonded site swaps composition with a free
+                                        neighbour; aux = old site type, amount = new site type */
     LIFE_EVENT_TYPE_MAX = 32
 } LifeEventType;
 enum {
@@ -89,7 +105,8 @@ enum {
     LIFE_EMASK_EXTENDED = 1u << 8, LIFE_EMASK_REORG = 1u << 9,
     LIFE_EMASK_CARRY = 1u << 10, LIFE_EMASK_EXTERNAL = 1u << 11,
     LIFE_EMASK_SPATIAL = 1u << 12,
-    LIFE_EMASK_ALL = 0x1FFFu
+    LIFE_EMASK_STRUCTCHEM = 1u << 13,
+    LIFE_EMASK_ALL = 0x3FFFu
 };
 typedef struct {
     uint64_t seq, tick;
@@ -155,6 +172,11 @@ typedef struct {
     uint64_t reverse_charge_events, reverse_heat_events;
     uint64_t external_inflow_units, external_supply_units; /* open energy ledger */
     uint64_t heat_sink_units; /* heat removed by accounted spatial sinks */
+    /* Supply selection accounting: raw attempts and rejected reasons. */
+    uint64_t supply_attempts, supply_rejected_zone, supply_rejected_full;
+    uint64_t supply_rejected_ineligible;
+    /* Structural chemistry accepted operations. */
+    uint64_t struct_incorporations, struct_releases, struct_transmutes;
 } LifeCounters;
 typedef struct {
     uint64_t tick, births, mutations, deaths, next_id;
@@ -165,7 +187,7 @@ typedef struct {
 } LifeHistory;
 typedef struct { double transport, diffusion, chemistry, bonds, control;
                  double extended, reorganization, collective, structural_copy;
-                 double external, spatial; } LifeProfile;
+                 double external, spatial, structural_chem; } LifeProfile;
 
 typedef struct {
     LifeConfig config;
@@ -202,13 +224,16 @@ typedef struct {
     uint64_t boundary_edges;   /* edges that are not bonds with a bonded endpoint */
     /* Spatial region analysis under the compartments wall rule. Regions are
        connected components of grid sites; bonded wall components are reported
-       separately. In closed worlds exterior components touch the border; in
-       periodic worlds the largest non-wall component is the exterior analogue. */
+       separately. In closed worlds exterior components touch the border and
+       enclosed ones are interior. In periodic worlds a non-wall component that
+       crosses a periodic seam is LIFE_REGION_PERIODIC (it traverses the torus);
+       a component that does not wrap is a delimited interior. */
     uint64_t wall_blocked_edges;      /* boundary_edges actually blocking diffusion */
     uint64_t permeable_boundary_edges;/* boundary_edges left permeable by the phase */
     uint64_t interior_regions, exterior_regions;
-    uint64_t interior_sites, exterior_sites;
-    uint64_t interior_heat, exterior_heat;
+    uint64_t periodic_regions;       /* periodic components wrapping across a seam */
+    uint64_t interior_sites, exterior_sites, periodic_sites;
+    uint64_t interior_heat, exterior_heat, periodic_heat;
     uint64_t largest_interior;
 } LifeGroups;
 
@@ -224,6 +249,7 @@ bool life_zone_contains(uint32_t zone, uint32_t x, uint32_t y, uint32_t width, u
 bool life_try_bond(LifeWorld *world, size_t index, unsigned direction);
 bool life_break_bond(LifeWorld *world, size_t index, unsigned direction);
 bool life_try_reaction(LifeWorld *world, size_t index, unsigned direction);
+bool life_try_structural(LifeWorld *world, size_t index, unsigned direction);
 bool life_exchange(LifeWorld *world, size_t index, int64_t amount);
 bool life_step(LifeWorld *world, LifeProfile *profile);
 LifeTotals life_totals(const LifeWorld *world);

@@ -30,7 +30,8 @@ REGION_METRICS = (
     "groups", "cycles", "ring_groups", "branched_groups", "bonded_sites",
     "boundary_edges", "wall_blocked_edges", "permeable_boundary_edges",
     "interior_regions", "exterior_regions", "interior_sites", "exterior_sites",
-    "interior_heat", "exterior_heat", "largest_interior", "diffusion_events",
+    "periodic_regions", "periodic_sites", "interior_heat", "exterior_heat",
+    "periodic_heat", "largest_interior", "diffusion_events",
     "heat_max", "diverse_signatures", "type_changes", "bond_changes",
     "usable_chemical", "charge", "engine_events_total",
 )
@@ -41,6 +42,10 @@ ENERGY_METRICS = (
     "usable_chemical", "heat", "heat_max", "d_sites", "groups", "largest",
     "bonded_sites", "bonds", "cycles", "branched", "diverse_signatures",
     "interior_regions", "interior_sites", "largest_interior",
+    "periodic_regions", "periodic_sites", "periodic_heat",
+    "supply_attempts", "supply_rejected_zone", "supply_rejected_full",
+    "supply_rejected_ineligible", "struct_incorporations", "struct_releases",
+    "struct_transmutes", "struct_events",
     "type_changes", "bond_changes", "engine_events_total",
 )
 INTEGRATED_METRICS = (
@@ -48,8 +53,12 @@ INTEGRATED_METRICS = (
     "diverse_signatures", "d_sites", "charge", "usable_chemical", "heat",
     "heat_max", "boundary_edges", "wall_blocked_edges", "permeable_boundary_edges",
     "interior_regions", "exterior_regions", "interior_sites", "exterior_sites",
-    "interior_heat", "exterior_heat", "largest_interior", "diffusion_events",
+    "interior_heat", "exterior_heat", "periodic_heat", "periodic_regions",
+    "periodic_sites", "largest_interior", "diffusion_events",
     "reservoir", "reservoir_inflow", "reservoir_supplied", "supply_events",
+    "supply_attempts", "supply_rejected_zone", "supply_rejected_full",
+    "supply_rejected_ineligible", "struct_incorporations", "struct_releases",
+    "struct_transmutes", "struct_events",
     "heat_sink_events", "heat_sink_units", "energy_out", "structural_copies",
     "rewire_events", "carry_events", "paid_moves", "paid_move_sites",
     "type_changes", "bond_changes", "engine_events_total", "replicators", "births",
@@ -94,11 +103,53 @@ ENERGY_CONDITIONS = (
                                     "--supply-xfer", "4", "--supply-zone", "center",
                                     "--sink-zone", "border", "--sink-rate", "2"]),
 )
+# Equal-supplied-energy spatial controls: a small finite reservoir (60 units)
+# exhausted by every condition, so the total usable energy delivered is equal
+# even when zones differ or random sampling rejects out-of-zone attempts.
+SUPPLY_STOCK = "60"
+SUPPLY_CONTROLS = (
+    ("supply_random_all", ["--spatial-energy", "--reservoir", SUPPLY_STOCK,
+                           "--supply-xfer", "16", "--supply-zone", "all"]),
+    ("supply_targeted_all", ["--spatial-energy", "--supply-targeted",
+                             "--reservoir", SUPPLY_STOCK, "--supply-xfer", "16",
+                             "--supply-zone", "all"]),
+    ("supply_random_left", ["--spatial-energy", "--reservoir", SUPPLY_STOCK,
+                            "--supply-xfer", "16", "--supply-zone", "left"]),
+    ("supply_targeted_left", ["--spatial-energy", "--supply-targeted",
+                              "--reservoir", SUPPLY_STOCK, "--supply-xfer", "16",
+                              "--supply-zone", "left"]),
+    ("supply_random_center", ["--spatial-energy", "--reservoir", SUPPLY_STOCK,
+                              "--supply-xfer", "16", "--supply-zone", "center"]),
+    ("supply_targeted_center", ["--spatial-energy", "--supply-targeted",
+                                "--reservoir", SUPPLY_STOCK, "--supply-xfer", "16",
+                                "--supply-zone", "center"]),
+    ("supply_targeted_border", ["--spatial-energy", "--supply-targeted",
+                                "--reservoir", SUPPLY_STOCK, "--supply-xfer", "16",
+                                "--supply-zone", "border"]),
+    ("supply_random_left_sink_right", ["--spatial-energy", "--reservoir", SUPPLY_STOCK,
+                                       "--supply-xfer", "16", "--supply-zone", "left",
+                                       "--sink-zone", "right", "--sink-rate", "2"]),
+    ("supply_targeted_left_sink_right", ["--spatial-energy", "--supply-targeted",
+                                         "--reservoir", SUPPLY_STOCK, "--supply-xfer", "16",
+                                         "--supply-zone", "left",
+                                         "--sink-zone", "right", "--sink-rate", "2"]),
+)
+FROZEN = ["--no-transport", "--no-diffusion", "--no-reactions", "--no-bonds"]
+PERIODIC_CONDITIONS = (
+    ("periodic_chain_compartments",
+     ["--seed-structure", "chain", "--structure-size", "7", "--compartments"] + FROZEN),
+    ("periodic_ring_compartments",
+     ["--seed-structure", "ring", "--structure-size", "7", "--compartments"] + FROZEN),
+    ("periodic_ring_permeable",
+     ["--seed-structure", "ring", "--structure-size", "7"] + FROZEN),
+)
 INTEGRATED_CONDITIONS = (
     ("integrated_core", INTEGRATED_CORE),
     ("integrated_closed_mechanisms", INTEGRATED_CLOSED),
     ("integrated_uniform_supply", INTEGRATED_UNIFORM),
     ("integrated_plus_copy", INTEGRATED_CORE + ["--structural-copy"]),
+    ("integrated_structural_chem", INTEGRATED_CORE +
+     ["--structural-chem", "--supply-targeted"]),
 )
 
 
@@ -131,7 +182,8 @@ def check_energy(samples, label):
         rhs = (int(sample["charge_events"]) + int(sample["supply_events"])
                - int(sample["discharge_events"]) - int(sample["charge_bonds"])
                - int(sample["paid_move_sites"]) - int(sample["charge_reverse"])
-               - int(sample["charge_structural"]))
+               - int(sample["charge_structural"])
+               - int(sample["struct_releases"]))
         if charge != rhs:
             raise RuntimeError(f"charge identity failed: {label}")
         adjusted = (int(sample["usable_chemical"]) + int(sample["reservoir"])
@@ -147,10 +199,17 @@ def check_energy(samples, label):
         previous = adjusted
         if int(sample["heat_sink_units"]) != int(sample["energy_out"]):
             raise RuntimeError(f"unaccounted sink energy: {label}")
+        attempts = (int(sample["external_supply_units"]) +
+                    int(sample["supply_rejected_zone"]) +
+                    int(sample["supply_rejected_full"]) +
+                    int(sample["supply_rejected_ineligible"]))
+        if attempts != int(sample["supply_attempts"]):
+            raise RuntimeError(f"supply attempt accounting failed: {label}")
 
 
 def check_regions(sample, size, compartments):
-    total = int(sample["interior_sites"]) + int(sample["exterior_sites"]) + int(sample["bonded_sites"])
+    total = (int(sample["interior_sites"]) + int(sample["exterior_sites"]) +
+             int(sample["periodic_sites"]) + int(sample["bonded_sites"]))
     if compartments:
         if int(sample["wall_blocked_edges"]) != int(sample["boundary_edges"]):
             raise RuntimeError("compartment wall edge mismatch")
@@ -161,7 +220,8 @@ def check_regions(sample, size, compartments):
     else:
         if int(sample["interior_regions"]) != 0:
             raise RuntimeError("interior regions without compartments")
-        if int(sample["exterior_sites"]) != size * size:
+        if (int(sample["exterior_sites"]) + int(sample["periodic_sites"])
+                != size * size):
             raise RuntimeError("exterior without compartments must cover the world")
         if int(sample["wall_blocked_edges"]) != 0:
             raise RuntimeError("walls without compartments")
@@ -179,6 +239,11 @@ def region_summary(samples, key, compartments):
         "samples": n,
         "interior_samples": sum(1 for s in samples if int(s["interior_regions"]) > 0),
         "max_interior_regions": max(int(s["interior_regions"]) for s in samples),
+        "max_periodic_regions": max(int(s["periodic_regions"]) for s in samples),
+        "last_periodic_regions": int(samples[-1]["periodic_regions"]),
+        "last_periodic_sites": int(samples[-1]["periodic_sites"]),
+        "last_interior_sites": int(samples[-1]["interior_sites"]),
+        "last_exterior_sites": int(samples[-1]["exterior_sites"]),
         "max_largest_interior": max(int(s["largest_interior"]) for s in samples),
         "mean_interior_sites": round(statistics.mean(int(s["interior_sites"]) for s in samples), 2),
         "mean_interior_heat": round(statistics.mean(int(s["interior_heat"]) for s in samples), 2),
@@ -266,6 +331,55 @@ def main():
                 row.update({k: v for k, v in summary.items() if not k.startswith("last_")})
                 rows.append(row)
 
+        # Periodic topology controls on a 24x24 torus: open chain vs closed
+        # ring, with/without compartments.  The torus outside stays periodic.
+        for condition, extra in PERIODIC_CONDITIONS:
+            compartments = "--compartments" in extra
+            for seed in args.seeds:
+                samples, _ = run_cli(binary, root, extra, [
+                    "--width", 24, "--height", 24, "--density", 0, "--heat", 0,
+                    "--mutation", 0, "--boundary", "periodic", "--seed", seed,
+                    "--steps", 20, "--every", 10,
+                ])
+                for sample in samples:
+                    check_regions(sample, 24, compartments)
+                last = samples[-1]
+                if condition == "periodic_ring_compartments":
+                    if (int(last["periodic_regions"]) != 1 or
+                            int(last["interior_regions"]) != 1 or
+                            int(last["exterior_regions"]) != 0):
+                        raise RuntimeError(f"periodic ring topology failed: {condition}")
+                elif condition == "periodic_ring_permeable":
+                    if (int(last["periodic_regions"]) != 1 or
+                            int(last["interior_regions"]) != 0 or
+                            int(last["exterior_regions"]) != 0):
+                        raise RuntimeError(f"permeable periodic ring failed: {condition}")
+                else:
+                    if (int(last["periodic_regions"]) != 1 or
+                            int(last["interior_regions"]) != 0 or
+                            int(last["exterior_regions"]) != 0):
+                        raise RuntimeError(f"periodic chain topology failed: {condition}")
+                row = {
+                    "experiment": "periodic_topology", "condition": condition,
+                    "seed": seed, "size": 24, "steps": 20, "heat": 0,
+                    "density": 0, "compartments": int(compartments),
+                    "conservation_ok": 1, "hash": last["hash"],
+                }
+                for key in REGION_METRICS:
+                    row[key] = int(last[key])
+                row.update({
+                    "periodic_regions_last": int(last["periodic_regions"]),
+                    "periodic_sites_last": int(last["periodic_sites"]),
+                    "interior_regions_last": int(last["interior_regions"]),
+                    "exterior_regions_last": int(last["exterior_regions"]),
+                    "interior_sites_last": int(last["interior_sites"]),
+                    "exterior_sites_last": int(last["exterior_sites"]),
+                    "interior_heat_last": int(last["interior_heat"]),
+                    "exterior_heat_last": int(last["exterior_heat"]),
+                    "largest_interior_last": int(last["largest_interior"]),
+                })
+                rows.append(row)
+
         for condition, extra in ENERGY_CONDITIONS:
             for seed in args.seeds:
                 samples, _ = run_cli(binary, root, extra, [
@@ -291,6 +405,42 @@ def main():
                         int(last["reservoir_supplied"]) / int(first["reservoir"]), 4)
                         if int(first["reservoir"]) > 0 else 0.0,
                     "sink_units_total": int(last["heat_sink_units"]),
+                    "hash": last["hash"],
+                }
+                for key in ENERGY_METRICS:
+                    row[key] = int(last[key])
+                rows.append(row)
+
+        for condition, extra in SUPPLY_CONTROLS:
+            for seed in args.seeds:
+                samples, _ = run_cli(binary, root, extra, [
+                    "--width", args.energy_size, "--height", args.energy_size,
+                    "--density", args.density, "--heat", args.energy_heat,
+                    "--mutation", 25, "--boundary", "closed", "--seed", seed,
+                    "--steps", 120, "--every", 30,
+                ])
+                check_energy(samples, f"supply/{condition}/seed={seed}")
+                for sample in samples:
+                    check_regions(sample, args.energy_size, False)
+                first, last = samples[0], samples[-1]
+                if int(last["reservoir_supplied"]) != int(first["reservoir"]):
+                    raise RuntimeError(
+                        f"equal-supply control not exhausted: {condition} "
+                        f"{last['reservoir_supplied']}/{first['reservoir']}")
+                row = {
+                    "experiment": "supply_controls", "condition": condition,
+                    "seed": seed, "size": args.energy_size, "steps": 120,
+                    "heat": args.energy_heat, "density": args.density,
+                    "compartments": 0, "spatial": 1,
+                    "conservation_ok": 1, "charge_identity_ok": 1,
+                    "usable_adjusted_non_increasing": 1,
+                    "equal_supplied_units": int(last["reservoir_supplied"]),
+                    "attempts_per_supplied": round(
+                        int(last["supply_attempts"]) /
+                        max(1, int(last["reservoir_supplied"])), 4),
+                    "supplied_per_attempt": round(
+                        int(last["reservoir_supplied"]) /
+                        max(1, int(last["supply_attempts"])), 4),
                     "hash": last["hash"],
                 }
                 for key in ENERGY_METRICS:
@@ -323,6 +473,8 @@ def main():
                     "density": args.density, "compartments": int("--compartments" in extra),
                     "spatial": int("--spatial-energy" in extra),
                     "structural_copy": int("--structural-copy" in extra),
+                    "structural_chem": int("--structural-chem" in extra),
+                    "supply_targeted": int("--supply-targeted" in extra),
                     "conservation_ok": 1, "charge_identity_ok": 1,
                     "usable_adjusted_non_increasing": 1,
                     "initial_reservoir": int(first["reservoir"]),
@@ -341,6 +493,8 @@ def main():
                 ("integrated_closed_mechanisms", INTEGRATED_CLOSED),
                 ("integrated_core", INTEGRATED_CORE),
                 ("integrated_plus_copy", INTEGRATED_CORE + ["--structural-copy"]),
+                ("integrated_structural_chem", INTEGRATED_CORE +
+                 ["--structural-chem", "--supply-targeted"]),
             )
             for condition, extra in perf_specs:
                 _, stdout = run_cli(binary, root, extra, [
@@ -370,6 +524,7 @@ def main():
                     "structural_copy": cpu.get("structural_copy", 0.0),
                     "external": cpu.get("external", 0.0),
                     "spatial": cpu.get("spatial", 0.0),
+                    "structural_chem": cpu.get("structural_chem", 0.0),
                     "hash": values.get("hash", ""),
                 })
             if args.perf_output:

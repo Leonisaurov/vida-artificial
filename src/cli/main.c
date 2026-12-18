@@ -35,6 +35,8 @@ static void usage(FILE *f) {
           "  --supply-period N     unidades virtuales por bloque en modo variable (por defecto 100)\n"
           "  --supply-xfer N       intentos de transferencia por unidad virtual (por defecto 1)\n"
           "  --spatial-energy      suministro restringido a una zona y sumidero térmico contable\n"
+          "  --supply-targeted     suministro muestreado dentro de la zona (requiere --spatial-energy)\n"
+          "  --structural-chem     química estructural en sitios enlazados (implica --extended)\n"
           "  --supply-zone all|left|right|center|border  zona que recibe carga del reservorio\n"
           "  --sink-zone none|right|center|border  zona del sumidero térmico (por defecto none)\n"
           "  --sink-rate N         calor máximo retirado por unidad virtual (por defecto 0)\n"
@@ -43,6 +45,7 @@ static void usage(FILE *f) {
           "  --csv FILE --every N   métricas periódicas (también inicial/final)\n"
           "  --snapshots DIR       guardar muestras .life en un directorio existente\n"
           "  --disturb N --disturb-at T  romper hasta N enlaces antes del tick T\n"
+          "  --seed-structure NAME --structure-size N  estructura inicial controlada: ring o chain\n"
           "  --check               validar balance en cada paso\n"
           "  --profile             tiempos CPU por fase\n"
           "  --graphics-info        listar controladores SDL compilados\n"
@@ -61,7 +64,7 @@ static bool number(const char *s, uint64_t max, uint64_t *out) {
     *out=(uint64_t)v; return true;
 }
 static void csv_header(FILE *f) {
-    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites,ring_groups,tree_groups,branched_groups,max_degree,diverse_signatures,groups_size2,groups_size3,groups_size4,groups_size5,groups_size6_10,groups_size11_20,groups_size21_50,groups_size51plus,type_changes,bond_changes,charge_reverse,charge_structural,charge_to_internal,heat_to_internal,internal_to_charge,internal_to_heat,charge_to_heat,heat_to_bonds,charge_to_bonds,bond_to_heat,heat_to_structure,charge_to_structure,rewire_events,carry_events,carried_charge_units,engine_events_total,usable_chemical,boundary_edges,reservoir,reservoir_initial,reservoir_inflow,reservoir_supplied,external_inflow_units,external_supply_units,supply_events,heat_max,diffusion_events,wall_blocked_edges,permeable_boundary_edges,interior_regions,exterior_regions,interior_sites,exterior_sites,interior_heat,exterior_heat,largest_interior,heat_sink_events,heat_sink_units\n",f);
+    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites,ring_groups,tree_groups,branched_groups,max_degree,diverse_signatures,groups_size2,groups_size3,groups_size4,groups_size5,groups_size6_10,groups_size11_20,groups_size21_50,groups_size51plus,type_changes,bond_changes,charge_reverse,charge_structural,charge_to_internal,heat_to_internal,internal_to_charge,internal_to_heat,charge_to_heat,heat_to_bonds,charge_to_bonds,bond_to_heat,heat_to_structure,charge_to_structure,rewire_events,carry_events,carried_charge_units,engine_events_total,usable_chemical,boundary_edges,reservoir,reservoir_initial,reservoir_inflow,reservoir_supplied,external_inflow_units,external_supply_units,supply_events,heat_max,diffusion_events,wall_blocked_edges,permeable_boundary_edges,interior_regions,exterior_regions,interior_sites,exterior_sites,interior_heat,exterior_heat,largest_interior,heat_sink_events,heat_sink_units,periodic_regions,periodic_sites,periodic_heat,supply_attempts,supply_rejected_zone,supply_rejected_full,supply_rejected_ineligible,struct_incorporations,struct_releases,struct_transmutes,struct_events\n",f);
 }
 static uint64_t usable_chemical(const LifeWorld *w) {
     uint64_t sum = 0;
@@ -146,6 +149,15 @@ static bool sample(FILE *f, LifeWorld *w, uint8_t *prev_type, uint8_t *prev_bond
                 g.interior_sites, g.exterior_sites,
                 g.interior_heat, g.exterior_heat, g.largest_interior,
                 c.events[LIFE_EVENT_HEAT_SINK], c.heat_sink_units) < 0) return false;
+    if (fprintf(f,",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                ",%" PRIu64,
+                g.periodic_regions, g.periodic_sites, g.periodic_heat,
+                c.supply_attempts, c.supply_rejected_zone, c.supply_rejected_full,
+                c.supply_rejected_ineligible, c.struct_incorporations,
+                c.struct_releases, c.struct_transmutes,
+                c.events[LIFE_EVENT_INCORPORATE] + c.events[LIFE_EVENT_RELEASE] +
+                c.events[LIFE_EVENT_TRANSMUTE]) < 0) return false;
     return fputc('\n',f)!=EOF;
 }
 static bool snapshot(const char *dir, const LifeWorld *w) {
@@ -153,6 +165,54 @@ static bool snapshot(const char *dir, const LifeWorld *w) {
     char path[4096];
     int n=snprintf(path,sizeof path,"%s/%020" PRIu64 ".life",dir,w->history.tick);
     return n>0 && (size_t)n<sizeof path && life_save(w,path);
+}
+/* Place a controlled, bonded initial structure in an otherwise empty world.
+   Used by maintenance experiments; bonds and types are set directly so the
+   initial ledger reflects a designed condition, not an accumulated process. */
+static bool seed_structure(LifeWorld *w, const char *kind, uint64_t size) {
+    uint32_t N = (uint32_t)size;
+    uint32_t width = w->config.width, height = w->config.height;
+    if (!kind || N < 2 || N > width || N > height) return false;
+    /* World creation has no bonds, so overwriting the target cells is safe;
+       the initial ledger is recomputed after seeding. */
+    if (!strcmp(kind, "ring")) {
+        if (N < 3) return false;
+        uint32_t x0 = (width - N) / 2u, y0 = (height - N) / 2u;
+        for (uint32_t dy = 0; dy < N; ++dy) for (uint32_t dx = 0; dx < N; ++dx) {
+            if (dx != 0 && dx != N - 1 && dy != 0 && dy != N - 1) continue;
+            w->sites[(size_t)(y0 + dy) * width + x0 + dx] =
+                (LifeSite){.type = LIFE_C, .heat = 0};
+        }
+        for (uint32_t dy = 0; dy < N; ++dy) for (uint32_t dx = 0; dx < N; ++dx) {
+            if (dx != 0 && dx != N - 1 && dy != 0 && dy != N - 1) continue;
+            size_t i = (size_t)(y0 + dy) * width + x0 + dx;
+            if (dy == 0 || dy == N - 1) {
+                if (dx + 1 < N) {
+                    w->sites[i].bonds |= LIFE_E;
+                    w->sites[i + 1].bonds |= LIFE_W;
+                }
+            }
+            if (dx == 0 || dx == N - 1) {
+                if (dy + 1 < N) {
+                    w->sites[i].bonds |= LIFE_S;
+                    w->sites[i + width].bonds |= LIFE_N;
+                }
+            }
+        }
+    } else if (!strcmp(kind, "chain")) {
+        uint32_t x0 = (width - N) / 2u, y = height / 2u;
+        for (uint32_t dx = 0; dx < N; ++dx)
+            w->sites[(size_t)y * width + x0 + dx] =
+                (LifeSite){.type = LIFE_C, .heat = 0};
+        for (uint32_t dx = 0; dx < N; ++dx) {
+            LifeSite *s = &w->sites[(size_t)y * width + x0 + dx];
+            if (dx + 1 < N) s->bonds |= LIFE_E;
+            if (dx > 0) s->bonds |= LIFE_W;
+        }
+    } else {
+        return false;
+    }
+    return true;
 }
 static void disturb(LifeWorld *w, uint64_t limit) {
     uint64_t broken=0;
@@ -200,6 +260,7 @@ int main(int argc, char **argv) {
     int scenario_index=-1;
     uint64_t disturb_count=0, disturb_at=0;
     bool has_disturb=false, has_disturb_at=false;
+    const char *seed_struct=NULL; uint64_t seed_size=0;
     bool headless=false, check=false, profile=false, config_changed=false;
     bool open_energy=false, xfer_set=false, period_set=false, sink_zone_set=false;
     bool graphics_info=false, ui_options_set=false;
@@ -241,6 +302,15 @@ int main(int argc, char **argv) {
             c.phases |= LIFE_EXTENDED | LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY;
             open_energy=true; config_changed=true; continue;
         }
+        if (!strcmp(a,"--supply-targeted")) {
+            c.phases |= LIFE_EXTENDED | LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY |
+                        LIFE_SUPPLY_TARGETED;
+            open_energy=true; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--structural-chem")) {
+            c.phases |= LIFE_EXTENDED | LIFE_STRUCT_CHEM;
+            config_changed=true; continue;
+        }
         if (!strcmp(a,"--no-transport") || !strcmp(a,"--no-diffusion") ||
             !strcmp(a,"--no-reactions") || !strcmp(a,"--no-bonds")) {
             unsigned bit=!strcmp(a,"--no-transport")?LIFE_TRANSPORT:
@@ -258,6 +328,10 @@ int main(int argc, char **argv) {
             scenario=v;
             scenario_index=life_scenario_find(v);
             if (scenario_index<0) goto bad;
+        }
+        else if (!strcmp(a,"--seed-structure")) {
+            if (strcmp(v,"ring") && strcmp(v,"chain")) goto bad;
+            seed_struct=v; config_changed=true;
         }
         else if (!strcmp(a,"--video-driver")) {
             if (!strcmp(v,"auto")) video_driver=NULL;
@@ -311,6 +385,9 @@ int main(int argc, char **argv) {
         } else {
             if (!number(v,UINT64_MAX,&n)) goto bad;
             if (!strcmp(a,"--steps")) steps=n;
+            else if (!strcmp(a,"--structure-size") && n>=2 && n<=LIFE_MAX_DIM) {
+                seed_size=n; config_changed=true;
+            }
             else if (!strcmp(a,"--disturb")) { disturb_count=n; has_disturb=true; }
             else if (!strcmp(a,"--disturb-at")) { disturb_at=n; has_disturb_at=true; }
             else if (!strcmp(a,"--every") && n) every=n;
@@ -370,6 +447,12 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
     if (has_disturb != has_disturb_at) {
         fputs("--disturb requiere --disturb-at y viceversa\n",stderr); return 2;
     }
+    if (!!seed_struct != (seed_size != 0)) {
+        fputs("--seed-structure requiere --structure-size y viceversa\n",stderr); return 2;
+    }
+    if (seed_struct && c.mode == LIFE_CONTROL) {
+        fputs("--seed-structure requiere modo disperso\n",stderr); return 2;
+    }
     if (load && config_changed) {
         fputs("--load no admite cambios de configuración o semilla\n",stderr); return 2;
     }
@@ -381,6 +464,19 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
         : load ? life_load(&w,load) : life_world_create(&w,&c,seed);
     if (!created) {
         fputs("No se pudo crear o cargar el mundo\n",stderr); return 1;
+    }
+    if (seed_struct) {
+        if (!seed_structure(&w, seed_struct, seed_size)) {
+            fputs("No se pudo sembrar la estructura inicial\n",stderr); return 1;
+        }
+        LifeTotals t = life_totals(&w);
+        w.history.initial_energy = t.energy;
+        w.history.initial_mass = t.mass;
+        w.history.initial_a = t.a;
+        w.history.initial_b = t.b;
+        if (!life_validate(&w) || !life_balanced(&w)) {
+            fputs("Estructura inicial inválida\n",stderr); return 1;
+        }
     }
     int result=0;
     if ((ui_frames || ui_options_set) && headless) {
@@ -446,9 +542,10 @@ bad:    fprintf(stderr,"Argumento inválido: %s %s\n",a,v); return 2;
         " balanced=%s seconds=%.6f steps_per_second=%.2f\n",
         w.history.tick,t.mass,t.energy,t.replicators,w.history.births,life_hash(&w),
         life_balanced(&w)?"yes":"no",elapsed,elapsed>0?(double)done/elapsed:0);
-    if (profile) printf("cpu_seconds transport=%.6f diffusion=%.6f chemistry=%.6f bonds=%.6f control=%.6f extended=%.6f reorganization=%.6f collective=%.6f structural_copy=%.6f external=%.6f spatial=%.6f\n",
+    if (profile) printf("cpu_seconds transport=%.6f diffusion=%.6f chemistry=%.6f bonds=%.6f control=%.6f extended=%.6f reorganization=%.6f collective=%.6f structural_copy=%.6f external=%.6f spatial=%.6f structural_chem=%.6f\n",
         p.transport,p.diffusion,p.chemistry,p.bonds,p.control,p.extended,
-        p.reorganization,p.collective,p.structural_copy,p.external,p.spatial);
+        p.reorganization,p.collective,p.structural_copy,p.external,p.spatial,
+        p.structural_chem);
     if (profile) printf("heap_world_bytes=%" PRIu64 " rss_hwm_kib=%lu\n",
         world_heap_bytes(&w),peak_rss_kib());
 close_csv:

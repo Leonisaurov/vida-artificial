@@ -27,6 +27,8 @@ static uint32_t event_mask_for(uint8_t type) {
     case LIFE_EVENT_CARRY: return LIFE_EMASK_CARRY;
     case LIFE_EVENT_SUPPLY: case LIFE_EVENT_RESERVOIR_INFLOW: return LIFE_EMASK_EXTERNAL;
     case LIFE_EVENT_HEAT_SINK: return LIFE_EMASK_SPATIAL;
+    case LIFE_EVENT_INCORPORATE: case LIFE_EVENT_RELEASE:
+    case LIFE_EVENT_TRANSMUTE: return LIFE_EMASK_STRUCTCHEM;
     default: return 0;
     }
 }
@@ -65,11 +67,14 @@ static bool config_ok(const LifeConfig *c) {
         !(c->phases & ~(unsigned)(LIFE_ALL | LIFE_COLLECTIVE | LIFE_STRUCT_COPY |
                                   LIFE_EXTENDED | LIFE_CARRIED | LIFE_REORGANIZE |
                                   LIFE_OPEN_ENERGY | LIFE_COMPARTMENTS |
-                                  LIFE_SPATIAL_ENERGY)) &&
+                                  LIFE_SPATIAL_ENERGY | LIFE_STRUCT_CHEM |
+                                  LIFE_SUPPLY_TARGETED)) &&
         (c->mode == LIFE_DISPERSED || c->mode == LIFE_CONTROL) &&
         (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED) &&
         (!!(c->phases & LIFE_OPEN_ENERGY) <= !!(c->phases & LIFE_EXTENDED)) &&
         (!!(c->phases & LIFE_SPATIAL_ENERGY) <= !!(c->phases & LIFE_OPEN_ENERGY)) &&
+        (!!(c->phases & LIFE_STRUCT_CHEM) <= !!(c->phases & LIFE_EXTENDED)) &&
+        (!!(c->phases & LIFE_SUPPLY_TARGETED) <= !!(c->phases & LIFE_SPATIAL_ENERGY)) &&
         (c->ext_mode <= LIFE_EXT_VARIABLE) &&
         (!(c->phases & LIFE_OPEN_ENERGY) ||
          (c->ext_period >= 1 && c->ext_period <= 1000000 &&
@@ -295,6 +300,77 @@ bool life_try_reaction(LifeWorld *w, size_t i, unsigned d) {
         ++w->counters.heat_to_internal;
         ++w->counters.reverse_heat_events;
         record_event(w, LIFE_EVENT_REACTION_REVERSE, i, j, -1, 0, 1, (uint8_t)d);
+        return true;
+    }
+    return false;
+}
+/* Optional structural chemistry (LIFE_STRUCT_CHEM). Bonded sites can change
+   composition locally while preserving mass, atoms, internal+bond energy and
+   valence limits:
+   - incorporation: bonded A (or B) + adjacent free complementary B (or A)
+     -> bonded C + 1 heat (energy: 3+1 = 3+1).
+   - release: bonded C with degree <= 1 and charge > 0 -> bonded A (or B) +
+     adjacent free B (or A), consuming 1 charge (internal rises by 1).
+   - transmutation: bonded site and adjacent free chemical component exchange
+     their types when the new type supports the existing bond degree; types,
+     mass, atoms, internal energy and bonds are all preserved.
+   Only sites without an existing bond can be absorbed/released/swapped, so
+   bonded groups keep their bond graph during composition changes. */
+bool life_try_structural(LifeWorld *w, size_t i, unsigned d) {
+    if (!w || i >= w->count || !(w->config.phases & LIFE_STRUCT_CHEM))
+        return false;
+    size_t j;
+    if (!life_neighbor(w, i, d, &j)) return false;
+    LifeSite *a = &w->sites[i], *b = &w->sites[j];
+    if (!a->bonds || a->type < LIFE_A || a->type > LIFE_D ||
+        a->type == LIFE_R || b->bonds) return false;
+    if (b->type >= LIFE_TYPE_COUNT || b->type == LIFE_R) return false;
+    /* Incorporation of a complementary free component. */
+    if ((a->type == LIFE_A || a->type == LIFE_B) &&
+        (b->type == LIFE_A || b->type == LIFE_B) && a->type != b->type) {
+        if (a->heat == UINT32_MAX) return false;
+        uint8_t old = a->type;
+        uint8_t free_type = b->type;
+        if (degree(a->bonds) > life_types[LIFE_C].valence) return false;
+        a->type = LIFE_C;
+        b->type = LIFE_EMPTY;
+        ++a->heat;
+        ++w->counters.internal_to_heat;
+        ++w->counters.struct_incorporations;
+        record_event(w, LIFE_EVENT_INCORPORATE, i, j, 1, 0,
+                     (uint32_t)free_type, old);
+        return true;
+    }
+    /* Release of free complementary matter from a bonded C. */
+    if (a->type == LIFE_C && b->type == LIFE_EMPTY) {
+        if (degree(a->bonds) > life_types[LIFE_A].valence || !a->charge)
+            return false;
+        /* Orientation only selects which side of the edge receives A or B;
+           both outcomes preserve the C inventory (mass 2, a1, b1). */
+        bool split_east_west = (d == LIFE_E || d == LIFE_W);
+        uint8_t new_a = (uint8_t)(split_east_west ? LIFE_B : LIFE_A);
+        uint8_t free_type = (uint8_t)(split_east_west ? LIFE_A : LIFE_B);
+        a->type = new_a;
+        b->type = free_type;
+        --a->charge;
+        ++w->counters.charge_to_internal;
+        ++w->counters.struct_releases;
+        record_event(w, LIFE_EVENT_RELEASE, i, j, 0, 0,
+                     (uint32_t)free_type, (uint8_t)LIFE_C);
+        return true;
+    }
+    /* Composition exchange with a free chemical neighbour. */
+    if (b->type >= LIFE_A && b->type <= LIFE_D && b->type != LIFE_R &&
+        b->type != a->type &&
+        degree(a->bonds) <= life_types[b->type].valence &&
+        degree(a->bonds) <= life_types[a->type].valence) {
+        uint8_t old = a->type;
+        uint8_t fresh = b->type;
+        a->type = fresh;
+        b->type = old;
+        ++w->counters.struct_transmutes;
+        record_event(w, LIFE_EVENT_TRANSMUTE, i, j, 0, 0,
+                     (uint32_t)fresh, old);
         return true;
     }
     return false;
@@ -769,6 +845,25 @@ static void reorganization_phase(LifeWorld *w) {
         reorganization_visit(w, i);
     }
 }
+/* Optional structural chemistry phase. Each visited bonded site attempts one
+   local composition operation with a random neighbour; RNG is consumed only
+   when the phase is active, so legacy trajectories and hashes are unchanged. */
+static void structural_chem_phase(LifeWorld *w) {
+    size_t n = w->count;
+    if (!n) return;
+    size_t start = life_rng_bounded(&w->rng, (uint32_t)n);
+    bool reverse = life_rng_bounded(&w->rng, 2) != 0;
+    for (size_t k = 0; k < n; ++k) {
+        size_t i = visit_index(start, k, n, reverse);
+        if (!w->sites[i].bonds || w->sites[i].type < LIFE_A ||
+            w->sites[i].type > LIFE_D || w->sites[i].type == LIFE_R) continue;
+        if (w->config.substeps > 1 && life_rng_bounded(&w->rng, w->config.substeps))
+            continue;
+        if (life_rng_bounded(&w->rng, 8) != 0) continue;
+        unsigned d = dirs[life_rng_bounded(&w->rng, 4)];
+        (void)life_try_structural(w, i, d);
+    }
+}
 /* Distribute a per-virtual-time-unit budget across substeps: each tick gets
    the integer quotient plus one for the first `remainder` ticks of the virtual
    unit. At substeps == 1 this is exactly the original per-tick amount. */
@@ -812,16 +907,60 @@ static void external_phase(LifeWorld *w) {
     }
     uint32_t xfer = virtual_time_quota(c->ext_xfer, tick, sub);
     bool spatial = (c->phases & LIFE_SPATIAL_ENERGY) != 0;
+    bool targeted = (c->phases & LIFE_SUPPLY_TARGETED) != 0;
     for (uint32_t k = 0; k < xfer && e->reservoir > 0; ++k) {
-        size_t i = life_rng_bounded(&w->rng, (uint32_t)w->count);
-        if (spatial) {
-            uint32_t x = (uint32_t)(i % c->width), y = (uint32_t)(i / c->width);
-            if (!life_zone_contains(c->supply_zone, x, y, c->width, c->height))
-                continue;
+        ++w->counters.supply_attempts;
+        size_t i = 0;
+        if (targeted) {
+            /* Sample uniformly inside the spatial supply zone. */
+            uint32_t x = 0, y = 0, ww = c->width, wh = c->height;
+            uint32_t zone = c->supply_zone;
+            if (zone == LIFE_ZONE_LEFT) {
+                x = life_rng_bounded(&w->rng, ww / 2u);
+                y = life_rng_bounded(&w->rng, wh);
+            } else if (zone == LIFE_ZONE_RIGHT) {
+                x = ww / 2u + life_rng_bounded(&w->rng, ww - ww / 2u);
+                y = life_rng_bounded(&w->rng, wh);
+            } else if (zone == LIFE_ZONE_CENTER) {
+                uint32_t x0 = ww / 3u, x1 = ww - ww / 3u;
+                uint32_t y0 = wh / 3u, y1 = wh - wh / 3u;
+                x = x0 + life_rng_bounded(&w->rng, x1 - x0);
+                y = y0 + life_rng_bounded(&w->rng, y1 - y0);
+            } else if (zone == LIFE_ZONE_BORDER) {
+                uint32_t top_bottom = 2u * ww;
+                uint32_t side = wh > 2u ? wh - 2u : 0u;
+                uint32_t pick = life_rng_bounded(&w->rng, top_bottom + 2u * side);
+                if (pick < ww) { x = pick; y = 0; }
+                else if (pick < top_bottom) { x = pick - ww; y = wh - 1u; }
+                else {
+                    uint32_t q = pick - top_bottom;
+                    x = q < side ? 0u : ww - 1u;
+                    y = 1u + (q % (side ? side : 1u));
+                }
+            } else {
+                x = life_rng_bounded(&w->rng, ww);
+                y = life_rng_bounded(&w->rng, wh);
+            }
+            i = (size_t)y * ww + x;
+        } else {
+            i = life_rng_bounded(&w->rng, (uint32_t)w->count);
+            if (spatial) {
+                uint32_t x = (uint32_t)(i % c->width), y = (uint32_t)(i / c->width);
+                if (!life_zone_contains(c->supply_zone, x, y, c->width, c->height)) {
+                    ++w->counters.supply_rejected_zone;
+                    continue;
+                }
+            }
         }
         LifeSite *s = &w->sites[i];
-        if (!s->type || s->type == LIFE_R || s->type >= LIFE_TYPE_COUNT) continue;
-        if (s->charge >= LIFE_CHARGE_MAX) continue;
+        if (!s->type || s->type == LIFE_R || s->type >= LIFE_TYPE_COUNT) {
+            ++w->counters.supply_rejected_ineligible;
+            continue;
+        }
+        if (s->charge >= LIFE_CHARGE_MAX) {
+            ++w->counters.supply_rejected_full;
+            continue;
+        }
         ++s->charge;
         --e->reservoir;
         ++e->supplied;
@@ -895,6 +1034,14 @@ bool life_step(LifeWorld *w, LifeProfile *profile) {
         }
     }
     clock_t extra_t = clock();
+    if (w->config.phases & LIFE_STRUCT_CHEM) {
+        structural_chem_phase(w);
+        if (profile) {
+            clock_t end = clock();
+            profile->structural_chem += (double)(end - extra_t) / CLOCKS_PER_SEC;
+            extra_t = end;
+        }
+    }
     if (w->config.phases & LIFE_EXTENDED) {
         extended_phase(w);
         if (profile) {
@@ -1095,6 +1242,7 @@ typedef struct {
     uint64_t heat;
     size_t min_index;
     bool has_bond, touches_border;
+    bool x0, x1, y0, y1;
 } RegionFlood;
 
 static bool region_edge_blocked(const LifeWorld *w, size_t i, size_t j, unsigned d) {
@@ -1105,7 +1253,7 @@ static void region_flood(LifeWorld *w, size_t start, RegionFlood *out) {
     size_t head = 0, tail = 0;
     w->queue[tail++] = (uint32_t)start;
     w->visited[start] = 1;
-    *out = (RegionFlood){0, 0, start, false, false};
+    *out = (RegionFlood){0, 0, start, false, false, false, false, false, false};
     while (head < tail) {
         size_t a = w->queue[head++];
         const LifeSite *s = &w->sites[a];
@@ -1116,6 +1264,10 @@ static void region_flood(LifeWorld *w, size_t start, RegionFlood *out) {
         uint32_t y = (uint32_t)(a / w->config.width);
         if (x == 0 || y == 0 || x + 1u == w->config.width || y + 1u == w->config.height)
             out->touches_border = true;
+        if (x == 0) out->x0 = true;
+        if (x + 1u == w->config.width) out->x1 = true;
+        if (y == 0) out->y0 = true;
+        if (y + 1u == w->config.height) out->y1 = true;
         for (unsigned q = 0; q < 4; ++q) {
             unsigned d = dirs[q];
             size_t b;
@@ -1219,29 +1371,22 @@ bool life_groups(LifeWorld *w, LifeGroups *g) {
         w->region_class = malloc(w->count);
     if (w->count && !w->region_class) return false;
     if (!(w->config.phases & LIFE_COMPARTMENTS) || !w->count) {
-        if (w->count) memset(w->region_class, LIFE_REGION_EXTERIOR, w->count);
-        g->exterior_regions = w->count ? 1 : 0;
-        g->exterior_sites = w->count;
-        g->exterior_heat = life_totals(w).heat;
+        bool per = w->config.boundary == LIFE_PERIODIC;
+        if (w->count) memset(w->region_class,
+                             per ? LIFE_REGION_PERIODIC : LIFE_REGION_EXTERIOR,
+                             w->count);
+        if (per) {
+            g->periodic_regions = w->count ? 1 : 0;
+            g->periodic_sites = w->count;
+            g->periodic_heat = life_totals(w).heat;
+        } else {
+            g->exterior_regions = w->count ? 1 : 0;
+            g->exterior_sites = w->count;
+            g->exterior_heat = life_totals(w).heat;
+        }
         g->wall_blocked_edges = 0;
         g->permeable_boundary_edges = g->boundary_edges;
         return true;
-    }
-    size_t periodic_exterior = w->count;
-    if (w->config.boundary == LIFE_PERIODIC) {
-        memset(w->visited, 0, w->count);
-        size_t best_size = 0;
-        for (size_t i = 0; i < w->count; ++i) {
-            if (w->visited[i]) continue;
-            RegionFlood f;
-            region_flood(w, i, &f);
-            if (f.has_bond) continue;
-            if (f.size > best_size ||
-                (f.size == best_size && f.min_index < periodic_exterior)) {
-                best_size = f.size;
-                periodic_exterior = f.min_index;
-            }
-        }
     }
     memset(w->visited, 0, w->count);
     for (size_t i = 0; i < w->count; ++i) {
@@ -1249,18 +1394,18 @@ bool life_groups(LifeWorld *w, LifeGroups *g) {
         RegionFlood f;
         region_flood(w, i, &f);
         uint8_t cls;
-        bool exterior = false, interior = false;
+        bool exterior = false, interior = false, periodic = false;
         if (f.has_bond) {
             cls = LIFE_REGION_WALL;
         } else if (w->config.boundary == LIFE_CLOSED) {
             if (f.touches_border) { cls = LIFE_REGION_EXTERIOR; exterior = true; }
             else { cls = LIFE_REGION_INTERIOR; interior = true; }
         } else {
-            if (f.min_index == periodic_exterior) {
-                cls = LIFE_REGION_EXTERIOR; exterior = true;
-            } else {
-                cls = LIFE_REGION_INTERIOR; interior = true;
-            }
+            /* On the torus, touching both opposite borders means the component
+               is connected across the periodic seam and wraps the space. */
+            bool wraps = (f.x0 && f.x1) || (f.y0 && f.y1);
+            if (wraps) { cls = LIFE_REGION_PERIODIC; periodic = true; }
+            else { cls = LIFE_REGION_INTERIOR; interior = true; }
         }
         for (size_t k = 0; k < f.size; ++k)
             w->region_class[w->queue[k]] = cls;
@@ -1268,6 +1413,10 @@ bool life_groups(LifeWorld *w, LifeGroups *g) {
             ++g->exterior_regions;
             g->exterior_sites += f.size;
             g->exterior_heat += f.heat;
+        } else if (periodic) {
+            ++g->periodic_regions;
+            g->periodic_sites += f.size;
+            g->periodic_heat += f.heat;
         } else if (interior) {
             ++g->interior_regions;
             g->interior_sites += f.size;

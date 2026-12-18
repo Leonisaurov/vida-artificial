@@ -349,3 +349,88 @@ Mediciones con GPU integrada AMD Radeon (sesión local, `benchmarks/ui_frames.py
 | Wayland real, forzando software | wayland / software | 120 | 4,01 | 2,17 | 33,45 | 19,11 |
 
 El coste de CPU por fotograma con `opengl` en GPU integrada es ~4–5 ms frente a ~37 ms del render software en Xvfb; el tiempo de pared (~25–28 ms/fotograma) está dominado por la presentación/vsync en la sesión real. Las filas Wayland/X11 con GPU de la tabla son mediciones del cierre anterior sobre la sesión del host y se conservan como referencia histórica; la validación Wayland local posterior usa exclusivamente Weston headless aislado (sin ventanas en el escritorio) y las capturas/mediciones nuevas se hicieron en Xvfb aislado. La interfaz reutiliza textura, sprites y caché de texto, dibuja solo el rango visible y no asigna memoria por sitio; en pausa espera eventos y no actualiza la textura si no cambia el estado.
+
+## Química estructural, topología periódica y mantenimiento (fase 12)
+
+Los escenarios nuevos (13 `quimica-estructural`, 14 `topologia-periodica` y 15 `experimental-integrado-estructural`) y las fases opcionales `LIFE_STRUCT_CHEM = 4096` y `LIFE_SUPPLY_TARGETED = 8192` se verificaron con pruebas unitarias, CLI, 140 corridas del lote espacial y 45 corridas de mantenimiento, todas con `--check`.
+
+### Lote espacial ampliado
+
+```sh
+python3 experiments/spatial_regions.py --binary build-linux/life-sim \
+  --output experiments/results/spatial_regions.csv \
+  --summary experiments/results/spatial_regions_summary.csv \
+  --perf-output experiments/results/spatial_performance.csv
+```
+
+El lote pasa de 75 a 140 corridas (5 semillas): 25 de regiones, 15 de topología periódica, 30 de energía espacial, 45 de controles de suministro equivalente y 25 integradas. En todas se comprueban conservación global con reservorio, identidad de carga (ahora restando también las liberaciones estructurales pagadas con carga), energía útil ajustada no creciente, contabilidad de intentos (`supply_attempts = external_supply_units + rejected_zone + rejected_full + rejected_ineligible`) y partición de regiones (`interior + exterior + periodic + bonded == ancho × alto` bajo compartimentos).
+
+#### Topología periódica
+
+Mundo 24×24 periódico sin dinámica (fases congeladas), estructura sembrada con `--seed-structure`:
+
+| Condición | Regiones periódicas | Sitios periódicos | Regiones interiores | Sitios interiores | Regiones exteriores |
+|---|---:|---:|---:|---:|---:|
+| `periodic_chain_compartments` (cadena abierta de 7) | 1 | 569 | 0 | 0 | 0 |
+| `periodic_ring_compartments` (anillo cerrado 7×7) | 1 | 527 | 1 | 25 | 0 |
+| `periodic_ring_permeable` (anillo, sin compartimentos) | 1 | 576 | 0 | 0 | 0 |
+
+La prueba unitaria `test_periodic_regions` cubre además el caso 8×8 con dos paredes verticales (dos franjas periódicas de 24 sitios y ninguna interior/exterior), un anillo cerrado 3×3 en el toro (1 interior de 1 sitio y 55 periódicos), dos anillos (dos interiores y 78 periódicos en 12×8), una cadena abierta (sin interiores) y un mundo sin compartimentos (todo periódico). La regla distingue ahora una región delimitada por paredes de una que cruza la costura periódica; es una clasificación operativa de la topología del toro, no una noción de compartimento biológico.
+
+#### Controles de suministro con energía efectivamente equivalente
+
+Mundo 32×32 cerrado, 120 pasos, calor inicial 30, química extendida con mutación 25‰ y reservorio finito de 60 unidades agotado en todas las condiciones (la misma energía total se suministra en todas, 60 unidades). Se comparan intentos aleatorios heredados (desperdician intentos fuera de la zona) con suministro dirigido uniforme dentro de la zona; mediana de 5 semillas:
+
+| Condición | Intentos | Rechazos por zona | Suministrado | Intentos/suministrado | Suministrado/intento | Grupos | Enlaces | Carga final |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `supply_random_all` | 137 | 0 | 60 | 2,28 | 0,44 | 111 | 163 | 11 |
+| `supply_targeted_all` | 140 | 0 | 60 | 2,33 | 0,43 | 108 | 157 | 9 |
+| `supply_random_left` | 272 | 136 | 60 | 4,53 | 0,22 | 109 | 163 | 15 |
+| `supply_targeted_left` | 137 | 0 | 60 | 2,28 | 0,44 | 113 | 161 | 15 |
+| `supply_random_center` | 921 | 784 | 60 | 15,35 | 0,07 | 105 | 160 | 17 |
+| `supply_targeted_center` | 148 | 0 | 60 | 2,47 | 0,41 | 114 | 166 | 19 |
+| `supply_targeted_border` | 115 | 0 | 60 | 1,92 | 0,52 | 108 | 155 | 17 |
+| `supply_random_left_sink_right` | 232 | 106 | 60 | 3,87 | 0,26 | 107 | 157 | 16 |
+| `supply_targeted_left_sink_right` | 127 | 0 | 60 | 2,12 | 0,47 | 107 | 158 | 14 |
+
+Con energía efectivamente suministrada igual (60), el modo dirigido reduce los intentos necesarios entre 2,7 y 6,2 veces en las zonas pequeñas (izquierda, centro) y elimina los rechazos por zona; el número de intentos que fallan por sitio vacío/`R` o carga llena sigue existiendo en ambos modos. Esta comparación aísla la eficiencia de muestreo: no cambia la energía disponible ni produce un aumento sistemático de grupos o enlaces (108–114 frente a 102 del control cerrado del lote anterior), resultado negativo sobre ventaja estructural. El sumidero derecho retira calor contabilizado e iguala `heat_sink_units` y `energy_out`.
+
+#### Universo integrado con química estructural
+
+Condición nueva `integrated_structural_chem` (64×64, 180 pasos, 5 semillas): mecanismos integrados más `--structural-chem --supply-targeted`. Conservación, identidad de carga y energía útil 25/25 integradas en total; medianas: 395 grupos, 653 enlaces, 57 de carga, 5 regiones interiores (8 sitios), 86 unidades de sumidero, 720 intentos de suministro sin rechazos por zona y 1232 eventos estructurales (199 incorporaciones, 79 liberaciones, 948 transmutaciones). Frente a `integrated_core` (428 grupos, 666 enlaces) la química estructural reduce grupos y enlaces, como en la química extendida; no se interpreta como mejora funcional ni evidencia de adaptación.
+
+Perfilado (`--profile`, 128×128, 100 pasos, semilla 42; `experiments/results/spatial_performance.csv`): `integrated_structural_chem` tardó 0,184 s (544 pasos/s) con `structural_chem` 0,0107 s y `spatial` 0,00013 s; `integrated_core` 0,178 s y `integrated_plus_copy` 0,185 s. El coste es del mismo orden que la copia estructural en esta medición única y las diferencias están dentro del ruido de la máquina compartida; no se afirma ganancia de rendimiento.
+
+### Mantenimiento estructural: criterios y controles
+
+`experiments/maintenance.py` define criterios operativos antes de interpretar las corridas, sin atribuir autonomía:
+
+- **Estabilidad pasiva:** con las fases congeladas y sin perturbación, los enlaces, tipos y calor no cambian y no hay eventos estructurales ni suministro.
+- **Degradación:** tras una perturbación contabilizada (`--disturb 2|4 --disturb-at 20`, que rompe enlaces y devuelve su calor al extremo canónico), el número final de enlaces es menor que el inicial.
+- **Recuperación de enlaces:** tras la perturbación, el número final de enlaces supera el mínimo posterior a la perturbación (los enlaces pueden reformarse localmente con el calor disponible; no implica recuperar la estructura inicial).
+- **Recambio de componentes:** hay al menos un evento de química estructural aceptado; el intercambio de componentes exige además incorporaciones y liberaciones.
+- **Crecimiento:** aumentan los sitios enlazados o el grupo mayor respecto al inicio.
+- **Mantenimiento dinámico observado (criterio exploratorio):** con perturbación, hay recambio y los sitios enlazados finales son al menos los iniciales. Se reporta como observación del modelo, no como mantenimiento autónomo.
+
+Condiciones (`--check` en las 45 corridas; 24×24 periódico para estructuras sembradas, 32×32 para mundos dispersos; 5 semillas):
+
+```sh
+python3 experiments/maintenance.py --binary build-linux/life-sim \
+  --output experiments/results/maintenance.csv \
+  --summary experiments/results/maintenance_summary.csv
+```
+
+| Condición | Enlaces inicio → fin (mín. tras pert.) | Sitios enlaz. | Suministro | Eventos estructurales (inc./lib./trans.) | Estable / degrada / recupera / recambio / intercambio / crecimiento / dinámico (de 5) |
+|---|---:|---:|---:|---:|---|
+| `passive_ring` | 24 → 24 (24) | 24 → 24 | 0 | 0 / 0 / 0 | 5 / 0 / 0 / 0 / 0 / 0 / 0 |
+| `passive_ring_perturbed` | 24 → 20 (20) | 24 → 21 | 0 | 0 / 0 / 0 | 0 / 5 / 0 / 0 / 0 / 0 / 0 |
+| `recovery_bonds_ring` | 24 → 13 (9) | 24 → 19 | 0 | 0 / 0 / 0 | 0 / 5 / 5 / 0 / 0 / 0 / 0 |
+| `turnover_chain_nosupply` | 6 → 6 (6) | 7 → 7 | 0 | 0 / 0 / 0 | 5 / 0 / 0 / 0 / 0 / 0 / 0 |
+| `turnover_chain_supply` | 6 → 6 (6) | 7 → 7 | 60 | 13 (6/7/0) | 0 / 0 / 0 / 5 / 5 / 0 / 0 |
+| `maintenance_chain_supply_perturbed` | 6 → 3 (2) | 7 → 6 | 60 | 21 (6/9/5) | 0 / 5 / 3 / 5 / 5 / 0 / 2 |
+| `maintenance_chain_nosupply_perturbed` | 6 → 4 (1) | 7 → 6 | 0 | 0 / 0 / 0 | 0 / 5 / 5 / 0 / 0 / 0 / 0 |
+| `seeded_dispersed_supply` | 6 → 74 (6) | 7 → 128 | 60 | 92 (21/6/63) | 0 / 0 / 0 / 5 / 5 / 5 / 0 |
+| `dispersed_baseline_supply` | 0 → 67 (0) | 0 → 120 | 60 | 79 (11/4/65) | 0 / 0 / 0 / 5 / 5 / 5 / 0 |
+
+Lectura honesta: la estabilidad pasiva se cumple en los anillos y cadenas congelados (5/5); la perturbación produce degradación en las cinco semillas. Con enlaces activos y sin suministro, los enlaces rotos se reforman parcialmente (recuperación en 5/5) pero el anillo no vuelve a su tamaño original (mediana 24 → 13 enlaces, 24 → 19 sitios). La química estructural no actúa sin carga en la cadena (0 eventos sin suministro); con suministro dirigido aparecen incorporación, liberación y transmutación en 5/5 (recambio e intercambio 5/5) sin cambiar los enlaces netos de la cadena aislada (6 → 6), y bajo perturbación los enlaces finales siguen siendo menores que los iniciales (mediana 6 → 3) aunque 3/5 recuperan parte de los enlaces rotos y 2/5 cumplen el criterio exploratorio de mantenimiento dinámico. En mundos dispersos con suministro, tanto el mundo sembrado como el disperso sin estructura crecen de forma similar (grupos enlazados y enlaces aumentan, con crecimiento 5/5 y recambio 5/5), sin nacimientos ni `R`; el crecimiento observado no depende de la estructura sembrada y no demuestra mantenimiento ni replicación. Ninguna corrida produjo `R` ni nacimientos (0/45). Los criterios son operativos y las muestras pequeñas; no establecen autonomía, adaptación ni sostenibilidad.
+

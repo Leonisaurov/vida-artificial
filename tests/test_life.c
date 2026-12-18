@@ -429,6 +429,52 @@ static void test_scenarios(void) {
     life_world_destroy(&loaded);
     CHECK(remove("test-integrado.life") == 0);
     life_world_destroy(&w);
+
+    /* 13: guided structural chemistry shows all three local operations. */
+    CHECK(life_scenario_find("quimica-estructural") == 13);
+    CHECK(life_scenario_create(&w, 13));
+    CHECK((w.config.phases & LIFE_STRUCT_CHEM) != 0);
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    seq = 0;
+    size_t inc = 0, rel = 0, tr = 0;
+    for (unsigned k = 0; k < 120; ++k) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        n = poll_all(&w, &seq, buf, 256);
+        for (size_t j = 0; j < n; ++j) {
+            if (buf[j].type == LIFE_EVENT_INCORPORATE) ++inc;
+            if (buf[j].type == LIFE_EVENT_RELEASE) ++rel;
+            if (buf[j].type == LIFE_EVENT_TRANSMUTE) ++tr;
+        }
+    }
+    CHECK(inc > 0 && rel > 0 && tr > 0);
+    life_world_destroy(&w);
+
+    /* 14: periodic topology scenario distinguishes spanning bands from a
+       delimited ring interior. */
+    CHECK(life_scenario_find("topologia-periodica") == 14);
+    CHECK(life_scenario_create(&w, 14));
+    CHECK(w.config.boundary == LIFE_PERIODIC);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeGroups g14 = {0};
+    CHECK(life_groups(&w, &g14));
+    CHECK(g14.periodic_regions == 2 && g14.interior_regions == 1 &&
+          g14.exterior_regions == 0 && g14.interior_sites == 1);
+    life_world_destroy(&w);
+
+    /* 15: integrated experimental universe with structural chemistry and
+       targeted supply conserves matter and energy and keeps copy separated. */
+    CHECK(life_scenario_find("experimental-integrado-estructural") == 15);
+    CHECK(life_scenario_create(&w, 15));
+    CHECK((w.config.phases & (LIFE_STRUCT_CHEM | LIFE_SUPPLY_TARGETED)) ==
+          (LIFE_STRUCT_CHEM | LIFE_SUPPLY_TARGETED));
+    CHECK(!(w.config.phases & LIFE_STRUCT_COPY));
+    CHECK(life_validate(&w) && life_balanced(&w));
+    uint64_t integ15 = life_totals(&w).energy + w.external.reservoir;
+    for (unsigned k = 0; k < 60; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    CHECK(life_totals(&w).energy + w.external.reservoir ==
+          integ15 + w.external.inflow - w.history.energy_out);
+    life_world_destroy(&w);
 }
 static void test_collective(void) {
     LifeConfig c = small(); c.width = 8; c.height = 8; c.density = 0; c.heat = 0;
@@ -1608,12 +1654,357 @@ static void test_regions(void) {
     }
 }
 
+
+static void test_structural_chemistry(void) {
+    /* Optional local rules on bonded sites: incorporation, release and
+       composition exchange keep bonds, valence constraints and every global
+       conservation invariant; the legacy reaction restriction stays intact. */
+    LifeConfig c = small(); c.width = 9; c.height = 7; c.density = 0;
+    c.heat = 0; c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_EXTENDED | LIFE_STRUCT_CHEM;
+
+    /* Incorporation: bonded A + free B -> bonded C + 1 heat. */
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 71));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    uint64_t seq = 0;
+    LifeEvent ev[64];
+    size_t i = (size_t)3 * 9 + 3, free_b = i - 1;
+    w.sites[i] = (LifeSite){.type = LIFE_A, .heat = 1};
+    w.sites[(size_t)3 * 9 + 4] = (LifeSite){.type = LIFE_B, .heat = 0};
+    w.sites[free_b] = (LifeSite){.type = LIFE_B, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_E));
+    CHECK(w.sites[i].type == LIFE_A && w.sites[i].bonds == LIFE_E);
+    CHECK(!life_try_reaction(&w, i, LIFE_E)); /* bonded stay out of legacy reactions */
+    w.sites[i].heat = 2;
+    reset_totals(&w);
+    LifeTotals t0 = life_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(!life_try_structural(&w, free_b, LIFE_E)); /* free sites are not transformed */
+    CHECK(life_try_structural(&w, i, LIFE_W));
+    CHECK(w.sites[i].type == LIFE_C && w.sites[i].bonds == LIFE_E &&
+          w.sites[i].heat == 3);
+    CHECK(w.sites[free_b].type == LIFE_EMPTY);
+    w.sites[free_b] = (LifeSite){.type = LIFE_A, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_W)); /* C kept its ability to bond */
+    CHECK(life_break_bond(&w, i, LIFE_W));
+    w.sites[free_b].type = LIFE_EMPTY;
+    LifeTotals t1 = life_totals(&w);
+    CHECK(t1.mass == t0.mass && t1.a == t0.a && t1.b == t0.b &&
+          t1.energy == t0.energy);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeCounters cnt;
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.struct_incorporations == 1 && cnt.internal_to_heat >= 1);
+    CHECK(cnt.events[LIFE_EVENT_INCORPORATE] == 1);
+    size_t n = poll_all(&w, &seq, ev, 64);
+    bool inc = false;
+    for (size_t k = 0; k < n; ++k)
+        if (ev[k].type == LIFE_EVENT_INCORPORATE) {
+            inc = true;
+            CHECK(ev[k].aux == LIFE_A && ev[k].amount == LIFE_B &&
+                  ev[k].heat_delta == 1);
+        }
+    CHECK(inc);
+    /* Save/load recognises structural chemistry in v2 (extended, no open). */
+    CHECK(life_save(&w, "test-structchem.life"));
+    LifeWorld copy = {0};
+    CHECK(life_load(&copy, "test-structchem.life"));
+    CHECK(life_hash(&copy) == life_hash(&w) && life_validate(&copy) &&
+          life_balanced(&copy));
+    CHECK((copy.config.phases & LIFE_STRUCT_CHEM) != 0);
+    for (unsigned k = 0; k < 10; ++k)
+        CHECK(life_step(&w, NULL) && life_step(&copy, NULL));
+    CHECK(life_hash(&w) == life_hash(&copy) && life_balanced(&w));
+    life_world_destroy(&copy);
+    CHECK(remove("test-structchem.life") == 0);
+    life_world_destroy(&w);
+
+    /* Release: bonded C + charge -> bonded A/B + free complementary component. */
+    CHECK(life_world_create(&w, &c, 72));
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    seq = 0;
+    i = (size_t)4 * 9 + 4;
+    w.sites[i] = (LifeSite){.type = LIFE_C, .heat = 1};
+    w.sites[i + 1] = (LifeSite){.type = LIFE_C, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_E));
+    w.sites[i].charge = 1;
+    w.sites[i].heat = 0;
+    reset_totals(&w);
+    t0 = life_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    CHECK(life_try_structural(&w, i, LIFE_N));
+    CHECK((w.sites[i].type == LIFE_A || w.sites[i].type == LIFE_B) &&
+          w.sites[i].bonds == LIFE_E && w.sites[i].charge == 0);
+    size_t rel = i - 9;
+    CHECK((w.sites[rel].type == LIFE_A || w.sites[rel].type == LIFE_B) &&
+          w.sites[rel].type != w.sites[i].type);
+    t1 = life_totals(&w);
+    CHECK(t1.mass == t0.mass && t1.a == t0.a && t1.b == t0.b &&
+          t1.energy == t0.energy);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.struct_releases == 1 && cnt.charge_to_internal >= 1);
+    n = poll_all(&w, &seq, ev, 64);
+    bool release_seen = false;
+    for (size_t k = 0; k < n; ++k)
+        if (ev[k].type == LIFE_EVENT_RELEASE) {
+            release_seen = true;
+            CHECK(ev[k].amount == (uint32_t)w.sites[rel].type &&
+                  ev[k].aux == LIFE_C);
+        }
+    CHECK(release_seen);
+    life_world_destroy(&w);
+
+    /* Composition exchange with a free neighbour preserves bonds and types. */
+    CHECK(life_world_create(&w, &c, 73));
+    i = (size_t)5 * 9 + 2;
+    size_t free_site = i - 9;
+    w.sites[i] = (LifeSite){.type = LIFE_C, .heat = 1};
+    w.sites[i + 1] = (LifeSite){.type = LIFE_C, .heat = 0};
+    w.sites[free_site] = (LifeSite){.type = LIFE_A, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_E));
+    w.sites[i].heat = 0;
+    reset_totals(&w);
+    t0 = life_totals(&w);
+    CHECK(life_try_structural(&w, i, LIFE_N));
+    CHECK(w.sites[i].type == LIFE_A && w.sites[free_site].type == LIFE_C &&
+          w.sites[i].bonds == LIFE_E);
+    t1 = life_totals(&w);
+    CHECK(t1.mass == t0.mass && t1.a == t0.a && t1.b == t0.b &&
+          t1.energy == t0.energy && life_validate(&w) && life_balanced(&w));
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.struct_transmutes == 1 &&
+          cnt.events[LIFE_EVENT_TRANSMUTE] == 1);
+    life_world_destroy(&w);
+
+    /* Valence guard: a degree-2 C bonded site cannot become monovalent A. */
+    CHECK(life_world_create(&w, &c, 74));
+    i = (size_t)3 * 9 + 4;
+    w.sites[i] = (LifeSite){.type = LIFE_C, .heat = 2};
+    w.sites[i - 1] = (LifeSite){.type = LIFE_C, .heat = 0};
+    w.sites[i + 1] = (LifeSite){.type = LIFE_C, .heat = 0};
+    w.sites[i - 9] = (LifeSite){.type = LIFE_A, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_W) && life_try_bond(&w, i, LIFE_E));
+    CHECK(!life_try_structural(&w, i, LIFE_N));
+    life_world_destroy(&w);
+
+    /* Disabled by default: the local entry point refuses to act. */
+    LifeConfig off = c; off.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_EXTENDED;
+    CHECK(life_world_create(&w, &off, 75));
+    w.sites[i] = (LifeSite){.type = LIFE_A, .heat = 4};
+    w.sites[i + 1] = (LifeSite){.type = LIFE_B, .heat = 0};
+    CHECK(life_try_bond(&w, i, LIFE_E));
+    w.sites[i - 1] = (LifeSite){.type = LIFE_B, .heat = 0};
+    CHECK(!life_try_structural(&w, i, LIFE_W));
+    life_world_destroy(&w);
+    /* Invalid dependency: structural chemistry needs extended chemistry. */
+    LifeConfig bad = c; bad.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_STRUCT_CHEM;
+    CHECK(!life_world_create(&w, &bad, 76));
+}
+
+static void test_targeted_supply(void) {
+    /* Targeted supply samples inside the zone and accounts every attempt, so
+       equal attempts deliver comparable usable energy to any zone. */
+    LifeConfig c = small(); c.width = 12; c.height = 10; c.density = 0;
+    c.heat = 0; c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = LIFE_EXTENDED | LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY |
+               LIFE_SUPPLY_TARGETED;
+    c.ext_mode = LIFE_EXT_FINITE; c.ext_stock = 500; c.ext_rate = 0;
+    c.ext_period = 1; c.ext_xfer = 8; c.supply_zone = LIFE_ZONE_LEFT;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 81));
+    for (size_t i = 0; i < w.count; ++i)
+        w.sites[i] = (LifeSite){.type = LIFE_A, .heat = 0};
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    uint64_t initial = life_totals(&w).energy + w.external.reservoir;
+    for (unsigned k = 0; k < 10; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    LifeCounters cnt;
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.supply_attempts == 80);
+    CHECK(cnt.external_supply_units == 80 && w.external.supplied == 80);
+    CHECK(cnt.supply_rejected_zone == 0 && cnt.supply_rejected_full == 0 &&
+          cnt.supply_rejected_ineligible == 0);
+    CHECK(cnt.supply_attempts == cnt.external_supply_units +
+          cnt.supply_rejected_zone + cnt.supply_rejected_full +
+          cnt.supply_rejected_ineligible);
+    uint64_t left = 0, right = 0;
+    for (uint32_t y = 0; y < c.height; ++y) for (uint32_t x = 0; x < c.width; ++x) {
+        uint64_t q = w.sites[(size_t)y * c.width + x].charge;
+        if (x < c.width / 2) left += q; else right += q;
+    }
+    CHECK(left > 0 && right == 0);
+    CHECK(life_totals(&w).energy + w.external.reservoir == initial);
+    life_world_destroy(&w);
+
+    /* Random-attempt spatial mode keeps legacy sampling and records rejects;
+       the same 80 attempts deliver fewer usable units than targeted mode. */
+    LifeConfig r = c; r.phases &= ~LIFE_SUPPLY_TARGETED;
+    CHECK(life_world_create(&w, &r, 82));
+    for (size_t i = 0; i < w.count; ++i)
+        w.sites[i] = (LifeSite){.type = LIFE_A, .heat = 0};
+    reset_totals(&w);
+    for (unsigned k = 0; k < 10; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.supply_attempts == 80);
+    CHECK(cnt.supply_rejected_zone > 0);
+    CHECK(cnt.supply_attempts == cnt.external_supply_units +
+          cnt.supply_rejected_zone + cnt.supply_rejected_full +
+          cnt.supply_rejected_ineligible);
+    CHECK(cnt.external_supply_units < 80);
+    left = right = 0;
+    for (uint32_t y = 0; y < c.height; ++y) for (uint32_t x = 0; x < c.width; ++x) {
+        uint64_t q = w.sites[(size_t)y * c.width + x].charge;
+        if (x < c.width / 2) left += q; else right += q;
+    }
+    CHECK(left > 0 && right == 0);
+    life_world_destroy(&w);
+    /* Invalid dependency: targeted needs spatial energy. */
+    LifeConfig bad = r; bad.phases = LIFE_EXTENDED | LIFE_OPEN_ENERGY |
+                                      LIFE_SUPPLY_TARGETED;
+    CHECK(!life_world_create(&w, &bad, 83));
+    /* Equal-supply control: larger random xfer can match targeted transfer. */
+    LifeConfig rand_more = r; rand_more.ext_xfer = 16;
+    LifeWorld a = {0}, b = {0};
+    CHECK(life_world_create(&a, &rand_more, 84));
+    CHECK(life_world_create(&b, &c, 84));
+    for (size_t i = 0; i < a.count; ++i) {
+        a.sites[i] = (LifeSite){.type = LIFE_A, .heat = 0};
+        b.sites[i] = (LifeSite){.type = LIFE_A, .heat = 0};
+    }
+    reset_totals(&a); reset_totals(&b);
+    for (unsigned k = 0; k < 10; ++k)
+        CHECK(life_step(&a, NULL) && life_step(&b, NULL));
+    CHECK(a.external.supplied > b.external.supplied);
+    CHECK(life_validate(&a) && life_balanced(&a) &&
+          life_validate(&b) && life_balanced(&b));
+    life_world_destroy(&a);
+    life_world_destroy(&b);
+}
+
+static void test_periodic_regions(void) {
+    /* Two vertical walls spanning an 8x8 torus split the torus into two bands
+       of 24 sites; both traverse the periodic space and must be classified as
+       periodic, not interior/exterior. */
+    LifeConfig c = small(); c.width = 8; c.height = 8; c.density = 0;
+    c.heat = 0; c.flux = 0; c.mutation = 0; c.boundary = LIFE_PERIODIC;
+    c.phases = LIFE_BONDS | LIFE_COMPARTMENTS;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 91));
+    for (uint32_t y = 0; y < 8; ++y) {
+        w.sites[(size_t)y * 8 + 2] = (LifeSite){.type = LIFE_C, .heat = 1};
+        w.sites[(size_t)y * 8 + 6] = (LifeSite){.type = LIFE_C, .heat = 1};
+    }
+    for (uint32_t y = 0; y < 8; ++y) {
+        CHECK(life_try_bond(&w, (size_t)y * 8 + 2, LIFE_S));
+        CHECK(life_try_bond(&w, (size_t)y * 8 + 6, LIFE_S));
+    }
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    LifeGroups g = {0};
+    CHECK(life_groups(&w, &g));
+    CHECK(g.groups == 2 && g.interior_regions == 0 &&
+          g.exterior_regions == 0 && g.periodic_regions == 2);
+    CHECK(g.periodic_sites == 48 && g.interior_sites == 0 &&
+          g.exterior_sites == 0);
+    CHECK(g.periodic_heat == 0);
+    CHECK(w.region_class[0] == LIFE_REGION_PERIODIC);
+    CHECK(w.region_class[(size_t)3 * 8 + 4] == LIFE_REGION_PERIODIC);
+    CHECK(w.region_class[2] == LIFE_REGION_WALL);
+    life_world_destroy(&w);
+
+    /* Same walls without compartments: the whole torus is one permeable
+       periodic region. */
+    LifeConfig perm = c; perm.phases = LIFE_BONDS;
+    CHECK(life_world_create(&w, &perm, 92));
+    for (uint32_t y = 0; y < 8; ++y) {
+        w.sites[(size_t)y * 8 + 2] = (LifeSite){.type = LIFE_C, .heat = 1};
+        w.sites[(size_t)y * 8 + 6] = (LifeSite){.type = LIFE_C, .heat = 1};
+    }
+    for (uint32_t y = 0; y < 8; ++y) {
+        CHECK(life_try_bond(&w, (size_t)y * 8 + 2, LIFE_S));
+        CHECK(life_try_bond(&w, (size_t)y * 8 + 6, LIFE_S));
+    }
+    reset_totals(&w);
+    CHECK(life_groups(&w, &g));
+    CHECK(g.periodic_regions == 1 && g.periodic_sites == 64 &&
+          g.interior_regions == 0 && g.exterior_regions == 0);
+    CHECK(w.region_class[0] == LIFE_REGION_PERIODIC);
+    life_world_destroy(&w);
+
+    /* Open bonded chain does not enclose: one periodic region, no interior. */
+    CHECK(life_world_create(&w, &c, 93));
+    for (uint32_t x = 1; x <= 4; ++x)
+        w.sites[(size_t)3 * 8 + x] = (LifeSite){.type = LIFE_C, .heat = 1};
+    for (uint32_t x = 1; x < 4; ++x)
+        CHECK(life_try_bond(&w, (size_t)3 * 8 + x, LIFE_E));
+    reset_totals(&w);
+    CHECK(life_groups(&w, &g));
+    CHECK(g.periodic_regions == 1 && g.interior_regions == 0 &&
+          g.exterior_regions == 0);
+    CHECK(g.periodic_sites == 60);
+    life_world_destroy(&w);
+
+    /* Closed bonded ring on the torus: delimited interior + periodic outside. */
+    CHECK(life_world_create(&w, &c, 94));
+    for (uint32_t y = 2; y <= 4; ++y) for (uint32_t x = 2; x <= 4; ++x) {
+        if (x != 2 && x != 4 && y != 2 && y != 4) continue;
+        w.sites[(size_t)y * 8 + x] = (LifeSite){.type = LIFE_C, .heat = 2};
+    }
+    for (uint32_t y = 2; y <= 4; ++y) for (uint32_t x = 2; x <= 4; ++x) {
+        if (x != 2 && x != 4 && y != 2 && y != 4) continue;
+        size_t i = (size_t)y * 8 + x;
+        if (x < 4 && (y == 2 || y == 4)) CHECK(life_try_bond(&w, i, LIFE_E));
+        if (y < 4 && (x == 2 || x == 4)) CHECK(life_try_bond(&w, i, LIFE_S));
+    }
+    reset_totals(&w);
+    CHECK(life_groups(&w, &g));
+    CHECK(g.periodic_regions == 1 && g.periodic_sites == 55 &&
+          g.interior_regions == 1 && g.interior_sites == 1 &&
+          g.exterior_regions == 0);
+    CHECK(w.region_class[(size_t)3 * 8 + 3] == LIFE_REGION_INTERIOR);
+    CHECK(w.region_class[0] == LIFE_REGION_PERIODIC);
+    life_world_destroy(&w);
+
+    /* Two rings produce two delimited interiors plus one periodic outside. */
+    LifeConfig wide = c; wide.width = 12; wide.height = 8;
+    CHECK(life_world_create(&w, &wide, 95));
+    const uint32_t cx[2] = {2, 8};
+    for (int r = 0; r < 2; ++r) {
+        for (uint32_t y = 1; y <= 3; ++y) for (uint32_t x = cx[r] - 1; x <= cx[r] + 1; ++x) {
+            if (x != cx[r] - 1 && x != cx[r] + 1 && y != 1 && y != 3) continue;
+            w.sites[(size_t)y * 12 + x] = (LifeSite){.type = LIFE_C, .heat = 2};
+        }
+        for (uint32_t y = 1; y <= 3; ++y) for (uint32_t x = cx[r] - 1; x <= cx[r] + 1; ++x) {
+            if (x != cx[r] - 1 && x != cx[r] + 1 && y != 1 && y != 3) continue;
+            size_t i = (size_t)y * 12 + x;
+            if (x < cx[r] + 1 && (y == 1 || y == 3))
+                CHECK(life_try_bond(&w, i, LIFE_E));
+            if (y < 3 && (x == cx[r] - 1 || x == cx[r] + 1))
+                CHECK(life_try_bond(&w, i, LIFE_S));
+        }
+    }
+    reset_totals(&w);
+    CHECK(life_groups(&w, &g));
+    CHECK(g.interior_regions == 2 && g.interior_sites == 2 &&
+          g.periodic_regions == 1 && g.periodic_sites == 96 - 16 - 2 &&
+          g.groups == 2);
+    CHECK(w.region_class[(size_t)2 * 12 + 2] == LIFE_REGION_INTERIOR);
+    CHECK(w.region_class[(size_t)2 * 12 + 8] == LIFE_REGION_INTERIOR);
+    CHECK(w.region_class[(size_t)6 * 12 + 5] == LIFE_REGION_PERIODIC);
+    life_world_destroy(&w);
+}
+
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
     test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
     test_energy_audit(); test_counters(); test_carried_and_reorganize(); test_structure_metrics();
     test_open_energy(); test_compartments();
     test_external_substeps(); test_spatial_energy(); test_regions();
+    test_structural_chemistry(); test_targeted_supply(); test_periodic_regions();
     puts("All life tests passed");
     return 0;
 }

@@ -178,6 +178,62 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (int(r["energy"]) + int(r["reservoir"]) ==
                 int(ifirst["energy"]) + int(ifirst["reservoir"]) + int(r["energy_in"])
                 + int(r["reservoir_inflow"]) - int(r["energy_out"]))
+    # Fase 12: escenarios de química estructural y topología periódica.
+    run("--headless", "--scenario", "quimica-estructural", "--steps", 120, "--check",
+        "--save", root / "estruct.life")
+    run("--headless", "--load", root / "estruct.life", "--steps", 20, "--check")
+    topo_csv = root / "topologia.csv"
+    run("--headless", "--scenario", "topologia-periodica", "--steps", 1, "--check",
+        "--csv", topo_csv, "--every", 1)
+    with topo_csv.open(newline="") as f:
+        treader = csv.DictReader(f)
+        assert {"periodic_regions", "periodic_sites", "periodic_heat",
+                "interior_regions", "exterior_regions"} <= set(treader.fieldnames)
+        trows = list(treader)
+    assert len(trows) == 2 and all("None" not in r for r in trows)
+    assert int(trows[-1]["periodic_regions"]) == 2
+    assert int(trows[-1]["interior_regions"]) == 1
+    assert int(trows[-1]["exterior_regions"]) == 0
+    assert int(trows[-1]["interior_regions"]) > 0
+    run("--headless", "--scenario", "experimental-integrado-estructural",
+        "--steps", 60, "--check", "--save", root / "integrado_estruct.life")
+    run("--headless", "--load", root / "integrado_estruct.life", "--steps", 20, "--check")
+    targ_csv = root / "targeted.csv"
+    run("--headless", "--width", 24, "--height", 24, "--density", 450, "--heat", 12,
+        "--seed", 4, "--spatial-energy", "--supply-targeted", "--reservoir", 80,
+        "--supply-xfer", 4, "--supply-zone", "center", "--steps", 40, "--check",
+        "--csv", targ_csv, "--every", 20)
+    with targ_csv.open(newline="") as f:
+        trows = list(csv.DictReader(f))
+    for r in trows:
+        assert int(r["supply_rejected_zone"]) == 0
+        assert (int(r["external_supply_units"]) + int(r["supply_rejected_zone"]) +
+                int(r["supply_rejected_full"]) +
+                int(r["supply_rejected_ineligible"]) == int(r["supply_attempts"]))
+    struct_csv = root / "structchem.csv"
+    run("--headless", "--width", 24, "--height", 24, "--density", 450, "--heat", 12,
+        "--seed", 4, "--structural-chem", "--steps", 60, "--check",
+        "--csv", struct_csv, "--every", 30)
+    with struct_csv.open(newline="") as f:
+        srows = list(csv.DictReader(f))
+    assert len(srows) == 3
+    for r in srows:
+        assert (int(r["struct_incorporations"]) + int(r["struct_releases"]) +
+                int(r["struct_transmutes"]) == int(r["struct_events"]))
+    seeded_csv = root / "seeded.csv"
+    run("--headless", "--width", 24, "--height", 24, "--density", 0, "--heat", 0,
+        "--mutation", 0, "--boundary", "periodic", "--seed-structure", "ring",
+        "--structure-size", "5", "--no-transport", "--no-diffusion",
+        "--no-reactions", "--no-bonds", "--steps", 5, "--check",
+        "--csv", seeded_csv, "--every", 5)
+    with seeded_csv.open(newline="") as f:
+        seed_rows = list(csv.DictReader(f))
+    assert int(seed_rows[0]["bonds"]) == 16 and int(seed_rows[0]["ring_groups"]) == 1
+    run("--headless", "--seed-structure", "ring", ok=False)
+    run("--headless", "--seed-structure", "chain", "--structure-size", "5",
+        "--mode", "control", ok=False)
+    run("--headless", "--width", 8, "--height", 8, "--density", 0,
+        "--seed-structure", "ring", "--structure-size", "2", ok=False)
     run("--headless", "--supply-zone", "bogus", ok=False)
     run("--headless", "--sink-zone", "bogus", ok=False)
     run("--headless", "--load", root / "open.life", "--open-energy", ok=False)
