@@ -5420,6 +5420,20 @@ static void app_cleanup(App *app) {
     life_tracker_free(&app->tracker);
 }
 
+/* Read-only snapshot of interactive state for the SDL test harness.  It is
+   never used by the simulation rules or presentation; bit 0 selected, bit 1
+   group mode, bit 2 tracker ready, bit 3 Estructura tab active. */
+static int g_ui_test_state;
+int life_ui_test_state(void) { return g_ui_test_state; }
+static void ui_test_snapshot(const App *app) {
+    int flags = 0;
+    if (app->selected) flags |= 1;
+    if (app->group_mode) flags |= 2;
+    if (app->tracker_ready) flags |= 4;
+    if (app->sidebar_tab == 3) flags |= 8;
+    g_ui_test_state = flags;
+}
+
 int life_ui(LifeWorld *w, const LifeUiOptions *options) {
     (void)SDL_SetAppMetadata("Vida artificial", "0.3.0", "org.lifeartificial.Simulator");
     if (options->video_driver && !SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER,
@@ -5559,6 +5573,7 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
                 compute_layout(&app, &L);
             }
         }
+        ui_test_snapshot(&app);
         if (!running) break;
 
         /* Keep output size, typography, layout and camera viewport in sync. */

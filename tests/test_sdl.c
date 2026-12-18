@@ -25,7 +25,8 @@ static bool motion_event(float x, float y) {
     e.motion.x=x; e.motion.y=y;
     return SDL_PushEvent(&e);
 }
-static bool button_event(Uint8 type, float x, float y) {
+extern int life_ui_test_state(void);
+static bool button_event(SDL_EventType type, float x, float y) {
     SDL_Event e;
     SDL_zero(e);
     e.type=type;
@@ -102,6 +103,36 @@ int main(int argc, char **argv) {
     CHECK(a.history.tick==0 && life_validate(&a) && life_balanced(&a));
     life_world_destroy(&a);
 
+    /* Simulated mouse click on picker card 1 must really select scenario 0. */
+    CHECK(life_world_create(&a,&c,42));
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_DOWN, 300.0f, 180.0f));
+    CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_UP, 300.0f, 180.0f));
+    CHECK(quit_event());
+    LifeUiOptions click_picker={0};
+    click_picker.fps=60; click_picker.software=true; click_picker.frame_limit=0;
+    CHECK(life_ui(&a,&click_picker)==0);
+    CHECK(a.config.width==28 && a.config.height==20 && a.history.seed==7);
+    CHECK(a.history.tick==0 && life_validate(&a) && life_balanced(&a));
+    life_world_destroy(&a);
+
+    /* Simulated mouse click on the Paso button advances exactly one step. */
+    LifeWorld clicked={0}, click_ref={0};
+    CHECK(life_scenario_create(&clicked,1));
+    CHECK(life_scenario_create(&click_ref,1));
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_DOWN, 128.0f, 74.0f));
+    CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_UP, 128.0f, 74.0f));
+    CHECK(quit_event());
+    LifeUiOptions click_step={0};
+    click_step.fps=60; click_step.software=true; click_step.frame_limit=0;
+    click_step.scenario_id="reaccion";
+    CHECK(life_ui(&clicked,&click_step)==0);
+    CHECK(life_step(&click_ref,NULL));
+    CHECK(clicked.history.tick==1 && life_hash(&clicked)==life_hash(&click_ref) &&
+          life_validate(&clicked) && life_balanced(&clicked));
+    life_world_destroy(&clicked); life_world_destroy(&click_ref);
+
     /* Tab x5 reaches Paso in the scenario; Enter advances exactly one step. */
     LifeWorld sc={0}, ref={0};
     CHECK(life_scenario_create(&sc,1));
@@ -163,8 +194,8 @@ int main(int argc, char **argv) {
         }
         CHECK(SDL_Init(SDL_INIT_VIDEO));
         CHECK(key(SDLK_SPACE)); /* pausa */
-        CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_DOWN, 496.0f, 457.0f));
-        CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_UP, 496.0f, 457.0f));
+        CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_DOWN, 520.0f, 475.0f));
+        CHECK(button_event(SDL_EVENT_MOUSE_BUTTON_UP, 520.0f, 475.0f));
         CHECK(key(SDLK_G)); /* seleccionar grupo enlazado y seguirlo */
         CHECK(key(SDLK_T)); /* abrir pestaña Estructura */
         CHECK(key(SDLK_RIGHT)); /* un paso con seguimiento activo */
@@ -172,6 +203,8 @@ int main(int argc, char **argv) {
         LifeUiOptions track_opt = {0};
         track_opt.fps = 60; track_opt.software = true; track_opt.frame_limit = 4;
         CHECK(life_ui(&u, &track_opt) == 0);
+        int state = life_ui_test_state();
+        CHECK((state & 1) && (state & 2) && (state & 4) && (state & 8));
         CHECK(life_step(&ref, NULL));
         CHECK(u.history.tick == 1 && life_hash(&u) == life_hash(&ref) &&
               life_validate(&u) && life_balanced(&u));

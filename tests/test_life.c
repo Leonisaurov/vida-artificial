@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#expr); exit(1); } } while (0)
 static LifeConfig small(void) {
@@ -2293,8 +2294,13 @@ static void test_bond_props(void) {
     CHECK(s.sites[i0].charge == 2 && s.sites[i1].charge == 1);
     life_counters_get(&s, &cnt);
     CHECK(cnt.energy_shares == 1);
-    /* Save/load version 5 round-trips bond-property worlds. */
-    const char *path = "/tmp/opencode/life_bond_props_test.life";
+    /* Save/load version 5 round-trips bond-property worlds.  Use a relative,
+       per-run temp name in the current directory (portable across CI and
+       developer machines, no absolute /tmp dependency) and remove it. */
+    char path[96];
+    snprintf(path, sizeof path, "test-bond-props-%lu-%lu.life",
+             (unsigned long)time(NULL), (unsigned long)clock());
+    (void)remove(path);
     uint64_t hash_saved = life_hash(&s);
     CHECK(life_save(&s, path));
     LifeWorld loaded = {0};
@@ -2302,7 +2308,7 @@ static void test_bond_props(void) {
     CHECK(life_hash(&loaded) == hash_saved);
     CHECK(loaded.sites[i0].charge == 2 && loaded.sites[i1].charge == 1);
     CHECK(life_validate(&loaded) && life_balanced(&loaded));
-    remove(path);
+    CHECK(remove(path) == 0);
     life_world_destroy(&loaded);
     life_world_destroy(&s);
     life_world_destroy(&w);
