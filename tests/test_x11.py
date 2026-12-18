@@ -80,20 +80,23 @@ class Client:
         p = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Vida artificial"],
                            env=self.env, text=True, capture_output=True)
         ids = [line.strip() for line in p.stdout.splitlines() if line.strip()]
-        if not ids:
-            return None
-        wid = ids[0]
-        p = subprocess.run(["xdotool", "getwindowgeometry", "--shell", wid],
-                           env=self.env, text=True, capture_output=True)
-        if p.returncode != 0:
+        for wid in ids:
+            p = subprocess.run(["xdotool", "getwindowgeometry", "--shell", wid],
+                               env=self.env, text=True, capture_output=True)
+            if p.returncode != 0:
+                continue
+            values = dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
+            if "WIDTH" not in values or "HEIGHT" not in values:
+                continue
+            time.sleep(0.35)
             if self.proc.poll() is not None:
-                raise AssertionError(f"life-sim exited early: {self.err_text()}")
-            return None
-        values = dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
-        if "WIDTH" not in values or "HEIGHT" not in values:
-            return None
-        time.sleep(0.35)
-        return wid, int(values["WIDTH"]), int(values["HEIGHT"])
+                raise AssertionError(f"life-sim exited during startup: {self.err_text()}")
+            # Re-check that the window still exists and is stable after startup.
+            p2 = subprocess.run(["xdotool", "getwindowgeometry", "--shell", wid],
+                                env=self.env, text=True, capture_output=True)
+            if p2.returncode == 0:
+                return wid, int(values["WIDTH"]), int(values["HEIGHT"])
+        return None
 
     def err_text(self):
         self.log_err.flush()
@@ -103,7 +106,10 @@ class Client:
         p = subprocess.run(["xdotool", *map(str, args)], env=self.env,
                            text=True, capture_output=True)
         if p.returncode != 0:
-            raise AssertionError(f"xdotool {' '.join(map(str, args))}: {p.stderr}")
+            self.log_err.flush()
+            raise AssertionError(
+                f"xdotool {' '.join(map(str, args))}: {p.stderr} "
+                f"(alive={self.proc.poll() is None}, stderr={self.err_text()!r})")
         return p.stdout
 
     def click_at(self, x, y):
