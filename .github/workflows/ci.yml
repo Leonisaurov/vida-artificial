@@ -39,8 +39,15 @@ jobs:
           test -S "$XDG_RUNTIME_DIR/wayland-life"
           export WAYLAND_DISPLAY=wayland-life SDL_VIDEODRIVER=wayland
           export LD_LIBRARY_PATH="$RUNNER_TEMP/sdl-install/lib:$RUNNER_TEMP/sdl-install/lib64:${LD_LIBRARY_PATH:-}"
-          timeout 30 build/life-sim --video-driver wayland --ui-frames 3 2> "$RUNNER_TEMP/wayland-ui.log"
-          cat "$RUNNER_TEMP/wayland-ui.log"
+          set +e
+          timeout 30 build/life-sim --video-driver wayland --ui-frames 3 > "$RUNNER_TEMP/wayland-ui.log" 2>&1
+          wayland_code=$?
+          set -e
+          echo "--- weston.log ---"
+          cat "$RUNNER_TEMP/weston.log" || true
+          echo "--- wayland-ui.log ---"
+          cat "$RUNNER_TEMP/wayland-ui.log" || true
+          test "$wayland_code" -eq 0
           grep -q '^SDL video: wayland$' "$RUNNER_TEMP/wayland-ui.log"
       - name: X11 smoke test
         run: |
