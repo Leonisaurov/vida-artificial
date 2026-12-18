@@ -22,7 +22,7 @@
 #define UI_EVENT_BUFFER 32
 #define UI_POLL_BATCH 256
 #define UI_MAX_EVENTS_SHOWN 24
-#define UI_MAX_PICKER_CARDS 12
+#define UI_MAX_PICKER_CARDS 16
 #define UI_HISTORY_SAMPLES 240
 #define UI_PI 3.14159265358979323846
 
@@ -34,7 +34,9 @@ typedef enum {
     BTN_GROUP_SELECT, BTN_GROUP_CLEAR,
     BTN_PICKER_CLOSE, BTN_HELP_CLOSE, BTN_GUIDE_HIDE, BTN_GUIDE_SHOW,
     BTN_PICKER_GUIDED, BTN_PICKER_LAB, BTN_LAB_DENSITY, BTN_LAB_HEAT,
-    BTN_LAB_CHEM, BTN_LAB_SEED_MINUS, BTN_LAB_SEED_PLUS, BTN_LAB_CREATE
+    BTN_LAB_CHEM, BTN_LAB_SEED_MINUS, BTN_LAB_SEED_PLUS, BTN_LAB_CREATE,
+    BTN_LAB_SUPPLY, BTN_LAB_COLLECTIVE, BTN_LAB_REORG, BTN_LAB_COMPART,
+    BTN_LAB_SPATIAL, BTN_LAB_COPY
 } ButtonId;
 
 typedef struct {
@@ -59,6 +61,7 @@ typedef struct {
     int picker_card_count;
     SDL_FRect lab_panel, lab_density, lab_heat, lab_chem;
     SDL_FRect lab_seed_minus, lab_seed_plus, lab_seed_display, lab_create;
+    SDL_FRect lab_supply, lab_collective, lab_reorg, lab_compart, lab_spatial, lab_copy;
     SDL_FRect tab_act, tab_det, tab_graph, graph_toggle;
     SDL_FRect events_area, details_area;
     SDL_FRect group_btn, group_clear_btn;
@@ -148,6 +151,18 @@ static const char *lab_heat_label(int i) {
 }
 static const char *lab_chem_label(bool extended) {
     return extended ? "Química: Extendida" : "Química: Base";
+}
+static const char *lab_supply_label(int i) {
+    static const char *names[] = {"Reservorio: Ninguno", "Reservorio: Finito",
+                                  "Reservorio: Constante", "Reservorio: Variable"};
+    return names[i < 0 ? 0 : i > 3 ? 3 : i];
+}
+static const char *lab_toggle_label(const char *name, bool on) {
+    static char bufs[6][64];
+    static int slot = 0;
+    char *buf = bufs[slot++ % 6];
+    snprintf(buf, 64, "%s: %s", name, on ? "Sí" : "No");
+    return buf;
 }
 static unsigned lab_density_value(int i) { return i <= 0 ? 200u : i == 1 ? 450u : 700u; }
 static unsigned lab_heat_value(int i) { return i <= 0 ? 0u : i == 1 ? 12u : 40u; }
@@ -268,6 +283,8 @@ typedef struct {
     int lab_density, lab_heat; /* preset indices */
     bool lab_extended;
     int lab_seed_offset;
+    int lab_supply; /* 0 none, 1 finite, 2 constant, 3 variable */
+    bool lab_collective, lab_reorg, lab_compartments, lab_spatial, lab_copy;
     bool show_help;
     int sidebar_tab; /* 0 activity, 1 details, 2 graphs */
     UiSample history[UI_HISTORY_SAMPLES];
@@ -900,13 +917,19 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
         snprintf(buf, cap, "Entrada externa al reservorio: +%u de energía útil",
                  e->amount);
         break;
+    case LIFE_EVENT_HEAT_SINK:
+        snprintf(buf, cap, "Sumidero térmico: −%u de calor en (%u, %u)",
+                 e->amount, x, y);
+        break;
     default:
         snprintf(buf, cap, "Suceso del motor");
         break;
     }
 }
 static void event_balance(const LifeEvent *e, char *buf, size_t cap) {
-    if (e->type == LIFE_EVENT_SUPPLY)
+    if (e->type == LIFE_EVENT_HEAT_SINK)
+        snprintf(buf, cap, "Calor −1 → salida contabilizada (sumidero)");
+    else if (e->type == LIFE_EVENT_SUPPLY)
         snprintf(buf, cap, "Reservorio −1 → carga +1 en el sitio · conservada");
     else if (e->type == LIFE_EVENT_RESERVOIR_INFLOW)
         snprintf(buf, cap, "ΔE = +%lld · entra energía útil desde fuera", (long long)e->energy_delta);
@@ -952,6 +975,7 @@ static SDL_Color event_color(const LifeEvent *e) {
     case LIFE_EVENT_CARRY: return rgba(94, 234, 212, 255);
     case LIFE_EVENT_SUPPLY: return rgba(250, 204, 21, 255);
     case LIFE_EVENT_RESERVOIR_INFLOW: return COL_OK;
+    case LIFE_EVENT_HEAT_SINK: return rgba(45, 212, 191, 255);
     case LIFE_EVENT_MOVE: return type_color(e->aux);
     default: return COL_TEXT;
     }
@@ -967,6 +991,7 @@ static double event_ttl(const LifeEvent *e) {
     case LIFE_EVENT_REWIRE: case LIFE_EVENT_CARRY: return 1.9;
     case LIFE_EVENT_SUPPLY: return 1.6;
     case LIFE_EVENT_RESERVOIR_INFLOW: return 1.4;
+    case LIFE_EVENT_HEAT_SINK: return 1.8;
     case LIFE_EVENT_REACTION_FORWARD:
     case LIFE_EVENT_REACTION_REVERSE: return 1.9;
     default: return 1.5;
@@ -1293,6 +1318,9 @@ static void refresh_selection_state(App *app, bool stepped) {
             break;
         case LIFE_EVENT_RESERVOIR_INFLOW:
             snprintf(msg, sizeof msg, "Entró energía útil externa al reservorio (+%u).", e->amount);
+            break;
+        case LIFE_EVENT_HEAT_SINK:
+            snprintf(msg, sizeof msg, "El sumidero térmico retiró 1 unidad de calor (salida contabilizada).");
             break;
         default: break;
         }
@@ -1667,15 +1695,17 @@ static void compute_layout(App *app, Layout *L) {
                 if (info && info->category == LIFE_SCENARIO_EXPERIMENTAL) L->picker_scenario[n++] = i;
             }
             L->picker_card_count = n;
-            float ch = minf(260.0f * s, (bottom - top) * 0.46f);
+            float ch = minf(180.0f * s, (bottom - top) * 0.30f);
             if (ch < 96.0f * s) ch = 96.0f * s;
+            float card_w = n > 2 ? (L->picker_panel.w - 2.0f * pad -
+                                    (float)(n - 1) * gap) / (float)n : cw;
             for (int i = 0; i < n; ++i) {
                 L->picker_cards[i] = (SDL_FRect){
-                    pleft + (float)i * (cw + gap), top, cw, ch
+                    pleft + (float)i * (card_w + gap), top, card_w, ch
                 };
             }
             float ly = top + ch + 12.0f * s;
-            float lh = minf(162.0f * s, bottom - ly);
+            float lh = minf(252.0f * s, bottom - ly);
             if (lh < 92.0f * s) lh = 92.0f * s;
             L->lab_panel = (SDL_FRect){pleft, ly, L->picker_panel.w - 2.0f * pad, lh};
             float lp = 14.0f * s;
@@ -1713,6 +1743,38 @@ static void compute_layout(App *app, Layout *L) {
             layout_button(app, L, BTN_LAB_CREATE, L->lab_create, "Crear universo",
                           "Crear un mundo disperso 64×64 con estas condiciones iniciales",
                           "", false, false, false);
+            float row3 = row2 + bh + 8.0f * s;
+            L->lab_supply = (SDL_FRect){lx, row3, bw, bh};
+            L->lab_collective = (SDL_FRect){lx + bw + bgap, row3, bw, bh};
+            L->lab_reorg = (SDL_FRect){lx + 2.0f * (bw + bgap), row3, bw, bh};
+            layout_button(app, L, BTN_LAB_SUPPLY, L->lab_supply,
+                          lab_supply_label(app->lab_supply),
+                          "Reservorio externo: ninguno, finito, constante o variable (la tasa es por unidad virtual)",
+                          "", app->lab_supply > 0, false, false);
+            layout_button(app, L, BTN_LAB_COLLECTIVE, L->lab_collective,
+                          lab_toggle_label("Colectivo", app->lab_collective),
+                          "Activar movimiento rígido de grupos enlazados pagado con carga",
+                          "", app->lab_collective, false, false);
+            layout_button(app, L, BTN_LAB_REORG, L->lab_reorg,
+                          lab_toggle_label("Reorg.", app->lab_reorg),
+                          "Activar reorganización local de enlaces conservando energía",
+                          "", app->lab_reorg, false, false);
+            float row4 = row3 + bh + 8.0f * s;
+            L->lab_compart = (SDL_FRect){lx, row4, bw, bh};
+            L->lab_spatial = (SDL_FRect){lx + bw + bgap, row4, bw, bh};
+            L->lab_copy = (SDL_FRect){lx + 2.0f * (bw + bgap), row4, bw, bh};
+            layout_button(app, L, BTN_LAB_COMPART, L->lab_compart,
+                          lab_toggle_label("Paredes", app->lab_compartments),
+                          "Activar compartimentos: los grupos enlazados bloquean la difusión en sus aristas",
+                          "", app->lab_compartments, false, false);
+            layout_button(app, L, BTN_LAB_SPATIAL, L->lab_spatial,
+                          lab_toggle_label("Entorno esp.", app->lab_spatial),
+                          "Restringir el suministro a la mitad izquierda y añadir un sumidero térmico contable a la derecha",
+                          "", app->lab_spatial, false, false);
+            layout_button(app, L, BTN_LAB_COPY, L->lab_copy,
+                          lab_toggle_label("Copia estructural", app->lab_copy),
+                          "Activar la copia estructural programada por plantilla (mecanismo diseñado, no autoorganización)",
+                          "", app->lab_copy, false, false);
         }
         if (app->picker_can_close) {
             float bw = button_text_width(app, "Volver") + 2.0f * 10.0f * s;
@@ -1840,7 +1902,30 @@ static bool create_lab_world(App *app) {
     c.density = lab_density_value(app->lab_density);
     c.heat = lab_heat_value(app->lab_heat);
     c.mutation = 25; c.substeps = 1; c.flux = 0;
-    c.phases = LIFE_ALL | (app->lab_extended ? LIFE_EXTENDED : 0u);
+    bool need_energy = app->lab_supply > 0 || app->lab_spatial;
+    bool extended = app->lab_extended || app->lab_spatial;
+    c.phases = LIFE_ALL;
+    if (extended) c.phases |= LIFE_EXTENDED;
+    if (app->lab_collective) c.phases |= LIFE_COLLECTIVE;
+    if (app->lab_reorg) c.phases |= LIFE_REORGANIZE;
+    if (app->lab_compartments) c.phases |= LIFE_COMPARTMENTS;
+    if (app->lab_copy) c.phases |= LIFE_STRUCT_COPY;
+    if (need_energy) c.phases |= LIFE_OPEN_ENERGY;
+    if (app->lab_spatial) c.phases |= LIFE_SPATIAL_ENERGY;
+    if (need_energy) {
+        int mode = app->lab_supply;
+        if (app->lab_spatial && mode == 0) mode = 1;
+        c.ext_mode = mode == 3 ? LIFE_EXT_VARIABLE :
+                     mode == 2 ? LIFE_EXT_CONSTANT : LIFE_EXT_FINITE;
+        c.ext_stock = 200;
+        c.ext_rate = mode >= 2 ? 2 : 0;
+        c.ext_period = 20; c.ext_xfer = 4;
+        if (app->lab_spatial) {
+            c.supply_zone = LIFE_ZONE_LEFT;
+            c.sink_zone = LIFE_SINK_RIGHT;
+            c.sink_rate = 1;
+        }
+    }
     c.boundary = LIFE_PERIODIC; c.mode = LIFE_DISPERSED;
     uint64_t seed = lab_seed_value(app->lab_seed_offset);
     LifeWorld nw = {0};
@@ -1862,10 +1947,12 @@ static bool create_lab_world(App *app) {
     app->show_picker = false;
     app->show_help = false;
     reset_after_world_change(app, true);
-    char msg[220];
+    char msg[256];
     snprintf(msg, sizeof msg,
-             "Universo experimental creado: 64×64, densidad %u, calor %u, %s, semilla %" PRIu64,
-             c.density, c.heat, app->lab_extended ? "química extendida" : "química base", seed);
+             "Universo experimental creado: 64×64, densidad %u, calor %u, %s, %s, semilla %" PRIu64,
+             c.density, c.heat, extended ? "química extendida" : "química base",
+             c.phases & LIFE_OPEN_ENERGY ? lab_supply_label(app->lab_supply) : "sin reservorio",
+             seed);
     toast(app, msg);
     return true;
 }
@@ -2343,6 +2430,88 @@ static void draw_letter_centered(App *app, FontId font, SDL_Color color,
     float ty = cy - (float)th * 0.5f - side * 0.03f;
     draw_text(app, font, color, tx, ty, str);
 }
+static void world_zone_screen_rect(App *app, uint32_t zone, float *x, float *y,
+                                   float *w, float *h) {
+    const LifeConfig *c = &app->world->config;
+    double x0 = 0.0, y0 = 0.0, x1 = (double)c->width, y1 = (double)c->height;
+    switch (zone) {
+    case LIFE_ZONE_LEFT: x1 = (double)(c->width / 2u); break;
+    case LIFE_ZONE_RIGHT: x0 = (double)(c->width / 2u); break;
+    case LIFE_ZONE_CENTER:
+        x0 = (double)(c->width / 3u); x1 = (double)(c->width - c->width / 3u);
+        y0 = (double)(c->height / 3u); y1 = (double)(c->height - c->height / 3u);
+        break;
+    case LIFE_ZONE_BORDER: break;
+    default: break;
+    }
+    double sx0, sy0, sx1, sy1;
+    life_camera_world_to_screen(&app->cam, x0, y0, &sx0, &sy0);
+    life_camera_world_to_screen(&app->cam, x1, y1, &sx1, &sy1);
+    *x = (float)sx0; *y = (float)sy0;
+    *w = (float)(sx1 - sx0); *h = (float)(sy1 - sy0);
+}
+static void draw_energy_zone(App *app, Layout *L, uint32_t zone, SDL_Color tint,
+                             SDL_Color edge, const char *label, float s) {
+    if (zone == LIFE_ZONE_ALL) return;
+    float x, y, w, h;
+    world_zone_screen_rect(app, zone, &x, &y, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    if (zone == LIFE_ZONE_BORDER) {
+        float side = (float)app->cam.scale;
+        outline_rect(app, (SDL_FRect){x, y, w, h}, edge, maxf(2.0f, side * 0.35f));
+        outline_rect(app, (SDL_FRect){x + side, y + side, w - 2.0f * side, h - 2.0f * side},
+                     with_alpha(tint, 70), 1.0f);
+    } else {
+        fill_rect(app, x, y, w, h, tint);
+        outline_rect(app, (SDL_FRect){x, y, w, h}, edge, maxf(1.0f, 1.2f * s));
+    }
+    if (label && w > 60.0f * s && h > 24.0f * s) {
+        float lx = maxf(x + 6.0f * s, L->map.x + 6.0f * s);
+        float ly = maxf(y + 5.0f * s, L->map.y + 5.0f * s);
+        if (ly + 14.0f * s < L->map.y + L->map.h && lx < L->map.x + L->map.w - 60.0f * s)
+            draw_text(app, F_SMALL, edge, lx, ly, label);
+    }
+}
+static void draw_region_overlay(App *app, Layout *L, uint32_t x0, uint32_t y0,
+                                uint32_t x1, uint32_t y1, float side) {
+    const LifeWorld *w = app->world;
+    float s = (float)app->scale;
+    /* Persistent spatial energy environment: supply left/zone, accounted sink. */
+    if (w->config.phases & LIFE_SPATIAL_ENERGY) {
+        SDL_Color sy = rgba(250, 204, 21, 255);
+        SDL_Color sc = rgba(45, 212, 191, 255);
+        draw_energy_zone(app, L, w->config.supply_zone, with_alpha(sy, 16),
+                         with_alpha(sy, 150), "Suministro de carga", s);
+        draw_energy_zone(app, L, w->config.sink_zone, with_alpha(sc, 16),
+                         with_alpha(sc, 170), "Sumidero térmico", s);
+    }
+    if (app->view != LIFE_VIEW_STRUCTURE || !w->region_class ||
+        !(w->config.phases & LIFE_COMPARTMENTS)) return;
+    SDL_Color interior_tint = rgba(167, 139, 250, 24);
+    SDL_Color interior_edge = rgba(196, 181, 253, 210);
+    float thick = maxf(1.0f, 1.4f * s);
+    for (uint32_t y = y0; y < y1 && y < w->config.height; ++y) {
+        for (uint32_t x = x0; x < x1 && x < w->config.width; ++x) {
+            size_t i = (size_t)y * w->config.width + x;
+            if (w->region_class[i] != LIFE_REGION_INTERIOR) continue;
+            SDL_FRect cell;
+            site_cell_rect(app, (uint32_t)i, &cell);
+            fill_rect(app, cell.x, cell.y, cell.w, cell.h, interior_tint);
+            static const unsigned dirs[4] = {LIFE_N, LIFE_E, LIFE_S, LIFE_W};
+            for (int k = 0; k < 4; ++k) {
+                size_t j;
+                bool same = life_neighbor(w, i, dirs[k], &j) &&
+                            w->region_class[j] == LIFE_REGION_INTERIOR;
+                if (same) continue;
+                if (k == 0) draw_line_thick(app, cell.x, cell.y, cell.x + cell.w, cell.y, interior_edge, thick);
+                else if (k == 1) draw_line_thick(app, cell.x + cell.w, cell.y, cell.x + cell.w, cell.y + cell.h, interior_edge, thick);
+                else if (k == 2) draw_line_thick(app, cell.x, cell.y + cell.h, cell.x + cell.w, cell.y + cell.h, interior_edge, thick);
+                else draw_line_thick(app, cell.x, cell.y, cell.x, cell.y + cell.h, interior_edge, thick);
+            }
+            (void)side;
+        }
+    }
+}
 static void draw_world_shapes(App *app, Layout *L, uint32_t x0, uint32_t y0,
                               uint32_t x1, uint32_t y1, float side) {
     (void)L;
@@ -2652,6 +2821,12 @@ static void draw_event_effect(App *app, Layout *L, const LifeEvent *ev,
     case LIFE_EVENT_RESERVOIR_INFLOW:
         /* Reservoir inflow has no single world location; keep it in the feed. */
         return;
+    case LIFE_EVENT_HEAT_SINK:
+        draw_sprite(app, 4, x1, y1, side * 1.45f, col, (unsigned)(alpha * 225.0f));
+        draw_arrow(app, x1, y1 - side * 0.25f, x1, y1 - side * 1.25f, col, lw * 1.1f,
+                   maxf(5.0f, side * 0.28f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
     default:
         draw_sprite(app, 4, x1, y1, side * 1.3f, col, (unsigned)(alpha * 220.0f));
         show_tag = focused;
@@ -2702,6 +2877,7 @@ static void draw_world(App *app, Layout *L, double now) {
         visible_range(app, L, &x0, &y0, &x1, &y1);
         if (matter && side >= 10.0f)
             draw_world_grid(app, L, x0, y0, x1, y1, side);
+        draw_region_overlay(app, L, x0, y0, x1, y1, side);
         draw_world_links(app, L, x0, y0, x1, y1);
         draw_world_shapes(app, L, x0, y0, x1, y1, side);
         draw_selection_overlays(app, L, side);
@@ -3296,6 +3472,8 @@ static void draw_sidebar(App *app, Layout *L) {
                         snprintf(bal, sizeof bal, "reservorio −1 · carga +1");
                     else if (ev.type == LIFE_EVENT_RESERVOIR_INFLOW)
                         snprintf(bal, sizeof bal, "entra energía útil");
+                    else if (ev.type == LIFE_EVENT_HEAT_SINK)
+                        snprintf(bal, sizeof bal, "calor −1 · salida contabilizada");
                     else
                         snprintf(bal, sizeof bal, "energía conservada");
                     snprintf(meta, sizeof meta, "t=%" PRIu64 " · (%u, %u) · %s",
@@ -3324,7 +3502,7 @@ static void draw_sidebar(App *app, Layout *L) {
             refresh_stats(app);
             const LifeWorld *w = app->world;
             const LifeHistory *h = &w->history;
-            struct { char label[32]; char value[200]; } rows[54];
+            struct { char label[32]; char value[200]; } rows[64];
             int nr = 0;
             LifeCounters cnt;
             life_counters_get(w, &cnt);
@@ -3350,7 +3528,8 @@ static void draw_sidebar(App *app, Layout *L) {
                     {LIFE_EXTENDED, "química extendida"}, {LIFE_CARRIED, "carga transportada"},
                     {LIFE_REORGANIZE, "reorganización"},
                     {LIFE_OPEN_ENERGY, "energía externa"},
-                    {LIFE_COMPARTMENTS, "compartimentos"}
+                    {LIFE_COMPARTMENTS, "compartimentos"},
+                    {LIFE_SPATIAL_ENERGY, "entorno espacial"}
                 };
                 for (size_t pi = 0; pi < sizeof names / sizeof *names; ++pi) {
                     if (!(w->config.phases & names[pi].bit)) continue;
@@ -3391,6 +3570,16 @@ static void draw_sidebar(App *app, Layout *L) {
                      app->groups.diverse_signatures); nr++;
             snprintf(rows[nr].label, 32, "Aristas de frontera"); snprintf(rows[nr].value, 200, "%" PRIu64,
                      app->groups.boundary_edges); nr++;
+            snprintf(rows[nr].label, 32, "Paredes / permeables"); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64,
+                     app->groups.wall_blocked_edges, app->groups.permeable_boundary_edges); nr++;
+            snprintf(rows[nr].label, 32, "Regiones interior/ext."); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64,
+                     app->groups.interior_regions, app->groups.exterior_regions); nr++;
+            snprintf(rows[nr].label, 32, "Sitios interior/ext."); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64,
+                     app->groups.interior_sites, app->groups.exterior_sites); nr++;
+            snprintf(rows[nr].label, 32, "Calor interior/ext."); snprintf(rows[nr].value, 200, "%" PRIu64 " / %" PRIu64 " u.",
+                     app->groups.interior_heat, app->groups.exterior_heat); nr++;
+            snprintf(rows[nr].label, 32, "Mayor región interior"); snprintf(rows[nr].value, 200, "%" PRIu64 " sitios",
+                     app->groups.largest_interior); nr++;
             snprintf(rows[nr].label, 32, "Componente D"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.d); nr++;
             snprintf(rows[nr].label, 32, "Réplicas R"); snprintf(rows[nr].value, 200, "%" PRIu64, app->totals.replicators); nr++;
             snprintf(rows[nr].label, 32, "Energía inicial"); snprintf(rows[nr].value, 200, "%" PRIu64, h->initial_energy); nr++;
@@ -3407,6 +3596,21 @@ static void draw_sidebar(App *app, Layout *L) {
                 snprintf(rows[nr].value, 200, "%" PRIu64 " entradas · %" PRIu64 " transferencias",
                          cnt.events[LIFE_EVENT_RESERVOIR_INFLOW],
                          cnt.events[LIFE_EVENT_SUPPLY]); nr++;
+            }
+            if (w->config.phases & LIFE_SPATIAL_ENERGY) {
+                static const char *zones[] = {"todo", "mitad izquierda", "mitad derecha",
+                                              "centro", "borde"};
+                static const char *sinks[] = {"ninguno", "mitad derecha",
+                                              "centro", "borde"};
+                unsigned sz = w->config.supply_zone <= LIFE_ZONE_BORDER ? w->config.supply_zone : 0;
+                unsigned kz = w->config.sink_zone <= LIFE_SINK_BORDER ? w->config.sink_zone : 0;
+                snprintf(rows[nr].label, 32, "Zona de suministro");
+                snprintf(rows[nr].value, 200, "%s", zones[sz]); nr++;
+                snprintf(rows[nr].label, 32, "Sumidero térmico");
+                snprintf(rows[nr].value, 200, "%s · tasa %u/u.t.", sinks[kz], w->config.sink_rate); nr++;
+                snprintf(rows[nr].label, 32, "Calor retirado");
+                snprintf(rows[nr].value, 200, "%" PRIu64 " u. (%" PRIu64 " eventos)",
+                         cnt.heat_sink_units, cnt.events[LIFE_EVENT_HEAT_SINK]); nr++;
             }
             snprintf(rows[nr].label, 32, "Eventos del motor"); snprintf(rows[nr].value, 200, "%" PRIu64 " (contador científico)",
                      cnt.total); nr++;
@@ -3616,12 +3820,12 @@ static void draw_picker(App *app, Layout *L) {
         panel_rect(app, lp, 9.0f * s, rgba(17, 26, 38, 255), COL_BORDER);
         draw_text(app, F_BOLD, COL_TEXT, lp.x + lpad, lp.y + lpad - 3.0f * s,
                   "Condiciones iniciales de un universo nuevo");
-        float note_y = L->lab_seed_display.y + L->lab_seed_display.h + 8.0f * s;
+        float note_y = L->lab_copy.y + L->lab_copy.h + 8.0f * s;
         const char *note =
-            "Mundo 64×64, borde periódico, 25‰ de mutación y semilla fija. La química extendida añade el componente D trivalente y la carga útil local; la química base usa solo A, B, C y calor.";
-        if (note_y < lp.y + lp.h - 8.0f * s)
+            "Mundo 64×64, borde periódico, 25‰ de mutación y semilla fija. Química extendida: D trivalente y carga útil. Las extensiones son mecanismos diseñados y opcionales; con Entorno esp. el reservorio suministra carga solo a la izquierda y un sumidero retira calor contabilizado a la derecha. La copia estructural se mantiene separada como mecanismo programado.";
+        if (note_y < lp.y + lp.h - 4.0f * s)
             draw_wrapped(app, F_SMALL, COL_MUTED, lp.x + lpad, note_y,
-                         lp.w - 2.0f * lpad, 13.5f * s, note, 3, true, true, NULL);
+                         lp.w - 2.0f * lpad, 12.5f * s, note, 4, true, true, NULL);
         /* Guide to use the experimental universe, filling the remaining panel space. */
         float pbottom = p.y + p.h - pad - (app->picker_can_close ? 34.0f * s : 18.0f * s);
         float ty = lp.y + lp.h + 10.0f * s;
@@ -3747,7 +3951,7 @@ static void draw_help(App *app, Layout *L) {
             "1 Materia: componentes y enlaces.\n2 Calor: mapa térmico y escala de unidades.\n3 Energía: calor + energía interna + enlaces (E/S) + carga.\n4 Estructuras: enlaces y grupos conectados.\n5 Carga: depósito local de energía aprovechable (0–15); no se difunde y se degrada a calor.",
             x1, &y1, col_w, bottom);
         help_section(app, "Límites del modelo",
-            "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia. La química extendida (--extended) y las fases colectiva, de copia estructural, de reorganización, de compartimentos y de energía externa son mecanismos diseñados y opcionales. Con compartimentos, los sitios enlazados bloquean la difusión en sus aristas que no son enlace (paredes térmicas). Con energía externa, un reservorio transfiere carga útil (nunca calor) y su contabilidad se conserva junto con el mundo. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
+            "Los grupos enlazados son agrupaciones de componentes: no son organismos vivos ni demuestran replicación espontánea. R y la copia con herencia solo existen en el control programado del escenario Copia. La química extendida (--extended) y las fases colectiva, de copia estructural, de reorganización, de compartimentos y de energía externa son mecanismos diseñados y opcionales. Con compartimentos, los sitios enlazados bloquean la difusión en sus aristas que no son enlace (paredes térmicas). Con energía externa, un reservorio transfiere carga útil (nunca calor) y su contabilidad se conserva junto con el mundo; con entorno espacial el suministro se restringe a una zona (amarillo) y un sumidero retira calor contabilizado como salida (turquesa). En Estructuras, las regiones interiores delimitadas se tiñen y contornean en violeta. La difusión usa enteros y puede congelar gradientes pequeños. La conservación es contable, no equilibrio termodinámico.",
             x1, &y1, col_w, bottom);
         help_section(app, "Controles",
             "Espacio: pausar o continuar.\n→ (derecha): avanzar un paso en pausa.\n1–5: cambiar de vista.\nM: alternar escala absoluta/normalizada de las gráficas.\n+ / −: cambiar velocidad.\nRueda: acercar o alejar centrado en el cursor.\nArrastrar en el mapa (cualquier botón): desplazar.\nClic: seleccionar sitio · F: encuadrar.\nF5: guardar world.life · F1: esta ayuda.\nTab / Shift+Tab: recorrer controles.\nEnter o Espacio: activar el control enfocado.\nEsc: cerrar diálogo, soltar foco o salir.",
@@ -3759,7 +3963,7 @@ static void draw_help(App *app, Layout *L) {
             "Cada operación aceptada por el motor (desplazamiento, reacción, enlace, nacimiento, difusión, intercambio) se registra en el historial reciente con tiempo, posición y balance. El mapa la resalta brevemente. Haz clic en una fila del historial para pausar y fijar el suceso en el mapa. Los efectos no inventan interacciones.",
             x2, &y2, col_w, bottom);
         help_section(app, "Escenarios y series",
-            "El selector separa el Aprendizaje guiado (escenarios pequeños con semilla fija) del Universo experimental (materia dispersa 64×64, sin estructuras preparadas). En la pestaña experimental puedes ajustar densidad, calor, semilla y química base o extendida antes de crear un mundo. La pestaña Serie dibuja poblaciones, organización y energía en escala normalizada por serie o absoluta compartida (tecla M o botón); la pestaña Detalles muestra el balance energético, el reservorio externo cuando existe y los contadores científicos, independientes del historial visual.",
+            "El selector separa el Aprendizaje guiado (escenarios pequeños con semilla fija) del Universo experimental (materia dispersa 64×64, sin estructuras preparadas). En la pestaña experimental puedes ajustar densidad, calor, semilla, química, reservorio, mecanismos activos y entorno espacial antes de crear un mundo; la copia estructural se activa aparte como mecanismo programado. La pestaña Serie dibuja poblaciones, organización y energía en escala normalizada por serie o absoluta compartida (tecla M o botón); la pestaña Detalles muestra el balance energético, el reservorio externo cuando existe y los contadores científicos, independientes del historial visual.",
             x2, &y2, col_w, bottom);
     } else {
         float y1 = top;
@@ -3800,6 +4004,12 @@ static void draw_world_hover_tooltip(App *app, Layout *L) {
         else snprintf(l2, sizeof l2, "%s · carga %u", brief, s.charge);
     } else if (s.bonds) snprintf(l2, sizeof l2, "%s · enlazado", brief);
     else snprintf(l2, sizeof l2, "%s", brief);
+    if (w->region_class && app->hover_index < w->count) {
+        const char *rc = w->region_class[app->hover_index] == LIFE_REGION_INTERIOR ? "interior" :
+                         w->region_class[app->hover_index] == LIFE_REGION_WALL ? "pared" : "exterior";
+        size_t used = strlen(l2);
+        snprintf(l2 + used, sizeof l2 - used, " · región %s", rc);
+    }
     float sc = (float)app->scale;
     float pad = 8.0f * sc;
     float max_w = 260.0f * sc;
@@ -3892,6 +4102,8 @@ static bool is_picker_button_id(int id) {
     case BTN_PICKER_CLOSE: case BTN_PICKER_GUIDED: case BTN_PICKER_LAB:
     case BTN_LAB_DENSITY: case BTN_LAB_HEAT: case BTN_LAB_CHEM:
     case BTN_LAB_SEED_MINUS: case BTN_LAB_SEED_PLUS: case BTN_LAB_CREATE:
+    case BTN_LAB_SUPPLY: case BTN_LAB_COLLECTIVE: case BTN_LAB_REORG:
+    case BTN_LAB_COMPART: case BTN_LAB_SPATIAL: case BTN_LAB_COPY:
         return true;
     default:
         return false;
@@ -4090,6 +4302,29 @@ static void activate_button(App *app, int id, double now, bool *clock_reset) {
         break;
     case BTN_LAB_CREATE:
         if (!create_lab_world(app)) toast(app, "No se pudo crear el universo experimental");
+        break;
+    case BTN_LAB_SUPPLY:
+        app->lab_supply = (app->lab_supply + 1) % 4;
+        if (app->lab_supply > 0 || app->lab_spatial) app->lab_extended = true;
+        break;
+    case BTN_LAB_COLLECTIVE:
+        app->lab_collective = !app->lab_collective;
+        break;
+    case BTN_LAB_REORG:
+        app->lab_reorg = !app->lab_reorg;
+        break;
+    case BTN_LAB_COMPART:
+        app->lab_compartments = !app->lab_compartments;
+        break;
+    case BTN_LAB_SPATIAL:
+        app->lab_spatial = !app->lab_spatial;
+        if (app->lab_spatial) {
+            app->lab_extended = true;
+            if (app->lab_supply == 0) app->lab_supply = 1;
+        }
+        break;
+    case BTN_LAB_COPY:
+        app->lab_copy = !app->lab_copy;
         break;
     case BTN_GROUP_SELECT:
         enter_group_selection(app);
@@ -4585,6 +4820,12 @@ int life_ui(LifeWorld *w, const LifeUiOptions *options) {
     app.lab_heat = 1;
     app.lab_extended = false;
     app.lab_seed_offset = 0;
+    app.lab_supply = 0;
+    app.lab_collective = false;
+    app.lab_reorg = false;
+    app.lab_compartments = false;
+    app.lab_spatial = false;
+    app.lab_copy = false;
     app.history_last_tick = UINT64_MAX;
     app.history_last_time = 0.0;
     app.details_scroll = 0;

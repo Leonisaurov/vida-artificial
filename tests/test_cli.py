@@ -116,6 +116,70 @@ with tempfile.TemporaryDirectory() as tmp:
     assert int(vrows[-1]["reservoir_inflow"]) == 100
     run("--headless", "--supply-mode", "bogus", ok=False)
     run("--headless", "--supply-xfer", 5000, ok=False)
+    # External inflows are per virtual-time unit and coherent with --substeps.
+    sub_csv = {}
+    for sub, steps in ((1, 12), (4, 48)):
+        path = root / f"sub{sub}.csv"
+        run("--headless", "--width", 12, "--height", 10, "--density", 250, "--heat", 4,
+            "--seed", 9, "--extended", "--supply-mode", "constant", "--reservoir", 0,
+            "--supply-rate", 3, "--supply-xfer", 4, "--substeps", sub,
+            "--steps", steps, "--check", "--csv", path, "--every", steps)
+        with path.open(newline="") as f:
+            sub_csv[sub] = list(csv.DictReader(f))[-1]
+    assert int(sub_csv[1]["reservoir_inflow"]) == 36
+    assert int(sub_csv[4]["reservoir_inflow"]) == 36
+    var_sub = {}
+    for sub, steps in ((1, 12), (4, 48)):
+        path = root / f"varsub{sub}.csv"
+        run("--headless", "--width", 12, "--height", 10, "--density", 250, "--heat", 4,
+            "--seed", 9, "--extended", "--supply-mode", "variable", "--reservoir", 0,
+            "--supply-rate", 5, "--supply-period", 4, "--supply-xfer", 1,
+            "--substeps", sub, "--steps", steps, "--check", "--csv", path, "--every", steps)
+        with path.open(newline="") as f:
+            var_sub[sub] = list(csv.DictReader(f))[-1]
+    assert int(var_sub[1]["reservoir_inflow"]) == 40
+    assert int(var_sub[4]["reservoir_inflow"]) == 40
+    spatial_csv = root / "spatial.csv"
+    run("--headless", "--width", 24, "--height", 24, "--density", 0, "--heat", 10,
+        "--seed", 7, "--spatial-energy", "--reservoir", 80, "--supply-xfer", 4,
+        "--supply-zone", "left", "--sink-zone", "right", "--sink-rate", 3,
+        "--steps", 60, "--check", "--csv", spatial_csv, "--every", 30,
+        "--save", root / "spatial.life")
+    run("--headless", "--load", root / "spatial.life", "--steps", 20, "--check")
+    with spatial_csv.open(newline="") as f:
+        spatial_reader = csv.DictReader(f)
+        assert {"wall_blocked_edges", "permeable_boundary_edges", "interior_regions",
+                "exterior_regions", "interior_sites", "exterior_sites",
+                "interior_heat", "exterior_heat", "largest_interior",
+                "heat_sink_events", "heat_sink_units"} <= set(spatial_reader.fieldnames)
+        spatial_rows = list(spatial_reader)
+    assert len(spatial_rows) == 3 and all("None" not in r for r in spatial_rows)
+    sfirst = spatial_rows[0]
+    for r in spatial_rows:
+        assert (int(r["energy"]) + int(r["reservoir"]) ==
+                int(sfirst["energy"]) + int(sfirst["reservoir"]) + int(r["energy_in"])
+                + int(r["reservoir_inflow"]) - int(r["energy_out"]))
+    assert int(spatial_rows[-1]["heat_sink_units"]) > 0
+    assert int(spatial_rows[-1]["heat_sink_events"]) == int(spatial_rows[-1]["heat_sink_units"])
+    assert int(spatial_rows[-1]["heat_sink_units"]) == int(spatial_rows[-1]["energy_out"])
+    integrated_csv = root / "integrated.csv"
+    run("--headless", "--scenario", "experimental-integrado", "--steps", 60, "--check",
+        "--csv", integrated_csv, "--every", 30, "--save", root / "integrated.life")
+    run("--headless", "--load", root / "integrated.life", "--steps", 20, "--check")
+    with integrated_csv.open(newline="") as f:
+        integrated_rows = list(csv.DictReader(f))
+    assert len(integrated_rows) == 3 and all("None" not in r for r in integrated_rows)
+    assert int(integrated_rows[-1]["wall_blocked_edges"]) == int(integrated_rows[-1]["boundary_edges"])
+    assert int(integrated_rows[-1]["permeable_boundary_edges"]) == 0
+    assert int(integrated_rows[-1]["heat_sink_units"]) > 0
+    assert int(integrated_rows[-1]["reservoir_inflow"]) == 60
+    ifirst = integrated_rows[0]
+    for r in integrated_rows:
+        assert (int(r["energy"]) + int(r["reservoir"]) ==
+                int(ifirst["energy"]) + int(ifirst["reservoir"]) + int(r["energy_in"])
+                + int(r["reservoir_inflow"]) - int(r["energy_out"]))
+    run("--headless", "--supply-zone", "bogus", ok=False)
+    run("--headless", "--sink-zone", "bogus", ok=False)
     run("--headless", "--load", root / "open.life", "--open-energy", ok=False)
     run("--headless", "--load", state, "--extended", ok=False)
     run("--headless", "--load", state, "--seed", 1, ok=False)

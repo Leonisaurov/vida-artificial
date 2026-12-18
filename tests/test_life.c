@@ -390,6 +390,45 @@ static void test_scenarios(void) {
     CHECK(life_totals(&w).energy + w.external.reservoir == total0);
     life_world_destroy(&w);
 
+    /* 12: integrated experimental universe combines compatible extensions
+       without R or programmed structural copy by default. */
+    CHECK(life_scenario_find("experimental-integrado") == 12);
+    CHECK(life_scenario_create(&w, 12));
+    CHECK((w.config.phases & (LIFE_EXTENDED | LIFE_CARRIED | LIFE_COLLECTIVE |
+                              LIFE_REORGANIZE | LIFE_COMPARTMENTS |
+                              LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY)) ==
+          (LIFE_EXTENDED | LIFE_CARRIED | LIFE_COLLECTIVE |
+           LIFE_REORGANIZE | LIFE_COMPARTMENTS |
+           LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY));
+    CHECK(!(w.config.phases & LIFE_STRUCT_COPY));
+    CHECK(w.config.mode == LIFE_DISPERSED && w.config.boundary == LIFE_CLOSED);
+    CHECK(w.config.supply_zone == LIFE_ZONE_LEFT &&
+          w.config.sink_zone == LIFE_SINK_RIGHT && w.config.sink_rate == 1);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    uint64_t integ0 = life_totals(&w).energy + w.external.reservoir;
+    for (unsigned k = 0; k < 40; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    CHECK(life_totals(&w).energy + w.external.reservoir ==
+          integ0 + w.external.inflow - w.history.energy_out);
+    CHECK(w.history.births == 0 && life_totals(&w).replicators == 0);
+    LifeGroups gi = {0};
+    CHECK(life_groups(&w, &gi));
+    CHECK(gi.wall_blocked_edges == gi.boundary_edges &&
+          gi.permeable_boundary_edges == 0);
+    CHECK(life_save(&w, "test-integrado.life"));
+    LifeWorld loaded = {0};
+    CHECK(life_load(&loaded, "test-integrado.life"));
+    CHECK(life_hash(&loaded) == life_hash(&w) && life_validate(&loaded) &&
+          life_balanced(&loaded));
+    CHECK(loaded.config.supply_zone == LIFE_ZONE_LEFT &&
+          loaded.config.sink_zone == LIFE_SINK_RIGHT &&
+          loaded.config.sink_rate == 1);
+    for (unsigned k = 0; k < 20; ++k)
+        CHECK(life_step(&w, NULL) && life_step(&loaded, NULL));
+    CHECK(life_hash(&w) == life_hash(&loaded) && life_balanced(&loaded));
+    life_world_destroy(&loaded);
+    CHECK(remove("test-integrado.life") == 0);
+    life_world_destroy(&w);
 }
 static void test_collective(void) {
     LifeConfig c = small(); c.width = 8; c.height = 8; c.density = 0; c.heat = 0;
@@ -1393,11 +1432,188 @@ static void test_compartments(void) {
     }
 }
 
+
+static void test_external_substeps(void) {
+    /* External inflow and supply budget are defined per virtual time unit
+       and distributed across substeps with quotient and remainder. The same
+       virtual duration gives the same inflow at substeps 1, 2 and 4. */
+    LifeConfig base = small(); base.width = 10; base.height = 10;
+    base.density = 250; base.heat = 4; base.flux = 0; base.boundary = LIFE_CLOSED;
+    base.phases = LIFE_EXTENDED | LIFE_OPEN_ENERGY;
+    base.ext_mode = LIFE_EXT_CONSTANT; base.ext_stock = 0;
+    base.ext_rate = 3; base.ext_period = 7; base.ext_xfer = 4;
+    for (uint32_t sub = 1; sub <= 4; sub *= 2) {
+        LifeWorld w = {0}, w2 = {0};
+        LifeConfig c = base; c.substeps = sub;
+        CHECK(life_world_create(&w, &c, 41));
+        CHECK(life_world_create(&w2, &c, 41));
+        uint64_t before = life_totals(&w).energy + w.external.reservoir;
+        for (unsigned k = 0; k < 10u * sub; ++k) {
+            CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+            CHECK(life_step(&w2, NULL));
+            CHECK(life_totals(&w).energy + w.external.reservoir ==
+                  before + w.external.inflow);
+        }
+        CHECK(w.external.inflow == 30);
+        CHECK(life_hash(&w) == life_hash(&w2));
+        life_world_destroy(&w2);
+        life_world_destroy(&w);
+    }
+    /* Variable mode blocks are ext_period virtual units, not raw ticks. */
+    LifeConfig var = base;
+    var.ext_mode = LIFE_EXT_VARIABLE; var.ext_rate = 5;
+    var.ext_period = 4; var.ext_xfer = 1;
+    for (uint32_t sub = 1; sub <= 4; sub *= 2) {
+        LifeWorld w = {0};
+        LifeConfig c = var; c.substeps = sub;
+        CHECK(life_world_create(&w, &c, 42));
+        for (unsigned k = 0; k < 12u * sub; ++k)
+            CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        /* 12 virtual units with period 4: blocks 0-3 and 8-11 are on. */
+        CHECK(w.external.inflow == 40);
+        life_world_destroy(&w);
+    }
+}
+
+static void test_spatial_energy(void) {
+    /* Spatial supply and accounted sink: charge only appears in the supply
+       zone, heat is only removed inside the sink zone, and removed heat is
+       recorded as energy_out so usable energy and dispersed heat stay
+       separate while the global balance including the reservoir is exact. */
+    LifeConfig c = small(); c.width = 12; c.height = 10; c.density = 0;
+    c.heat = 0; c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = LIFE_EXTENDED | LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY;
+    c.ext_mode = LIFE_EXT_FINITE; c.ext_stock = 120; c.ext_rate = 0;
+    c.ext_period = 10; c.ext_xfer = 8; c.supply_zone = LIFE_ZONE_LEFT;
+    c.sink_zone = LIFE_SINK_RIGHT; c.sink_rate = 5;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 51));
+    for (size_t i = 0; i < w.count; ++i) {
+        w.sites[i].type = LIFE_A;
+        w.sites[i].heat = 5;
+    }
+    reset_totals(&w);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    uint64_t right_heat0 = 0;
+    for (uint32_t y = 0; y < c.height; ++y) for (uint32_t x = 0; x < c.width; ++x) {
+        uint32_t h = w.sites[(size_t)y * c.width + x].heat;
+        if (x >= c.width / 2) right_heat0 += h;
+    }
+    uint64_t initial = life_totals(&w).energy + w.external.reservoir;
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    for (unsigned k = 0; k < 60; ++k)
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+    uint64_t left_charge = 0, right_charge = 0, right_heat = 0;
+    for (uint32_t y = 0; y < c.height; ++y) for (uint32_t x = 0; x < c.width; ++x) {
+        const LifeSite *st = &w.sites[(size_t)y * c.width + x];
+        if (x < c.width / 2) left_charge += st->charge;
+        else { right_charge += st->charge; right_heat += st->heat; }
+    }
+    CHECK(left_charge > 0 && right_charge == 0);
+    CHECK(right_heat < right_heat0);
+    /* Every supply event landed in the left supply zone; every sink event
+       removed heat in the right sink zone. */
+    LifeEvent evs[256];
+    uint64_t seq = 0;
+    size_t got;
+    while ((got = life_events_poll(&w, seq, evs, 256, &seq)) > 0) {
+        for (size_t k = 0; k < got; ++k) {
+            uint32_t ex = evs[k].index % c.width;
+            if (evs[k].type == LIFE_EVENT_SUPPLY) CHECK(ex < c.width / 2);
+            if (evs[k].type == LIFE_EVENT_HEAT_SINK) CHECK(ex >= c.width / 2);
+        }
+    }
+    LifeCounters cnt;
+    life_counters_get(&w, &cnt);
+    CHECK(cnt.heat_sink_units > 0);
+    CHECK(cnt.events[LIFE_EVENT_HEAT_SINK] == cnt.heat_sink_units);
+    CHECK(w.history.energy_out == cnt.heat_sink_units);
+    CHECK(life_totals(&w).energy + w.external.reservoir ==
+          initial + w.external.inflow - w.history.energy_out);
+    /* v4 save/load keeps spatial configuration and deterministic trajectory. */
+    LifeWorld copy = {0};
+    CHECK(life_save(&w, "test-spatial.life"));
+    CHECK(life_load(&copy, "test-spatial.life"));
+    CHECK(life_hash(&copy) == life_hash(&w) && life_validate(&copy) && life_balanced(&copy));
+    CHECK(copy.config.supply_zone == LIFE_ZONE_LEFT &&
+          copy.config.sink_zone == LIFE_SINK_RIGHT && copy.config.sink_rate == 5);
+    for (unsigned k = 0; k < 20; ++k)
+        CHECK(life_step(&w, NULL) && life_step(&copy, NULL));
+    CHECK(life_hash(&w) == life_hash(&copy) && life_balanced(&w));
+    life_world_destroy(&copy);
+    CHECK(remove("test-spatial.life") == 0);
+    life_world_destroy(&w);
+    /* Negative controls: spatial requires open energy, and sink fields are
+       forbidden when the spatial phase is absent. */
+    LifeConfig bad = c; bad.phases = LIFE_EXTENDED | LIFE_SPATIAL_ENERGY;
+    CHECK(!life_world_create(&w, &bad, 1));
+    bad = c; bad.phases = LIFE_EXTENDED | LIFE_OPEN_ENERGY;
+    CHECK(!life_world_create(&w, &bad, 1));
+    bad = c; bad.phases = LIFE_EXTENDED | LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY;
+    bad.supply_zone = 99;
+    CHECK(!life_world_create(&w, &bad, 1));
+}
+
+static void test_regions(void) {
+    /* Closed 7x7 world with a bonded 5x5 C ring: the ring is a wall, the
+       3x3 inside is a delimited interior region, and the outer border is the
+       exterior region. Without the compartments phase the same topology is
+       reported as fully permeable exterior. */
+    for (int with_phase = 0; with_phase < 2; ++with_phase) {
+        LifeConfig c = small(); c.width = 7; c.height = 7; c.density = 0;
+        c.heat = 0; c.flux = 0; c.boundary = LIFE_CLOSED;
+        c.phases = with_phase ? (LIFE_BONDS | LIFE_COMPARTMENTS) : LIFE_BONDS;
+        LifeWorld w = {0};
+        CHECK(life_world_create(&w, &c, 61));
+        for (uint32_t y = 1; y <= 5; ++y) for (uint32_t x = 1; x <= 5; ++x) {
+            if (x != 1 && x != 5 && y != 1 && y != 5) continue;
+            w.sites[(size_t)y * 7 + x] = (LifeSite){.type = LIFE_C, .heat = 8};
+        }
+        for (uint32_t y = 1; y <= 5; ++y) for (uint32_t x = 1; x <= 5; ++x) {
+            if (x != 1 && x != 5 && y != 1 && y != 5) continue;
+            size_t i = (size_t)y * 7 + x;
+            if (x < 5 && (y == 1 || y == 5)) CHECK(life_try_bond(&w, i, LIFE_E));
+            if (y < 5 && (x == 1 || x == 5)) CHECK(life_try_bond(&w, i, LIFE_S));
+        }
+        for (uint32_t y = 1; y <= 5; ++y) for (uint32_t x = 1; x <= 5; ++x) {
+            if (x != 1 && x != 5 && y != 1 && y != 5) continue;
+            w.sites[(size_t)y * 7 + x].heat = 1;
+        }
+        for (uint32_t y = 2; y <= 4; ++y) for (uint32_t x = 2; x <= 4; ++x)
+            w.sites[(size_t)y * 7 + x].heat = 50;
+        reset_totals(&w);
+        CHECK(life_validate(&w) && life_balanced(&w));
+        LifeGroups g = {0};
+        CHECK(life_groups(&w, &g));
+        CHECK(g.groups == 1 && g.ring_groups == 1 && g.cycles == 1);
+        if (with_phase) {
+            CHECK(g.interior_regions == 1 && g.exterior_regions == 1);
+            CHECK(g.interior_sites == 9 && g.exterior_sites == 24);
+            CHECK(g.interior_heat == 450 && g.exterior_heat == 0);
+            CHECK(g.largest_interior == 9);
+            CHECK(g.wall_blocked_edges > 0 && g.permeable_boundary_edges == 0);
+            CHECK(w.region_class);
+            size_t center = (size_t)3 * 7 + 3;
+            CHECK(w.region_class[center] == LIFE_REGION_INTERIOR);
+            CHECK(w.region_class[0] == LIFE_REGION_EXTERIOR);
+            CHECK(w.region_class[8] == LIFE_REGION_WALL);
+        } else {
+            CHECK(g.interior_regions == 0 && g.exterior_regions == 1);
+            CHECK(g.interior_sites == 0 && g.exterior_sites == 49);
+            CHECK(g.exterior_heat == 466);
+            CHECK(g.wall_blocked_edges == 0);
+            CHECK(g.permeable_boundary_edges == g.boundary_edges);
+        }
+        life_world_destroy(&w);
+    }
+}
+
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
     test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
     test_energy_audit(); test_counters(); test_carried_and_reorganize(); test_structure_metrics();
     test_open_energy(); test_compartments();
+    test_external_substeps(); test_spatial_energy(); test_regions();
     puts("All life tests passed");
     return 0;
 }

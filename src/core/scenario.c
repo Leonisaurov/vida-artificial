@@ -99,6 +99,14 @@ static const LifeScenarioInfo infos[] = {
         "Avanza y abre Detalles: observa cómo disminuyen el reservorio y las unidades transferidas mientras la energía total del mundo más el reservorio se conserva. Cambia a la vista Carga (5).",
         "La energía entra solo como carga útil desde el reservorio; el calor disperso nunca se convierte de vuelta en carga. Prueba --supply-mode constant o variable en la CLI para comparar.",
         67u, 4u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "experimental-integrado",
+        "Universo experimental · mecanismos integrados",
+        "Mundo 64×64 cerrado con materia dispersa y las extensiones compatibles activas: química extendida, carga transportada, colectivo, reorganización, compartimentos, reservorio externo y entorno espacial (suministro a la izquierda, sumidero térmico contable a la derecha).",
+        "Observa en Estructuras (4) las paredes enlazadas, las regiones interiores delimitadas y las zonas energéticas. La cobertura, la permeabilidad y el calor exterior se contabilizan en Detalles. La copia estructural programada no está activa por defecto para separar autoorganización de copia diseñada.",
+        "Puedes activarla y ajustar densidad, calor, semilla, suministro y mecanismos en el laboratorio experimental. La conservación incluye el reservorio y el calor retirado por el sumidero.",
+        20260003u, 0u, true, LIFE_SCENARIO_EXPERIMENTAL
     }
 };
 
@@ -174,6 +182,17 @@ static LifeConfig scenario_config(int index) {
         c.ext_mode = LIFE_EXT_FINITE; c.ext_stock = 200; c.ext_rate = 0;
         c.ext_period = 100; c.ext_xfer = 4;
         break;
+    case 12:
+        c.width = 64; c.height = 64; c.density = 450; c.heat = 12;
+        c.mutation = 25; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_ALL | LIFE_EXTENDED | LIFE_CARRIED | LIFE_COLLECTIVE |
+                   LIFE_REORGANIZE | LIFE_COMPARTMENTS | LIFE_OPEN_ENERGY |
+                   LIFE_SPATIAL_ENERGY;
+        c.ext_mode = LIFE_EXT_CONSTANT; c.ext_stock = 300; c.ext_rate = 1;
+        c.ext_period = 100; c.ext_xfer = 4;
+        c.supply_zone = LIFE_ZONE_LEFT; c.sink_zone = LIFE_SINK_RIGHT;
+        c.sink_rate = 1;
+        break;
     default: break;
     }
     return c;
@@ -207,7 +226,7 @@ bool life_scenario_create(LifeWorld *w, int index) {
     if (!w || index < 0 || index >= life_scenario_count()) return false;
     LifeConfig c = scenario_config(index);
     const LifeScenarioInfo *info = &infos[index];
-    if (index == 0 || index == 5 || index == 8 || index == 9 || index == 11)
+    if (index == 0 || index == 5 || index == 8 || index == 9 || index == 11 || index == 12)
         return life_world_create(w, &c, info->seed);
     if (!begin_empty(w, &c, info->seed)) return false;
     if (index == 1) {

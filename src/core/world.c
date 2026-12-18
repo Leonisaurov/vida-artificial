@@ -26,6 +26,7 @@ static uint32_t event_mask_for(uint8_t type) {
     case LIFE_EVENT_REWIRE: return LIFE_EMASK_REORG;
     case LIFE_EVENT_CARRY: return LIFE_EMASK_CARRY;
     case LIFE_EVENT_SUPPLY: case LIFE_EVENT_RESERVOIR_INFLOW: return LIFE_EMASK_EXTERNAL;
+    case LIFE_EVENT_HEAT_SINK: return LIFE_EMASK_SPATIAL;
     default: return 0;
     }
 }
@@ -63,19 +64,26 @@ static bool config_ok(const LifeConfig *c) {
         (c->substeps == 1 || c->substeps == 2 || c->substeps == 4) &&
         !(c->phases & ~(unsigned)(LIFE_ALL | LIFE_COLLECTIVE | LIFE_STRUCT_COPY |
                                   LIFE_EXTENDED | LIFE_CARRIED | LIFE_REORGANIZE |
-                                  LIFE_OPEN_ENERGY | LIFE_COMPARTMENTS)) &&
+                                  LIFE_OPEN_ENERGY | LIFE_COMPARTMENTS |
+                                  LIFE_SPATIAL_ENERGY)) &&
         (c->mode == LIFE_DISPERSED || c->mode == LIFE_CONTROL) &&
         (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED) &&
         (!!(c->phases & LIFE_OPEN_ENERGY) <= !!(c->phases & LIFE_EXTENDED)) &&
+        (!!(c->phases & LIFE_SPATIAL_ENERGY) <= !!(c->phases & LIFE_OPEN_ENERGY)) &&
         (c->ext_mode <= LIFE_EXT_VARIABLE) &&
         (!(c->phases & LIFE_OPEN_ENERGY) ||
          (c->ext_period >= 1 && c->ext_period <= 1000000 &&
           c->ext_rate <= 1000000 && c->ext_xfer <= 4096)) &&
+        (!(c->phases & LIFE_SPATIAL_ENERGY) ||
+         (c->supply_zone <= LIFE_ZONE_BORDER && c->sink_zone <= LIFE_ZONE_BORDER &&
+          c->sink_rate <= 1000000)) &&
         ((c->phases & LIFE_OPEN_ENERGY) ||
-         (!c->ext_mode && !c->ext_stock && !c->ext_rate && !c->ext_period && !c->ext_xfer));
+         (!c->ext_mode && !c->ext_stock && !c->ext_rate && !c->ext_period && !c->ext_xfer)) &&
+        ((c->phases & LIFE_SPATIAL_ENERGY) ||
+         (!c->supply_zone && !c->sink_zone && !c->sink_rate));
 }
 LifeConfig life_default_config(void) {
-    LifeConfig c = {256,256,450,12,25,LIFE_ALL,0,1,LIFE_DISPERSED,LIFE_PERIODIC,0,0,0,0,0};
+    LifeConfig c = {256,256,450,12,25,LIFE_ALL,0,1,LIFE_DISPERSED,LIFE_PERIODIC,0,0,0,0,0,0,0,0};
     return c;
 }
 bool life_neighbor(const LifeWorld *w, size_t i, unsigned d, size_t *out) {
@@ -103,10 +111,27 @@ bool life_neighbor(const LifeWorld *w, size_t i, unsigned d, size_t *out) {
     }
     return true;
 }
+bool life_zone_contains(uint32_t zone, uint32_t x, uint32_t y,
+                        uint32_t width, uint32_t height) {
+    if (!width || !height || x >= width || y >= height) return false;
+    switch (zone) {
+    case LIFE_ZONE_ALL: return true;
+    case LIFE_ZONE_LEFT: return x < width / 2u;
+    case LIFE_ZONE_RIGHT: return x >= width / 2u;
+    case LIFE_ZONE_CENTER: {
+        uint32_t x0 = width / 3u, x1 = width - width / 3u;
+        uint32_t y0 = height / 3u, y1 = height - height / 3u;
+        return x >= x0 && x < x1 && y >= y0 && y < y1;
+    }
+    case LIFE_ZONE_BORDER:
+        return x == 0 || y == 0 || x + 1u == width || y + 1u == height;
+    default: return false;
+    }
+}
 void life_world_destroy(LifeWorld *w) {
     if (!w) return;
     free(w->sites); free(w->lineage); free(w->parent); free(w->born);
-    free(w->snapshot); free(w->visited); free(w->queue); free(w->events);
+    free(w->snapshot); free(w->visited); free(w->queue); free(w->region_class); free(w->events);
     memset(w,0,sizeof *w);
 }
 /* Allocate an empty world; also used by the validated loader. */
@@ -744,21 +769,36 @@ static void reorganization_phase(LifeWorld *w) {
         reorganization_visit(w, i);
     }
 }
+/* Distribute a per-virtual-time-unit budget across substeps: each tick gets
+   the integer quotient plus one for the first `remainder` ticks of the virtual
+   unit. At substeps == 1 this is exactly the original per-tick amount. */
+static uint32_t virtual_time_quota(uint32_t total, uint64_t tick, uint32_t substeps) {
+    if (!substeps) return total;
+    uint32_t q = total / substeps;
+    uint32_t r = total % substeps;
+    return q + ((tick % substeps) < r ? 1u : 0u);
+}
 /* Optional open universe: an external usable-energy reservoir. Inflow is
-   added to the reservoir according to ext_mode (finite: none, constant:
-   ext_rate per tick, variable: ext_rate on alternating blocks of ext_period
-   ticks). Supply moves up to ext_xfer units per tick from the reservoir into
-   the usable charge of random chemical components (never R), respecting
-   LIFE_CHARGE_MAX. Reservoir stock and all transfers are tracked so global
-   usable+thermal energy including the reservoir is conserved. */
+   added according to ext_mode (finite: none, constant: ext_rate per virtual
+   time unit, variable: ext_rate during on blocks of ext_period virtual time
+   units, alternating with off blocks). Supply moves up to ext_xfer transfer
+   attempts per virtual time unit from the reservoir into the usable charge of
+   random chemical components (never R), respecting LIFE_CHARGE_MAX. With
+   LIFE_SPATIAL_ENERGY only sites inside supply_zone can receive charge.
+   Reservoir stock and all transfers are tracked so global usable+thermal
+   energy including the reservoir is conserved. */
 static void external_phase(LifeWorld *w) {
     LifeExternal *e = &w->external;
     const LifeConfig *c = &w->config;
     if (!(c->phases & LIFE_OPEN_ENERGY)) return;
+    uint64_t tick = w->history.tick;
+    uint32_t sub = c->substeps ? c->substeps : 1u;
     uint32_t add = 0;
-    if (c->ext_mode == LIFE_EXT_CONSTANT) add = c->ext_rate;
+    if (c->ext_mode == LIFE_EXT_CONSTANT)
+        add = virtual_time_quota(c->ext_rate, tick, sub);
     else if (c->ext_mode == LIFE_EXT_VARIABLE &&
-             ((w->history.tick / c->ext_period) % 2u) == 0) add = c->ext_rate;
+             (((tick / sub) / c->ext_period) % 2u) == 0)
+        add = virtual_time_quota(c->ext_rate, tick, sub);
     if (add) {
         uint64_t room = UINT64_MAX - e->reservoir;
         if ((uint64_t)add > room) add = (uint32_t)room;
@@ -770,8 +810,15 @@ static void external_phase(LifeWorld *w) {
                          (int64_t)add, add, 0);
         }
     }
-    for (uint32_t k = 0; k < c->ext_xfer && e->reservoir > 0; ++k) {
+    uint32_t xfer = virtual_time_quota(c->ext_xfer, tick, sub);
+    bool spatial = (c->phases & LIFE_SPATIAL_ENERGY) != 0;
+    for (uint32_t k = 0; k < xfer && e->reservoir > 0; ++k) {
         size_t i = life_rng_bounded(&w->rng, (uint32_t)w->count);
+        if (spatial) {
+            uint32_t x = (uint32_t)(i % c->width), y = (uint32_t)(i / c->width);
+            if (!life_zone_contains(c->supply_zone, x, y, c->width, c->height))
+                continue;
+        }
         LifeSite *s = &w->sites[i];
         if (!s->type || s->type == LIFE_R || s->type >= LIFE_TYPE_COUNT) continue;
         if (s->charge >= LIFE_CHARGE_MAX) continue;
@@ -780,6 +827,29 @@ static void external_phase(LifeWorld *w) {
         ++e->supplied;
         ++w->counters.external_supply_units;
         record_event(w, LIFE_EVENT_SUPPLY, i, i, 0, 0, 1, 0);
+    }
+}
+/* Optional spatial heat sinks: remove up to sink_rate heat units per virtual
+   time unit from sites inside sink_zone. Removed heat is accounted as
+   history.energy_out (never converted to charge or reservoir energy), so the
+   global balance remains exact and usable/dispersed energy stay separated. */
+static void spatial_sink_phase(LifeWorld *w) {
+    const LifeConfig *c = &w->config;
+    if (!(c->phases & LIFE_SPATIAL_ENERGY)) return;
+    if (c->sink_zone == LIFE_SINK_NONE || !c->sink_rate) return;
+    uint32_t quota = virtual_time_quota(c->sink_rate, w->history.tick,
+                                        c->substeps ? c->substeps : 1u);
+    for (uint32_t k = 0; k < quota; ++k) {
+        size_t i = life_rng_bounded(&w->rng, (uint32_t)w->count);
+        LifeSite *s = &w->sites[i];
+        if (!s->heat) continue;
+        uint32_t x = (uint32_t)(i % c->width), y = (uint32_t)(i / c->width);
+        if (!life_zone_contains(c->sink_zone, x, y, c->width, c->height)) continue;
+        if (w->history.energy_out == UINT64_MAX) return;
+        --s->heat;
+        ++w->history.energy_out;
+        ++w->counters.heat_sink_units;
+        record_event(w, LIFE_EVENT_HEAT_SINK, i, i, -1, -1, 1, 0);
     }
 }
 bool life_step(LifeWorld *w, LifeProfile *profile) {
@@ -862,6 +932,14 @@ bool life_step(LifeWorld *w, LifeProfile *profile) {
         if (profile) {
             clock_t end = clock();
             profile->external += (double)(end - extra_t) / CLOCKS_PER_SEC;
+            extra_t = end;
+        }
+    }
+    if (w->config.phases & LIFE_SPATIAL_ENERGY) {
+        spatial_sink_phase(w);
+        if (profile) {
+            clock_t end = clock();
+            profile->spatial += (double)(end - extra_t) / CLOCKS_PER_SEC;
             extra_t = end;
         }
     }
@@ -1012,6 +1090,42 @@ static int compare_u64(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return (x > y) - (x < y);
 }
+typedef struct {
+    size_t size;
+    uint64_t heat;
+    size_t min_index;
+    bool has_bond, touches_border;
+} RegionFlood;
+
+static bool region_edge_blocked(const LifeWorld *w, size_t i, size_t j, unsigned d) {
+    if (!(w->config.phases & LIFE_COMPARTMENTS)) return false;
+    return !(w->sites[i].bonds & d) && (w->sites[i].bonds || w->sites[j].bonds);
+}
+static void region_flood(LifeWorld *w, size_t start, RegionFlood *out) {
+    size_t head = 0, tail = 0;
+    w->queue[tail++] = (uint32_t)start;
+    w->visited[start] = 1;
+    *out = (RegionFlood){0, 0, start, false, false};
+    while (head < tail) {
+        size_t a = w->queue[head++];
+        const LifeSite *s = &w->sites[a];
+        out->size++;
+        out->heat += s->heat;
+        if (s->bonds) out->has_bond = true;
+        uint32_t x = (uint32_t)(a % w->config.width);
+        uint32_t y = (uint32_t)(a / w->config.width);
+        if (x == 0 || y == 0 || x + 1u == w->config.width || y + 1u == w->config.height)
+            out->touches_border = true;
+        for (unsigned q = 0; q < 4; ++q) {
+            unsigned d = dirs[q];
+            size_t b;
+            if (!life_neighbor(w, a, d, &b) || w->visited[b]) continue;
+            if (region_edge_blocked(w, a, b, d)) continue;
+            w->visited[b] = 1;
+            w->queue[tail++] = (uint32_t)b;
+        }
+    }
+}
 bool life_groups(LifeWorld *w, LifeGroups *g) {
     if (!w || !g) return false;
     if (!w->visited) w->visited=malloc(w->count);
@@ -1098,5 +1212,70 @@ bool life_groups(LifeWorld *w, LifeGroups *g) {
                 g->boundary_edges++;
         }
     }
+    /* Spatial region analysis (instrumentation only, reuses workspace).
+       Wall components are bonded groups; non-wall components are connected
+       across passable grid edges under the active compartments rule. */
+    if (!w->region_class && w->count)
+        w->region_class = malloc(w->count);
+    if (w->count && !w->region_class) return false;
+    if (!(w->config.phases & LIFE_COMPARTMENTS) || !w->count) {
+        if (w->count) memset(w->region_class, LIFE_REGION_EXTERIOR, w->count);
+        g->exterior_regions = w->count ? 1 : 0;
+        g->exterior_sites = w->count;
+        g->exterior_heat = life_totals(w).heat;
+        g->wall_blocked_edges = 0;
+        g->permeable_boundary_edges = g->boundary_edges;
+        return true;
+    }
+    size_t periodic_exterior = w->count;
+    if (w->config.boundary == LIFE_PERIODIC) {
+        memset(w->visited, 0, w->count);
+        size_t best_size = 0;
+        for (size_t i = 0; i < w->count; ++i) {
+            if (w->visited[i]) continue;
+            RegionFlood f;
+            region_flood(w, i, &f);
+            if (f.has_bond) continue;
+            if (f.size > best_size ||
+                (f.size == best_size && f.min_index < periodic_exterior)) {
+                best_size = f.size;
+                periodic_exterior = f.min_index;
+            }
+        }
+    }
+    memset(w->visited, 0, w->count);
+    for (size_t i = 0; i < w->count; ++i) {
+        if (w->visited[i]) continue;
+        RegionFlood f;
+        region_flood(w, i, &f);
+        uint8_t cls;
+        bool exterior = false, interior = false;
+        if (f.has_bond) {
+            cls = LIFE_REGION_WALL;
+        } else if (w->config.boundary == LIFE_CLOSED) {
+            if (f.touches_border) { cls = LIFE_REGION_EXTERIOR; exterior = true; }
+            else { cls = LIFE_REGION_INTERIOR; interior = true; }
+        } else {
+            if (f.min_index == periodic_exterior) {
+                cls = LIFE_REGION_EXTERIOR; exterior = true;
+            } else {
+                cls = LIFE_REGION_INTERIOR; interior = true;
+            }
+        }
+        for (size_t k = 0; k < f.size; ++k)
+            w->region_class[w->queue[k]] = cls;
+        if (exterior) {
+            ++g->exterior_regions;
+            g->exterior_sites += f.size;
+            g->exterior_heat += f.heat;
+        } else if (interior) {
+            ++g->interior_regions;
+            g->interior_sites += f.size;
+            g->interior_heat += f.heat;
+            if (f.size > g->largest_interior) g->largest_interior = f.size;
+        }
+    }
+    g->wall_blocked_edges = g->boundary_edges;
+    g->permeable_boundary_edges = 0;
     return true;
 }

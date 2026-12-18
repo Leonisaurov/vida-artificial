@@ -267,6 +267,69 @@ Perfilado de las fases nuevas (`--profile`, 128×128, 100 pasos, semilla 42; `ex
 
 El coste de la fase externa es despreciable frente a difusión y transporte en estas corridas; el ruido de la máquina compartida supera las diferencias entre condiciones, así que no se afirma una ganancia de rendimiento. Los datos por corrida están en `experiments/results/reservoirs_and_boundaries.csv` y el resumen en `..._summary.csv`.
 
+## Regiones espaciales, entorno energético e integración (fase 11)
+
+```sh
+python3 experiments/spatial_regions.py --binary build-linux/life-sim \
+  --output experiments/results/spatial_regions.csv \
+  --summary experiments/results/spatial_regions_summary.csv \
+  --perf-output experiments/results/spatial_performance.csv
+```
+
+El script ejecuta 75 corridas con `--check` y comprueba en cada muestra: conservación global incluyendo reservorio y `energy_out`, identidad de carga, energía útil ajustada no creciente, `heat_sink_units == energy_out`, y partición de regiones bajo compartimentos (`interior_sites + exterior_sites + bonded_sites == ancho × alto`, aristas de frontera bloqueadas, permeables = 0). Resultados por condición (medianas de 5 semillas; CSV y resumen en `experiments/results/`).
+
+### Regiones delimitadas frente a agrupaciones y ciclos
+
+Mundo 32×32 cerrado, 120 pasos, muestreo cada 20 pasos; se comparan base/extendida y reorganización con y sin `--compartments`:
+
+| Condición | Grupos | Ciclos / anillos | Sitios enlazados | Aristas frontera (bloq./perm.) | Regiones int./ext. | Sitios int./ext. | Calor int./ext. | Mayor int. | Corridas con interior | Permeabilidad media |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| base_permeable | 148 | 0 / 0 | 327 | 0 / 801 | 0 / 1 | 0 / 1024 | 0 / 5846 | 0 | 0/5 | 1,000 |
+| base_walls | 150 | 0 / 0 | 338 | 811 / 0 | 5 / 5 | 9 / 678 | 52 / 3999 | 4 | 5/5 | 0,143 |
+| extended_permeable | 102 | 0 / 0 | 262 | 0 / 635 | 0 / 1 | 0 / 1024 | 0 / 5972 | 0 | 0/5 | 1,000 |
+| extended_walls | 102 | 0 / 0 | 262 | 635 / 0 | 2 / 3 | 4 / 759 | 23 / 4644 | 2 | 4/5 | 0,143 |
+| extended_rewire_walls | 106 | 0 / 0 | 261 | 620 / 0 | 2 / 2 | 2 / 761 | 14 / 4585 | 1 | 3/5 | 0,143 |
+
+En estas corridas los grupos son casi todos árboles abiertos (ciclos y anillos mediana 0) y las regiones interiores son huecos pequeños encerrados por paredes enlazadas, no anillos enlazados equivalentes a ciclos: la mediana de la mayor región interior es 1–4 sitios, con 2–5 regiones interiores. La permeabilidad media (fracción de aristas de frontera no bloqueadas) es 1 sin compartimentos y ~0,14 con compartimentos porque la muestra inicial aún no tiene enlaces (frontera vacía) y el resto de muestras tiene toda la frontera bloqueada por la regla. La reorganización de enlaces no aumenta el número de regiones interiores en esta muestra (3/5 corridas, mayor región 1). Resultado negativo: el aislamiento topológico es real y verificable, pero en mundos mixtos pequeños la mayoría son bolsas pequeñas y no aparece compartimentación global; con 5 semillas y un tamaño no se afirma estabilidad ni tendencia.
+
+### Suministro espacial y sumideros contables
+
+Mundo 32×32 cerrado, 120 pasos, calor inicial 30, química extendida:
+
+| Condición | Reservorio final | Transferido | Eventos suministro | Sumidero (`energy_out`) | Carga final | Energía útil final | Grupos | Enlaces | Conservación / identidad / útil |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| closed_extended | 0 | 0 | 0 | 0 | 7 | 1018 | 102 | 154 | 5/5 |
+| open_uniform | 17 | 183 | 183 | 0 | 85 | 1107 | 107 | 157 | 5/5 |
+| spatial_uniform_no_sink | 17 | 183 | 183 | 0 | 85 | 1107 | 107 | 157 | 5/5 |
+| spatial_left_no_sink | 101 | 99 | 99 | 0 | 43 | 1082 | 111 | 160 | 5/5 |
+| spatial_left_sink_right | 94 | 106 | 106 | 122 | 55 | 1078 | 104 | 160 | 5/5 |
+| spatial_center_sink_border | 174 | 26 | 26 | 27 | 17 | 1028 | 109 | 161 | 5/5 |
+
+El suministro restringido a la mitad izquierda del mundo reduce las transferencias desde el mismo reservorio (183 → 99 en mediana) porque los intentos aleatorios fuera de la zona se descartan; añadir el sumidero derecho retira calor contabilizado (122 unidades medianas, exactamente `energy_out` y `heat_sink_units`) y deja algo más de reservorio disponible. El suministro centrado con sumidero en el borde es mucho menos efectivo en este horizonte (26 transferencias y 27 unidades retiradas), un resultado negativo sobre zonas estrechas con intentos aleatorios. En todas las condiciones la conservación global, la identidad de carga y la no-creciente energía útil ajustada se cumplen 30/30; el suministro no aumenta de forma sistemática grupos o enlaces (104–111 frente a 102 del control cerrado), por lo que no se interpreta como ventaja adaptativa. El sumidero nunca devuelve calor a carga ni al reservorio.
+
+### Universo experimental integrado
+
+Mundo 64×64 cerrado, 180 pasos, 5 semillas, mecanismos compatibles (`--extended --carried --collective --reorganize --compartments`), con/sin reservorio y entorno espacial; la copia estructural se añade solo en una condición separada:
+
+| Condición | Grupos | Enlaces | Regiones int./ext. | Sitios int. | Mayor int. | Sumidero (`energy_out`) | Carga | Copias estructurales | Conservación / identidad / útil | Corridas con copias |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| integrated_closed_mechanisms | 411 | 665 | 7 / 8 | 13 | 3 | 0 | 12 | 0 | 5/5 | 0/5 |
+| integrated_core | 428 | 666 | 8 / 8 | 17 | 4 | 91 | 48 | 0 | 5/5 | 0/5 |
+| integrated_uniform_supply | 427 | 664 | 10 / 10 | 17 | 4 | 0 | 85 | 0 | 5/5 | 0/5 |
+| integrated_plus_copy | 428 | 680 | 9 / 9 | 13 | 4 | 88 | 47 | 22 | 5/5 | 5/5 |
+
+Las 20 corridas integradas conservan masa/energía y la identidad de carga, tienen energía útil ajustada no creciente y 0 nacimientos/replicantes `R` (modo disperso). El suministro espacial y el sumidero aumentan la carga disponible y retiran calor contabilizado sin cambiar sustancialmente la organización observada (grupos 428 frente a 411 cerrado, enlaces similares); las regiones interiores siguen siendo pequeñas (mediana 7–10 regiones, 13–17 sitios). La copia estructural programada, activada aparte, produjo copias en 5/5 corridas (mediana 22) y no crea `R`; se mantiene separada de las observaciones de autoorganización.
+
+Perfilado (`--profile`, 128×128, 100 pasos, semilla 42; `experiments/results/spatial_performance.csv`):
+
+| Condición | Pared (s) | Pasos/s | `reorganization` (s) | `collective` (s) | `structural_copy` (s) | `external` (s) | `spatial` (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| integrated_closed_mechanisms | 0,191 | 523 | 0,0198 | 0,0147 | 0 | 0 | 0 |
+| integrated_core | 0,216 | 462 | 0,0218 | 0,0160 | 0 | 0,00020 | 0,00017 |
+| integrated_plus_copy | 0,222 | 450 | 0,0214 | 0,0155 | 0,0146 | 0,00019 | 0,00017 |
+
+El coste de las fases external y spatial es pequeño frente a transporte/difusión/reorganización en estas condiciones; la copia estructural añade ~7 % de tiempo de pared en esta medición única. El análisis de regiones se ejecuta al muestrear (CSV/UI), no dentro de `life_step`. Los tiempos son de una máquina compartida y sirven como orden de magnitud, no como comparación fina.
+
 ## Medición de la interfaz y regresión
 
 Los benchmarks del motor con la configuración predeterminada se repitieron tras los cambios (`benchmarks/run.py`, 9 combinaciones, 100 pasos, 3 repeticiones): los 9 hashes coinciden exactamente con `benchmarks/results/reference.csv`. En una corrida local bajo X11/Xvfb con renderizador software, 300 fotogramas forzados de la interfaz sobre el escenario disperso (48×48) tardaron 8,93 s de pared y 14,23 s de CPU de usuario antes del cambio de caché (incluye el coste de `--ui-frames` forzando dibujo en pausa; no es una medida de GPU). Tras sustituir el vaciado completo de la caché de texto por un reemplazo circular de una entrada al llenarse, tres corridas con `benchmarks/ui_frames.py` dieron 6,65 s, 8,80 s y 6,68 s de pared (10,66 s, 13,81 s y 10,65 s de CPU); la varianza de la máquina compartida es alta, así que no se afirma una ganancia numérica concluyente. El script admite medir en la sesión gráfica actual con `--no-xvfb` y driver `wayland`/`x11`; los resultados finales están en `experiments/results/ui_frames.csv`:

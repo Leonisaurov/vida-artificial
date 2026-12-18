@@ -39,8 +39,20 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
        /* Optional: bonded groups act as thermal walls. Diffusion across an
           edge that is not a bond and has at least one bonded endpoint is
           blocked, creating compartments with observable heat retention. */
-       LIFE_COMPARTMENTS = 1024 };
+       LIFE_COMPARTMENTS = 1024,
+       /* Optional spatial energy environment (requires LIFE_OPEN_ENERGY):
+          restrict reservoir supply to a spatial zone and remove accounted
+          heat through a delimited heat-sink zone. */
+       LIFE_SPATIAL_ENERGY = 2048 };
 enum { LIFE_EXT_FINITE = 0, LIFE_EXT_CONSTANT = 1, LIFE_EXT_VARIABLE = 2 };
+/* Spatial zones for experimental energy availability and accounted heat sinks. */
+enum { LIFE_ZONE_ALL = 0, LIFE_ZONE_LEFT = 1, LIFE_ZONE_RIGHT = 2,
+       LIFE_ZONE_CENTER = 3, LIFE_ZONE_BORDER = 4,
+       LIFE_SINK_NONE = 0, LIFE_SINK_RIGHT = LIFE_ZONE_RIGHT,
+       LIFE_SINK_CENTER = LIFE_ZONE_CENTER, LIFE_SINK_BORDER = LIFE_ZONE_BORDER };
+/* Region classification filled by life_groups() for inspection/visualisation. */
+enum { LIFE_REGION_NONE = 0, LIFE_REGION_EXTERIOR = 1, LIFE_REGION_INTERIOR = 2,
+       LIFE_REGION_WALL = 3 };
 
 /* Instrumentation only: event log is never saved, hashed or used by rules. */
 #define LIFE_EVENT_CAPACITY 2048u
@@ -66,6 +78,7 @@ typedef enum {
     LIFE_EVENT_CARRY,                /* optional: charge amount moved with a component i -> other */
     LIFE_EVENT_SUPPLY,               /* optional open: reservoir -> charge at index; amount units */
     LIFE_EVENT_RESERVOIR_INFLOW,     /* optional open: amount usable units entered reservoir */
+    LIFE_EVENT_HEAT_SINK,            /* optional spatial: amount heat removed by a sink */
     LIFE_EVENT_TYPE_MAX = 32
 } LifeEventType;
 enum {
@@ -75,7 +88,8 @@ enum {
     LIFE_EMASK_COLLECTIVE = 1u << 6, LIFE_EMASK_STRUCT = 1u << 7,
     LIFE_EMASK_EXTENDED = 1u << 8, LIFE_EMASK_REORG = 1u << 9,
     LIFE_EMASK_CARRY = 1u << 10, LIFE_EMASK_EXTERNAL = 1u << 11,
-    LIFE_EMASK_ALL = 0xFFFu
+    LIFE_EMASK_SPATIAL = 1u << 12,
+    LIFE_EMASK_ALL = 0x1FFFu
 };
 typedef struct {
     uint64_t seq, tick;
@@ -104,9 +118,15 @@ typedef struct {
     /* Open universes (LIFE_OPEN_ENERGY): external usable-energy reservoir.
        ext_mode selects finite (no inflow), constant (ext_rate per tick) or
        variable (ext_rate during on blocks of ext_period ticks, alternating
-       with off blocks). ext_stock is the initial reservoir; ext_xfer is the
-       maximum number of charge units transferred per tick. */
+       with off blocks). ext_stock is the initial reservoir. ext_rate, ext_xfer
+       and sink_rate are per virtual-time unit and are distributed across
+       substeps with quotient and remainder; ext_period is measured in virtual
+       time units (ext_period * substeps ticks per block). */
     uint32_t ext_mode, ext_stock, ext_rate, ext_period, ext_xfer;
+    /* Spatial energy environment (LIFE_SPATIAL_ENERGY only): supply is only
+       delivered inside supply_zone; up to sink_rate heat units per virtual
+       time unit are removed in sink_zone and accounted as energy_out. */
+    uint32_t supply_zone, sink_zone, sink_rate;
 } LifeConfig;
 /* External usable-energy ledger (runtime and saved for open worlds). */
 typedef struct {
@@ -134,6 +154,7 @@ typedef struct {
     uint64_t paid_group_moves, paid_group_sites; /* collective work with charge */
     uint64_t reverse_charge_events, reverse_heat_events;
     uint64_t external_inflow_units, external_supply_units; /* open energy ledger */
+    uint64_t heat_sink_units; /* heat removed by accounted spatial sinks */
 } LifeCounters;
 typedef struct {
     uint64_t tick, births, mutations, deaths, next_id;
@@ -144,7 +165,7 @@ typedef struct {
 } LifeHistory;
 typedef struct { double transport, diffusion, chemistry, bonds, control;
                  double extended, reorganization, collective, structural_copy;
-                 double external; } LifeProfile;
+                 double external, spatial; } LifeProfile;
 
 typedef struct {
     LifeConfig config;
@@ -158,6 +179,7 @@ typedef struct {
     /* Reusable inspection workspace. */
     uint8_t *visited;
     uint32_t *queue;
+    uint8_t *region_class; /* filled by life_groups(), instrumentation only */
     /* Optional event ring (instrumentation, allocated only when enabled). */
     LifeEvent *events;
     uint32_t event_head, event_count, event_mask;
@@ -178,6 +200,16 @@ typedef struct {
     uint64_t size_hist[8];     /* sizes 2, 3, 4, 5, 6..10, 11..20, 21..50, 51+ */
     uint64_t diverse_signatures; /* unique coarse (type, degree, bond-pair) signatures */
     uint64_t boundary_edges;   /* edges that are not bonds with a bonded endpoint */
+    /* Spatial region analysis under the compartments wall rule. Regions are
+       connected components of grid sites; bonded wall components are reported
+       separately. In closed worlds exterior components touch the border; in
+       periodic worlds the largest non-wall component is the exterior analogue. */
+    uint64_t wall_blocked_edges;      /* boundary_edges actually blocking diffusion */
+    uint64_t permeable_boundary_edges;/* boundary_edges left permeable by the phase */
+    uint64_t interior_regions, exterior_regions;
+    uint64_t interior_sites, exterior_sites;
+    uint64_t interior_heat, exterior_heat;
+    uint64_t largest_interior;
 } LifeGroups;
 
 uint32_t life_rng_next(LifeRng *rng);
@@ -188,6 +220,7 @@ bool life_world_create(LifeWorld *world, const LifeConfig *config, uint64_t seed
 bool life_world_clone(LifeWorld *destination, const LifeWorld *source);
 void life_world_destroy(LifeWorld *world);
 bool life_neighbor(const LifeWorld *world, size_t index, unsigned direction, size_t *out);
+bool life_zone_contains(uint32_t zone, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 bool life_try_bond(LifeWorld *world, size_t index, unsigned direction);
 bool life_break_bond(LifeWorld *world, size_t index, unsigned direction);
 bool life_try_reaction(LifeWorld *world, size_t index, unsigned direction);
