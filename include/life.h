@@ -53,7 +53,13 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
           transfer budget counts accepted transfers drawn uniformly from
           eligible sites inside the supply zone instead of raw random attempts
           that may fall outside the zone. Requires LIFE_SPATIAL_ENERGY. */
-       LIFE_SUPPLY_TARGETED = 8192 };
+       LIFE_SUPPLY_TARGETED = 8192,
+       /* Optional bond properties (phase 14): bonds between participating
+          site types have compatibility, order/energy weight (1 or 2), a
+          stability that depends on local coordination, and connected
+          structures exchange usable charge along bonds losslessly. Implies
+          LIFE_EXTENDED. */
+       LIFE_BOND_PROPS = 16384 };
 enum { LIFE_EXT_FINITE = 0, LIFE_EXT_CONSTANT = 1, LIFE_EXT_VARIABLE = 2 };
 /* Spatial zones for experimental energy availability and accounted heat sinks. */
 enum { LIFE_ZONE_ALL = 0, LIFE_ZONE_LEFT = 1, LIFE_ZONE_RIGHT = 2,
@@ -95,6 +101,7 @@ typedef enum {
                                         aux = old type C, amount = free released type, other = new free site */
     LIFE_EVENT_TRANSMUTE,            /* structural chemistry: bonded site swaps composition with a free
                                         neighbour; aux = old site type, amount = new site type */
+    LIFE_EVENT_ENERGY_SHARE,         /* bond properties: charge unit moved along a bond i -> other */
     LIFE_EVENT_TYPE_MAX = 32
 } LifeEventType;
 enum {
@@ -106,7 +113,8 @@ enum {
     LIFE_EMASK_CARRY = 1u << 10, LIFE_EMASK_EXTERNAL = 1u << 11,
     LIFE_EMASK_SPATIAL = 1u << 12,
     LIFE_EMASK_STRUCTCHEM = 1u << 13,
-    LIFE_EMASK_ALL = 0x3FFFu
+    LIFE_EMASK_BONDPROPS = 1u << 14,
+    LIFE_EMASK_ALL = 0x7FFFu
 };
 typedef struct {
     uint64_t seq, tick;
@@ -152,6 +160,7 @@ typedef struct {
 
 typedef struct { uint64_t state, inc; } LifeRng;
 typedef struct { uint64_t mass, a, b, energy, heat, bonds, replicators, charge, d;
+                 uint64_t bond_energy;
                  uint64_t type_count[LIFE_TYPE_COUNT]; } LifeTotals;
 /* Scientific counters updated on every accepted operation. They are runtime
    instrumentation: independent of the visual event ring and its mask, never
@@ -177,6 +186,8 @@ typedef struct {
     uint64_t supply_rejected_ineligible;
     /* Structural chemistry accepted operations. */
     uint64_t struct_incorporations, struct_releases, struct_transmutes;
+    /* Bond-property phase accepted operations. */
+    uint64_t bond_props_formations, bond_props_breaks, energy_shares;
 } LifeCounters;
 typedef struct {
     uint64_t tick, births, mutations, deaths, next_id;
@@ -187,7 +198,7 @@ typedef struct {
 } LifeHistory;
 typedef struct { double transport, diffusion, chemistry, bonds, control;
                  double extended, reorganization, collective, structural_copy;
-                 double external, spatial, structural_chem; } LifeProfile;
+                 double external, spatial, structural_chem, bond_props; } LifeProfile;
 
 typedef struct {
     LifeConfig config;
@@ -248,6 +259,11 @@ bool life_neighbor(const LifeWorld *world, size_t index, unsigned direction, siz
 bool life_zone_contains(uint32_t zone, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 bool life_try_bond(LifeWorld *world, size_t index, unsigned direction);
 bool life_break_bond(LifeWorld *world, size_t index, unsigned direction);
+/* Bond properties are deterministic functions of the participating types and
+   local coordination when LIFE_BOND_PROPS is active; in legacy worlds the
+   weight is uniformly 1 and stability 1. */
+unsigned life_bond_weight(const LifeWorld *world, size_t i, size_t j);
+unsigned life_bond_stability(const LifeWorld *world, size_t index, unsigned direction);
 bool life_try_reaction(LifeWorld *world, size_t index, unsigned direction);
 bool life_try_structural(LifeWorld *world, size_t index, unsigned direction);
 bool life_exchange(LifeWorld *world, size_t index, int64_t amount);

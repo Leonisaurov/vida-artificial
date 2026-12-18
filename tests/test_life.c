@@ -476,6 +476,36 @@ static void test_scenarios(void) {
     CHECK(life_totals(&w).energy + w.external.reservoir ==
           integ15 + w.external.inflow - w.history.energy_out);
     life_world_destroy(&w);
+
+    /* 16: component-dependent bond properties show strong bonds and
+       lossless charge sharing; 17: fragment-tracking scenario is valid and
+       deterministic. */
+    CHECK(life_scenario_find("propiedades-enlace") == 16);
+    CHECK(life_scenario_find("seguimiento-fragmentos") == 17);
+    CHECK(life_scenario_create(&w, 16));
+    CHECK((w.config.phases & LIFE_BOND_PROPS) != 0);
+    CHECK(life_events_enable(&w, LIFE_EMASK_ALL));
+    seq = 0;
+    size_t shares = 0;
+    for (unsigned k = 0; k < 8; ++k) {
+        CHECK(life_step(&w, NULL) && life_validate(&w) && life_balanced(&w));
+        n = poll_all(&w, &seq, buf, 256);
+        for (size_t j = 0; j < n; ++j)
+            if (buf[j].type == LIFE_EVENT_ENERGY_SHARE) ++shares;
+    }
+    LifeTotals tp = life_totals(&w);
+    CHECK(shares > 0 && tp.bond_energy > tp.bonds);
+    CHECK(w.counters.energy_shares > 0);
+    life_world_destroy(&w);
+    LifeWorld s17a = {0}, s17b = {0};
+    CHECK(life_scenario_create(&s17a, 17) && life_scenario_create(&s17b, 17));
+    CHECK(life_validate(&s17a) && life_balanced(&s17a));
+    for (unsigned k = 0; k < 12; ++k) {
+        CHECK(life_step(&s17a, NULL) && life_step(&s17b, NULL));
+        CHECK(life_validate(&s17a) && life_balanced(&s17a));
+    }
+    CHECK(life_hash(&s17a) == life_hash(&s17b));
+    life_world_destroy(&s17a); life_world_destroy(&s17b);
 }
 static void test_collective(void) {
     LifeConfig c = small(); c.width = 8; c.height = 8; c.density = 0; c.heat = 0;
@@ -2168,6 +2198,116 @@ static void test_structure_tracking(void) {
     life_world_destroy(&w);
 }
 
+static void test_bond_props(void) {
+    /* Component-dependent bonds: compatibility, weight/cost, local
+       stability, strict energy accounting and charge sharing. */
+    LifeConfig c = small();
+    c.width = 12; c.height = 9; c.density = 0; c.heat = 0;
+    c.flux = 0; c.mutation = 0; c.boundary = LIFE_CLOSED;
+    c.phases = LIFE_BOND_PROPS; /* rejected without LIFE_EXTENDED */
+    LifeWorld bad = {0};
+    CHECK(!life_world_create(&bad, &c, 1));
+
+    c.phases = LIFE_EXTENDED | LIFE_BOND_PROPS;
+    LifeWorld w = {0};
+    CHECK(life_world_create(&w, &c, 1));
+    /* Compatibility and weights from participating types. */
+    size_t a = 0, b = 1;
+    w.sites[a] = (LifeSite){.type = LIFE_A, .heat = 2};
+    w.sites[b] = (LifeSite){.type = LIFE_B, .heat = 0};
+    CHECK(life_bond_weight(&w, a, b) == 2);
+    CHECK(life_bond_weight(&w, b, a) == 2);
+    w.sites[4] = (LifeSite){.type = LIFE_A, .heat = 0};
+    CHECK(life_bond_weight(&w, a, 4) == 0); /* A-A incompatible */
+    /* Incompatible pair cannot bond and consumes nothing. */
+    w.sites[a].heat = 1;
+    CHECK(!life_try_bond(&w, a, LIFE_E));
+    CHECK(w.sites[a].heat == 1 && !w.sites[a].bonds && !w.sites[b].bonds);
+    /* Cost 2: one heat unit is insufficient; two pay the A-B bond. */
+    CHECK(!life_try_bond(&w, a, LIFE_E));
+    w.sites[a].heat = 2;
+    CHECK(life_try_bond(&w, a, LIFE_E));
+    CHECK(w.sites[a].heat == 0 && (w.sites[a].bonds & LIFE_E) &&
+          (w.sites[b].bonds & LIFE_W));
+    CHECK(life_bond_stability(&w, a, LIFE_E) == 2); /* complementary, uncrowded */
+    /* Breaking returns the full weight-2 bond energy as heat. */
+    reset_totals(&w);
+    uint64_t e_before = life_totals(&w).energy;
+    w.sites[a].heat = 0;
+    CHECK(life_break_bond(&w, a, LIFE_E));
+    CHECK(w.sites[a].heat == 2);
+    CHECK(life_totals(&w).energy == e_before);
+
+    /* Local crowding lowers stability: a three-coordinate D has strained
+       (stability 1) weight-2 bonds while its first two bonds are stable (2). */
+    size_t dsite = (size_t)4 * w.config.width + 6;
+    size_t left = dsite - 1, right = dsite + 1;
+    size_t up = dsite - w.config.width;
+    w.sites[dsite] = (LifeSite){.type = LIFE_D, .heat = 6};
+    w.sites[left] = (LifeSite){.type = LIFE_C};
+    w.sites[right] = (LifeSite){.type = LIFE_C};
+    w.sites[up] = (LifeSite){.type = LIFE_C};
+    CHECK(life_try_bond(&w, dsite, LIFE_W));
+    CHECK(life_bond_stability(&w, dsite, LIFE_W) == 2);
+    CHECK(life_try_bond(&w, dsite, LIFE_E));
+    CHECK(life_bond_stability(&w, dsite, LIFE_E) == 2);
+    CHECK(life_try_bond(&w, dsite, LIFE_N));
+    CHECK(life_bond_stability(&w, dsite, LIFE_N) == 1);
+    CHECK(w.sites[dsite].heat == 0);
+    reset_totals(&w);
+    LifeTotals t0 = life_totals(&w);
+    CHECK(t0.bonds == 3 && t0.bond_energy == 6);
+    CHECK(life_validate(&w) && life_balanced(&w));
+    /* Breaking one C-D bond returns 2 heat at the canonical endpoint. */
+    uint64_t en0 = life_totals(&w).energy;
+    size_t hi = dsite < left ? dsite : left;
+    w.sites[hi].heat = 0;
+    CHECK(life_break_bond(&w, dsite, LIFE_W));
+    CHECK(w.sites[hi].heat == 2);
+    CHECK(life_totals(&w).energy == en0);
+
+    /* Charge sharing inside a connected pair: lossless equalization. */
+    LifeWorld s = {0};
+    LifeConfig sc = c;
+    sc.phases = LIFE_EXTENDED | LIFE_BOND_PROPS; /* no core phase bits */
+    CHECK(life_world_create(&s, &sc, 2));
+    size_t i0 = 0, i1 = 1;
+    s.sites[i0] = (LifeSite){.type = LIFE_C, .charge = 3, .heat = UINT32_MAX};
+    s.sites[i1] = (LifeSite){.type = LIFE_C, .charge = 0, .heat = UINT32_MAX};
+    s.sites[i0].bonds = LIFE_E;
+    s.sites[i1].bonds = LIFE_W;
+    reset_totals(&s);
+    CHECK(life_validate(&s) && life_balanced(&s));
+    uint64_t charge0 = life_totals(&s).charge;
+    uint64_t en_s0 = life_totals(&s).energy;
+    CHECK(life_step(&s, NULL));
+    CHECK(s.sites[i0].charge == 2 && s.sites[i1].charge == 1);
+    CHECK(life_totals(&s).charge == charge0);
+    CHECK(life_totals(&s).energy == en_s0);
+    CHECK(life_validate(&s) && life_balanced(&s));
+    LifeCounters cnt;
+    life_counters_get(&s, &cnt);
+    CHECK(cnt.energy_shares == 1);
+    /* Equal charge stops sharing (difference < 2). */
+    CHECK(life_step(&s, NULL));
+    CHECK(s.sites[i0].charge == 2 && s.sites[i1].charge == 1);
+    life_counters_get(&s, &cnt);
+    CHECK(cnt.energy_shares == 1);
+    /* Save/load version 5 round-trips bond-property worlds. */
+    const char *path = "/tmp/opencode/life_bond_props_test.life";
+    uint64_t hash_saved = life_hash(&s);
+    CHECK(life_save(&s, path));
+    LifeWorld loaded = {0};
+    CHECK(life_load(&loaded, path));
+    CHECK(life_hash(&loaded) == hash_saved);
+    CHECK(loaded.sites[i0].charge == 2 && loaded.sites[i1].charge == 1);
+    CHECK(life_validate(&loaded) && life_balanced(&loaded));
+    remove(path);
+    life_world_destroy(&loaded);
+    life_world_destroy(&s);
+    life_world_destroy(&w);
+}
+
 int main(void) {
     test_rng(); test_local(); test_trajectories(); test_clone(); test_bad_save(); test_control();
     test_events(); test_scenarios(); test_collective(); test_structural_copy(); test_extended();
@@ -2175,7 +2315,7 @@ int main(void) {
     test_open_energy(); test_compartments();
     test_external_substeps(); test_spatial_energy(); test_regions();
     test_structural_chemistry(); test_targeted_supply(); test_periodic_regions();
-    test_structural_symmetry(); test_structure_tracking();
+    test_structural_symmetry(); test_structure_tracking(); test_bond_props();
     puts("All life tests passed");
     return 0;
 }

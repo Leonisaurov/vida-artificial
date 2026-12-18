@@ -69,54 +69,93 @@ CONDITIONS = (
 def run_tracked(binary, root, args, tag):
     metrics = root / f"{tag}_metrics.csv"
     track = root / f"{tag}_track.csv"
-    for f in (metrics, track):
+    plain_metrics = root / f"{tag}_plain_metrics.csv"
+    for f in (metrics, track, plain_metrics):
         if f.exists():
             f.unlink()
-    cmd = [str(binary), "--headless", *map(str, args), "--check",
-           "--csv", str(metrics), "--track-csv", str(track)]
+    base = [str(binary), "--headless", *map(str, args), "--check"]
+    cmd = base + ["--csv", str(metrics), "--track-csv", str(track)]
     completed = subprocess.run(cmd, check=True, capture_output=True, text=True)
     if "balanced=yes" not in completed.stdout:
         raise RuntimeError(completed.stdout + completed.stderr)
+    plain = subprocess.run(base + ["--csv", str(plain_metrics)], check=True,
+                           capture_output=True, text=True)
+    if "balanced=yes" not in plain.stdout:
+        raise RuntimeError(plain.stdout + plain.stderr)
     with metrics.open(newline="") as f:
         samples = list(csv.DictReader(f))
+    with plain_metrics.open(newline="") as f:
+        plain_samples = list(csv.DictReader(f))
     with track.open(newline="") as f:
         tracked = list(csv.DictReader(f))
     if len(samples) < 2 or len(tracked) < 2:
         raise RuntimeError(f"short output for {tag}: {cmd}")
     check_energy(samples, tag)
-    return samples, tracked
+    plain_hash = plain_samples[-1]["hash"]
+    tracked_hash = samples[-1]["hash"]
+    if plain_hash != tracked_hash:
+        raise RuntimeError(
+            f"tracker changed world hash for {tag}: {plain_hash} != {tracked_hash}")
+    if len(plain_samples) != len(samples):
+        raise RuntimeError(f"tracker changed sample count for {tag}")
+    return samples, tracked, plain_hash, tracked_hash
 
 
 def track_invariants(tracked, label):
     first = tracked[0]
     active_rows = 0
+    root_seen_inactive = False
+    family_seen_extinct = False
+    prev_tick = -1
     for row in tracked:
+        tick = int(row["tick"])
+        if tick <= prev_tick:
+            raise RuntimeError(f"tick order broken: {label}")
+        prev_tick = tick
+        root_active = int(row["root_active"])
+        family_active = int(row["family_active"])
         if int(row["active"]):
             active_rows += 1
             counts = sum(int(row[k]) for k in ("a", "b", "c", "d"))
             if counts > int(row["size"]):
                 raise RuntimeError(f"track counts exceed size: {label}")
             if int(row["energy"]) != (int(row["internal"]) + int(row["heat"]) +
-                                      int(row["charge"]) + int(row["bonds"])):
+                                      int(row["charge"]) + int(row["bond_energy"])):
                 raise RuntimeError(f"track energy identity failed: {label}")
             if int(row["charge"]) > 15 * int(row["size"]) or int(row["charge"]) < 0:
                 raise RuntimeError(f"track charge capacity failed: {label}")
-        if row["track_id"] not in ("0", first["track_id"]):
-            # Child identities are expected after splits; they must have a
-            # positive id and (when active) consistent stats above.
-            if int(row["track_id"]) <= 0:
-                raise RuntimeError(f"invalid track id: {label}")
+            if family_active < 1:
+                raise RuntimeError(f"active row without family: {label}")
+        else:
+            if family_active != 0 or int(row["size"]) != 0:
+                raise RuntimeError(f"inactive row with live family/size: {label}")
+        # Once the origin identity is lost it can never become active again,
+        # and once the whole family is extinct it cannot reappear.
+        if root_active == 0:
+            root_seen_inactive = True
+        elif root_seen_inactive:
+            raise RuntimeError(f"root identity resurrected: {label}")
+        if family_active == 0:
+            family_seen_extinct = True
+        elif family_seen_extinct:
+            raise RuntimeError(f"extinct family resurrected: {label}")
+        if int(row["track_id"]) <= 0 and int(row["active"]):
+            raise RuntimeError(f"invalid active track id: {label}")
     if int(first["active"]) != 1 or int(first["size"]) <= 0:
         raise RuntimeError(f"track did not start active: {label}")
+    if int(first["root_active"]) != 1:
+        raise RuntimeError(f"track did not start with root active: {label}")
     if active_rows < 1:
         raise RuntimeError(f"track never active: {label}")
 
 
-def summarize_run(name, seed, samples, tracked, steps, disturb):
+def summarize_run(name, seed, samples, tracked, steps, disturb,
+                  plain_hash, tracked_hash):
     first, last = samples[0], samples[-1]
     t0 = tracked[0]
+    final_real = tracked[-1]
     active = [r for r in tracked if int(r["active"])]
-    final_t = active[-1] if active else tracked[-1]
+    last_active = active[-1]
     initial_size = int(t0["size"])
     initial_bonds = int(t0["bonds"])
     sizes = [int(r["size"]) for r in active] or [0]
@@ -156,32 +195,61 @@ def summarize_run(name, seed, samples, tracked, steps, disturb):
     merges = max((int(r["merges"]) for r in tracked), default=0)
     moves = max((int(r["moves"]) for r in tracked), default=0)
     family_max = max((int(r["family_active"]) for r in tracked), default=0)
-    persisted = int(all(int(r["primary_active"]) for r in tracked if int(r["tick"]) > 0))
+    final_family_active = int(final_real["family_active"])
+    final_root_active = int(final_real["root_active"])
+    original_survived = final_root_active == 1
+    family_persisted = final_family_active > 0
+    fragment_survived = family_persisted and not original_survived
+    extinct = not family_persisted
+    root_lost_tick = next((int(r["tick"]) for r in tracked
+                           if int(r["root_active"]) == 0), 0)
+    family_lost_tick = next((int(r["tick"]) for r in tracked
+                             if int(r["family_active"]) == 0), 0)
     row = {
         "condition": name, "seed": seed, "steps": steps, "disturb": disturb,
         "conservation_ok": 1, "track_invariants_ok": 1,
+        "tracking_preserves_hash": int(plain_hash == tracked_hash),
+        "plain_hash": plain_hash, "tracked_hash": tracked_hash,
         "track_initial_id": int(t0["track_id"]),
         "track_initial_size": initial_size,
         "track_initial_bonds": initial_bonds,
-        "track_final_id": int(final_t["track_id"]),
-        "track_final_active": int(final_t["active"]),
-        "track_final_size": int(final_t["size"]),
-        "track_final_bonds": int(final_t["bonds"]),
-        "track_final_cycles": int(final_t["cycles"]),
-        "track_final_a": int(final_t["a"]),
-        "track_final_b": int(final_t["b"]),
-        "track_final_c": int(final_t["c"]),
-        "track_final_d": int(final_t["d"]),
-        "track_final_charge": int(final_t["charge"]),
-        "track_final_heat": int(final_t["heat"]),
-        "track_final_internal": int(final_t["internal"]),
-        "track_final_energy": int(final_t["energy"]),
+        # Last active observed state (historical row when extinct).
+        "track_last_active_tick": int(last_active["tick"]),
+        "track_last_active_id": int(last_active["track_id"]),
+        "track_last_active_size": int(last_active["size"]),
+        "track_last_active_bonds": int(last_active["bonds"]),
+        "track_last_active_family_active": int(last_active["family_active"]),
+        # True final observed state at the final tick.
+        "track_final_tick": int(final_real["tick"]),
+        "track_final_active": int(final_real["active"]),
+        "track_final_id": int(final_real["track_id"]),
+        "track_final_size": int(final_real["size"]),
+        "track_final_bonds": int(final_real["bonds"]),
+        "track_final_cycles": int(final_real["cycles"]),
+        "track_final_a": int(final_real["a"]),
+        "track_final_b": int(final_real["b"]),
+        "track_final_c": int(final_real["c"]),
+        "track_final_d": int(final_real["d"]),
+        "track_final_charge": int(final_real["charge"]),
+        "track_final_heat": int(final_real["heat"]),
+        "track_final_internal": int(final_real["internal"]),
+        "track_final_energy": int(final_real["energy"]),
+        "track_final_bond_energy": int(final_real["bond_energy"]),
+        "track_final_root_active": final_root_active,
+        "track_final_family_active": final_family_active,
+        "track_final_family_size": int(final_real["family_size"]),
+        "track_original_survived": int(original_survived),
+        "track_family_persisted": int(family_persisted),
+        "track_fragment_survived": int(fragment_survived),
+        "track_extinct": int(extinct),
+        "track_root_lost_tick": root_lost_tick,
+        "track_family_lost_tick": family_lost_tick,
         "track_max_size": max(sizes),
         "track_min_size_after_disturb": min_size_after,
         "track_max_bonds": max(bonds),
         "track_min_bonds_after_disturb": min_bonds_after,
-        "track_size_change": int(final_t["size"]) - initial_size,
-        "track_bond_change": int(final_t["bonds"]) - initial_bonds,
+        "track_size_change": int(last_active["size"]) - initial_size,
+        "track_bond_change": int(last_active["bonds"]) - initial_bonds,
         "track_composition_changes": comp_changes,
         "track_size_change_steps": size_changes,
         "track_bond_changes": bond_changes,
@@ -193,7 +261,6 @@ def summarize_run(name, seed, samples, tracked, steps, disturb):
         "track_merges": merges,
         "track_moves": moves,
         "track_family_active_max": family_max,
-        "track_primary_persisted": persisted,
         "global_initial_bonded_sites": int(first["bonded_sites"]),
         "global_final_bonded_sites": int(last["bonded_sites"]),
         "global_initial_largest": int(first["largest"]),
@@ -213,16 +280,15 @@ def summarize_run(name, seed, samples, tracked, steps, disturb):
         "hash": last["hash"],
     }
     row["track_size_recovered_after_disturb"] = int(
-        disturb > 0 and int(final_t["size"]) > min_size_after)
+        disturb > 0 and int(last_active["size"]) > min_size_after)
     row["track_bond_recovered_after_disturb"] = int(
-        disturb > 0 and int(final_t["bonds"]) > min_bonds_after)
+        disturb > 0 and int(last_active["bonds"]) > min_bonds_after)
     row["track_growth_observed"] = int(
-        max(sizes) > initial_size or int(final_t["size"]) > initial_size)
+        max(sizes) > initial_size or int(last_active["size"]) > initial_size)
     row["track_composition_turnover_observed"] = int(comp_changes > 0)
-    row["track_original_survived"] = int(persisted and int(final_t["active"]) == 1)
     row["global_growth_without_original"] = int(
         int(last["bonded_sites"]) > int(first["bonded_sites"]) and
-        not row["track_original_survived"])
+        not original_survived)
     return row
 
 
@@ -259,32 +325,12 @@ def main():
                 if disturb:
                     cli += ["--disturb", str(disturb), "--disturb-at", "20"]
                 cli += list(extra)
-                samples, tracked = run_tracked(binary, root, cli, f"{name}_{seed}")
+                samples, tracked, plain_hash, tracked_hash = run_tracked(
+                    binary, root, cli, f"{name}_{seed}")
                 track_invariants(tracked, f"{name}/seed={seed}")
-                row = summarize_run(name, seed, samples, tracked, steps, disturb)
+                row = summarize_run(name, seed, samples, tracked, steps, disturb,
+                                    plain_hash, tracked_hash)
                 rows.append(row)
-        # Instrumentation-only check: identical world hash with/without tracker.
-        probe = [str(binary), "--headless", "--width", "24", "--height", "24",
-                 "--density", "0", "--heat", "0", "--mutation", "0",
-                 "--boundary", "periodic", "--seed", "7", "--steps", "60",
-                 "--every", "60", "--structural-chem", "--no-transport",
-                 "--no-diffusion", "--no-reactions", "--no-bonds",
-                 "--seed-structure", "chain", "--structure-size", "7",
-                 "--supply-targeted", "--supply-mode", "finite", "--reservoir", "60",
-                 "--supply-xfer", "16", "--supply-zone", "center",
-                 "--sink-zone", "none", "--check"]
-        plain_csv = root / "probe_plain.csv"
-        track_csv = root / "probe_track.csv"
-        plain_metrics = root / "probe_metrics.csv"
-        subprocess.run(probe + ["--csv", str(plain_csv)], check=True,
-                       capture_output=True, text=True)
-        subprocess.run(probe + ["--csv", str(plain_metrics), "--track-csv",
-                                str(track_csv)], check=True,
-                       capture_output=True, text=True)
-        with plain_csv.open(newline="") as f:
-            plain_h = list(csv.DictReader(f))[-1]["hash"]
-        with plain_metrics.open(newline="") as f:
-            tracked_h = list(csv.DictReader(f))[-1]["hash"]
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     fields = []
@@ -304,9 +350,9 @@ def main():
         summaries = []
         for name, subset in grouped.items():
             summary = {"condition": name, "runs": len(subset),
-                       "tracking_preserves_hash": int(plain_h == tracked_h),
-                       "plain_hash": plain_h, "tracked_hash": tracked_h}
-            skip = {"condition", "seed", "hash"}
+                       "tracking_preserves_hash_runs":
+                           sum(int(r["tracking_preserves_hash"]) for r in subset)}
+            skip = {"condition", "seed", "hash", "plain_hash", "tracked_hash"}
             for key in subset[0]:
                 if key in skip:
                     continue
@@ -318,6 +364,9 @@ def main():
                          "track_size_recovered_after_disturb",
                          "track_bond_recovered_after_disturb",
                          "track_original_survived",
+                         "track_family_persisted",
+                         "track_fragment_survived",
+                         "track_extinct",
                          "global_growth_without_original"):
                 summary[flag + "_runs"] = sum(int(r[flag]) for r in subset)
             summaries.append(summary)
@@ -331,8 +380,9 @@ def main():
             writer = csv.DictWriter(f, fieldnames=sfields)
             writer.writeheader()
             writer.writerows(summaries)
+    all_hashes_ok = all(int(r["tracking_preserves_hash"]) for r in rows)
     print(f"wrote {len(rows)} tracked-structure runs to {args.output}; "
-          f"tracking_preserves_hash={plain_h == tracked_h}")
+          f"tracking_preserves_hash={all_hashes_ok}")
 
 
 if __name__ == "__main__":

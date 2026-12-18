@@ -23,7 +23,7 @@
 #define UI_EVENT_BUFFER 32
 #define UI_POLL_BATCH 256
 #define UI_MAX_EVENTS_SHOWN 24
-#define UI_MAX_PICKER_CARDS 16
+#define UI_MAX_PICKER_CARDS 24
 #define UI_HISTORY_SAMPLES 240
 #define UI_PI 3.14159265358979323846
 
@@ -863,12 +863,17 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
         uint32_t x, y;
         site_xy(w, e->index, &x, &y);
         (void)x; (void)y;
-        snprintf(buf, cap, "Se formó un enlace con (%u, %u) · %s",
-                 ox, oy, e->heat_delta == 0 ? "carga −1" : "calor −1");
+        if (e->heat_delta == 0)
+            snprintf(buf, cap, "Se formó un enlace con (%u, %u) · carga −%u (peso %u)",
+                     ox, oy, e->amount, e->amount);
+        else
+            snprintf(buf, cap, "Se formó un enlace con (%u, %u) · calor %lld (peso %u)",
+                     ox, oy, (long long)e->heat_delta, e->amount);
         break;
     }
     case LIFE_EVENT_BOND_BREAK:
-        snprintf(buf, cap, "Se rompió un enlace con (%u, %u) · calor +1", ox, oy);
+        snprintf(buf, cap, "Se rompió un enlace con (%u, %u) · calor +%u",
+                 ox, oy, e->amount ? e->amount : 1u);
         break;
     case LIFE_EVENT_BIRTH: {
         bool mutation = w && e->other < w->count && e->aux < 4 &&
@@ -954,6 +959,10 @@ static void event_title(const LifeWorld *w, const LifeEvent *e, char *buf, size_
         snprintf(buf, cap, "Transmutación: %s enlazado ↔ %s libre (intercambio de composición)",
                  type_short(e->aux), type_short(e->amount));
         break;
+    case LIFE_EVENT_ENERGY_SHARE:
+        snprintf(buf, cap, "Intercambio por enlace: carga −1 en (%u, %u) → +1 en (%u, %u)",
+                 x, y, ox, oy);
+        break;
     default:
         snprintf(buf, cap, "Suceso del motor");
         break;
@@ -969,7 +978,13 @@ static void event_balance(const LifeEvent *e, char *buf, size_t cap) {
     else if (e->energy_delta > 0) snprintf(buf, cap, "ΔE = +%lld · entra energía", (long long)e->energy_delta);
     else if (e->energy_delta < 0) snprintf(buf, cap, "ΔE = %lld · sale energía", (long long)e->energy_delta);
     else if (e->type == LIFE_EVENT_BOND_FORM && e->heat_delta == 0)
-        snprintf(buf, cap, "Carga −1 → enlace +1 · energía conservada");
+        snprintf(buf, cap, "Carga −%u → enlace +%u · energía conservada",
+                 e->amount ? e->amount : 1u, e->amount ? e->amount : 1u);
+    else if (e->type == LIFE_EVENT_BOND_BREAK)
+        snprintf(buf, cap, "Enlace −%u → calor +%u · energía conservada",
+                 e->amount ? e->amount : 1u, e->amount ? e->amount : 1u);
+    else if (e->type == LIFE_EVENT_ENERGY_SHARE)
+        snprintf(buf, cap, "Carga conservada entre sitios enlazados · ΔE = 0");
     else if (e->type == LIFE_EVENT_BRANCH)
         snprintf(buf, cap, "A + B → D · energía conservada (sin calor)");
     else if (e->type == LIFE_EVENT_CHARGE)
@@ -1018,6 +1033,7 @@ static SDL_Color event_color(const LifeEvent *e) {
     case LIFE_EVENT_INCORPORATE: return COL_WARN;
     case LIFE_EVENT_RELEASE: return rgba(94, 234, 212, 255);
     case LIFE_EVENT_TRANSMUTE: return rgba(179, 136, 255, 255);
+    case LIFE_EVENT_ENERGY_SHARE: return rgba(94, 234, 212, 255);
     case LIFE_EVENT_MOVE: return type_color(e->aux);
     default: return COL_TEXT;
     }
@@ -1036,6 +1052,7 @@ static double event_ttl(const LifeEvent *e) {
     case LIFE_EVENT_HEAT_SINK: return 1.8;
     case LIFE_EVENT_INCORPORATE: case LIFE_EVENT_RELEASE:
     case LIFE_EVENT_TRANSMUTE: return 2.0;
+    case LIFE_EVENT_ENERGY_SHARE: return 1.3;
     case LIFE_EVENT_REACTION_FORWARD:
     case LIFE_EVENT_REACTION_REVERSE: return 1.9;
     default: return 1.5;
@@ -1247,6 +1264,10 @@ static void group_event_message(const LifeWorld *w, const LifeEvent *e,
         snprintf(buf, cap, "Cambio real del grupo en (%u, %u): intercambió tipo con el libre de (%u, %u), %s → %s.",
                  x, y, ox, oy, type_short(e->aux), type_short(e->amount));
         break;
+    case LIFE_EVENT_ENERGY_SHARE:
+        snprintf(buf, cap, "Intercambio real del grupo: un sitio en (%u, %u) cedió 1 de carga útil a (%u, %u) por un enlace, conservando la carga total.",
+                 x, y, ox, oy);
+        break;
     case LIFE_EVENT_BOND_FORM:
         snprintf(buf, cap, "El grupo formó un enlace con (%u, %u) (%s).", ox, oy,
                  e->heat_delta == 0 ? "carga −1" : "calor −1");
@@ -1293,7 +1314,14 @@ static void refresh_selection_state(App *app, bool stepped) {
             if (life_tracker_primary_site(&app->tracker, &next_site) &&
                 next_site < w->count && w->sites[next_site].bonds) {
                 app->sel_index = next_site;
-                set_notice(app, "El grupo se desplazó o cambió de sitio: el seguimiento observacional continúa con su identidad.");
+                const LifeTrackInfo *root =
+                    life_tracker_info(&app->tracker, app->tracker.root_id);
+                const LifeTrackInfo *ti = life_tracker_current(&app->tracker);
+                if (root && !root->active && ti && ti->active)
+                    snprintf(app->sel_notice, sizeof app->sel_notice,
+                             "La estructura original se perdió; continúa un fragmento activo (ID #%u).", ti->id);
+                else
+                    set_notice(app, "El grupo se desplazó o cambió de sitio: el seguimiento observacional continúa con su identidad.");
             }
         }
         uint32_t stamp = 0;
@@ -1445,6 +1473,12 @@ static void refresh_selection_state(App *app, bool stepped) {
         case LIFE_EVENT_CARRY:
             snprintf(msg, sizeof msg, "La carga útil se desplazó junto con la materia (%u unidad(es)).",
                      e->amount);
+            break;
+        case LIFE_EVENT_ENERGY_SHARE:
+            if (e->index == app->sel_index)
+                snprintf(msg, sizeof msg, "El sitio cedió 1 de carga útil a (%u, %u) a través de un enlace.", ox, oy);
+            else
+                snprintf(msg, sizeof msg, "El sitio recibió 1 de carga útil desde (%u, %u) a través de un enlace.", ox, oy);
             break;
         case LIFE_EVENT_SUPPLY:
             snprintf(msg, sizeof msg, "El reservorio externo aportó 1 unidad de carga útil a este sitio.");
@@ -1994,7 +2028,8 @@ static void update_event_mask(App *app) {
     uint32_t mask = LIFE_EMASK_MOVE | LIFE_EMASK_REACTION | LIFE_EMASK_BOND |
                     LIFE_EMASK_CONTROL | LIFE_EMASK_EXCHANGE | LIFE_EMASK_COLLECTIVE |
                     LIFE_EMASK_STRUCT | LIFE_EMASK_EXTENDED | LIFE_EMASK_REORG |
-                    LIFE_EMASK_CARRY;
+                    LIFE_EMASK_CARRY | LIFE_EMASK_STRUCTCHEM |
+                    LIFE_EMASK_BONDPROPS;
     if (app->view == LIFE_VIEW_HEAT || app->view == LIFE_VIEW_ENERGY)
         mask |= LIFE_EMASK_DIFFUSION;
     life_events_set_mask(app->world, mask);
@@ -2608,28 +2643,61 @@ static void draw_world_links(App *app, Layout *L, uint32_t x0, uint32_t y0,
             float thick = structure ? maxf(1.2f, side * 0.16f) : maxf(1.0f, side * 0.07f);
             if (selected_member) { base = rgba(255, 255, 255, 255); thick = maxf(2.0f, side * 0.20f); }
             else if (structure) base.a = 215;
+            bool props = (w->config.phases & LIFE_BOND_PROPS) != 0;
             float cx, cy;
             site_center(app, (uint32_t)i, &cx, &cy);
             float half = side * 0.5f;
-            if ((bonds & LIFE_E) && x + 1 < ww) {
-                float nx, ny;
-                site_center(app, (uint32_t)(i + 1), &nx, &ny);
-                draw_line_thick(app, cx, cy, nx, ny, base, thick);
-            } else if ((bonds & LIFE_E) && x + 1 >= ww) {
-                float nx, ny;
-                site_center(app, (uint32_t)((size_t)y * ww), &nx, &ny);
-                draw_line_thick(app, cx, cy, cx + half, cy, base, thick);
-                draw_line_thick(app, nx - half, ny, nx, ny, base, thick);
+            /* Under bond properties, structure view encodes bond weight and
+               local stability: strong/stiff = thick gold, strained strong =
+               yellow, weak stable = blue, weak unstable = orange. */
+            unsigned edge_dirs[2], nedge = 0;
+            size_t edge_js[2];
+            bool edge_wrap[2];
+            if (bonds & LIFE_E) {
+                edge_dirs[nedge] = LIFE_E;
+                edge_js[nedge] = x + 1 < ww ? i + 1 : (size_t)y * ww;
+                edge_wrap[nedge] = x + 1 >= ww;
+                ++nedge;
             }
-            if ((bonds & LIFE_S) && y + 1 < wh) {
-                float nx, ny;
-                site_center(app, (uint32_t)(i + ww), &nx, &ny);
-                draw_line_thick(app, cx, cy, nx, ny, base, thick);
-            } else if ((bonds & LIFE_S) && y + 1 >= wh) {
-                float nx, ny;
-                site_center(app, (uint32_t)x, &nx, &ny);
-                draw_line_thick(app, cx, cy, cx, cy + half, base, thick);
-                draw_line_thick(app, nx, ny - half, nx, ny, base, thick);
+            if (bonds & LIFE_S) {
+                edge_dirs[nedge] = LIFE_S;
+                edge_js[nedge] = y + 1 < wh ? i + ww : (size_t)x;
+                edge_wrap[nedge] = y + 1 >= wh;
+                ++nedge;
+            }
+            for (unsigned ei = 0; ei < nedge; ++ei) {
+                unsigned d = edge_dirs[ei];
+                size_t j = edge_js[ei];
+                SDL_Color ec = base;
+                float et = thick;
+                if (props && structure && !selected_member &&
+                    w->sites[j].type && w->sites[i].type) {
+                    unsigned wt = life_bond_weight(w, i, j);
+                    unsigned st = life_bond_stability(w, i, d);
+                    if (wt >= 2u && st >= 2u) { ec = rgba(250, 204, 21, 235); et = thick * 1.75f; }
+                    else if (wt >= 2u) { ec = rgba(251, 146, 60, 235); et = thick * 1.55f; }
+                    else if (st >= 1u) { ec = rgba(96, 165, 250, 225); et = thick * 1.05f; }
+                    else { ec = rgba(248, 113, 113, 235); et = thick * 0.85f; }
+                }
+                if (d == LIFE_E && !edge_wrap[ei]) {
+                    float nx, ny;
+                    site_center(app, (uint32_t)j, &nx, &ny);
+                    draw_line_thick(app, cx, cy, nx, ny, ec, et);
+                } else if (d == LIFE_E) {
+                    float nx, ny;
+                    site_center(app, (uint32_t)j, &nx, &ny);
+                    draw_line_thick(app, cx, cy, cx + half, cy, ec, et);
+                    draw_line_thick(app, nx - half, ny, nx, ny, ec, et);
+                } else if (d == LIFE_S && !edge_wrap[ei]) {
+                    float nx, ny;
+                    site_center(app, (uint32_t)j, &nx, &ny);
+                    draw_line_thick(app, cx, cy, nx, ny, ec, et);
+                } else if (d == LIFE_S) {
+                    float nx, ny;
+                    site_center(app, (uint32_t)j, &nx, &ny);
+                    draw_line_thick(app, cx, cy, cx, cy + half, ec, et);
+                    draw_line_thick(app, nx, ny - half, nx, ny, ec, et);
+                }
             }
             /* Compartment walls: every non-bond side of a bonded site is a
                blocked thermal edge. Drawn on cell borders in Structure view. */
@@ -3072,6 +3140,13 @@ static void draw_event_effect(App *app, Layout *L, const LifeEvent *ev,
         draw_arrow(app, x1, y1, x2, y2, col, lw,
                    maxf(5.0f, side * 0.28f));
         draw_sprite(app, 3, x1, y1, side * 1.10f, col, (unsigned)(alpha * 235.0f));
+        show_tag = focused || (allow_tag && side >= 10.0f);
+        break;
+    case LIFE_EVENT_ENERGY_SHARE:
+        draw_event_connector(app, ev->index, ev->other, col, lw * 0.85f, true,
+                             maxf(4.0f, side * 0.22f));
+        draw_sprite(app, 5, x1, y1, side * 0.40f, col, (unsigned)(alpha * 235.0f));
+        draw_sprite(app, 5, x2, y2, side * 0.28f, col, (unsigned)(alpha * 170.0f));
         show_tag = focused || (allow_tag && side >= 10.0f);
         break;
     default:
@@ -3598,18 +3673,39 @@ static void draw_tracker_panel(App *app, Layout *L) {
     const LifeTracker *tr = &app->tracker;
     const LifeTrackInfo *cur = life_tracker_current(tr);
     const LifeTrackInfo *prim = tr->primary_id ? life_tracker_info(tr, tr->primary_id) : NULL;
+    const LifeTrackInfo *root = life_tracker_info(tr, tr->root_id);
     if (!cur && prim) cur = prim;
     if (!cur) {
         draw_wrapped(app, F_SMALL, COL_MUTED, area.x, area.y + 4.0f * s, area.w,
                      16.0f * s, "El seguimiento no tiene componentes activos.", 2, true, true, NULL);
         return;
     }
+    unsigned family_active = 0;
+    uint64_t family_size = 0;
+    for (size_t k = 0; k < tr->info_count; ++k)
+        if (tr->infos[k].active && tr->infos[k].family) {
+            ++family_active;
+            family_size += tr->infos[k].size;
+        }
+    bool root_active = root && root->active;
     float y = area.y;
-    char line[200];
+    char line[220];
     snprintf(line, sizeof line, "Estructura seguida #%u · raíz #%u · padre #%u",
              cur->id, cur->root_id, cur->parent_id);
     draw_text(app, F_BOLD, COL_TEXT, area.x, y, line);
-    y += 19.0f * s;
+    y += 18.0f * s;
+    if (root_active)
+        snprintf(line, sizeof line, "Identidad original #%u activa · familia %u componente(s), %" PRIu64 " sitio(s)",
+                 tr->root_id, family_active, family_size);
+    else if (family_active > 0)
+        snprintf(line, sizeof line, "Identidad original #%u PERDIDA · continúa fragmento/familia #%u (%u comp., %" PRIu64 " sitios)",
+                 tr->root_id, cur->id, family_active, family_size);
+    else
+        snprintf(line, sizeof line, "Estructura EXTINGUIDA · último estado activo t=%" PRIu64 " (tamaño %u)",
+                 tr->last_active_tick, cur->size);
+    draw_wrapped(app, F_SMALL, root_active ? COL_OK : COL_WARN, area.x, y, area.w,
+                 13.0f * s, line, 1, true, true, NULL);
+    y += 15.0f * s;
     if (cur->active)
         snprintf(line, sizeof line, "%s · nace t=%u · activa en t=%" PRIu64,
                  cur->focal ? "focal" : "emparentada", cur->birth_tick,
@@ -3979,6 +4075,8 @@ static void draw_sidebar(App *app, Layout *L) {
                         snprintf(bal, sizeof bal, "calor conservado");
                     else if (ev.type == LIFE_EVENT_CARRY)
                         snprintf(bal, sizeof bal, "carga conservada");
+                    else if (ev.type == LIFE_EVENT_ENERGY_SHARE)
+                        snprintf(bal, sizeof bal, "carga conservada");
                     else if (ev.type == LIFE_EVENT_SUPPLY)
                         snprintf(bal, sizeof bal, "reservorio −1 · carga +1");
                     else if (ev.type == LIFE_EVENT_RESERVOIR_INFLOW)
@@ -4154,6 +4252,10 @@ static void draw_sidebar(App *app, Layout *L) {
             snprintf(rows[nr].label, 32, "Carga transportada"); snprintf(rows[nr].value, 200, "%" PRIu64 " unidades · %" PRIu64 " viajes",
                      cnt.carried_charge_units,
                      cnt.events[LIFE_EVENT_CARRY]); nr++;
+            snprintf(rows[nr].label, 32, "Propiedades de enlace");
+            snprintf(rows[nr].value, 200, "%" PRIu64 " formados · %" PRIu64 " rotos · %" PRIu64 " intercambios",
+                     cnt.bond_props_formations, cnt.bond_props_breaks,
+                     cnt.energy_shares); nr++;
             snprintf(rows[nr].label, 32, "Reacción inversa"); snprintf(rows[nr].value, 200, "%" PRIu64 " con carga · %" PRIu64 " con calor",
                      cnt.reverse_charge_events, cnt.reverse_heat_events); nr++;
             snprintf(rows[nr].label, 32, "Hash de estado"); snprintf(rows[nr].value, 200, "%s", hashbuf); nr++;
@@ -4204,7 +4306,7 @@ static void draw_sidebar(App *app, Layout *L) {
  * ========================================================================== */
 
 static SDL_Texture *picker_preview(App *app, int scenario) {
-    if (scenario < 0 || scenario >= UI_MAX_PICKER_CARDS) return NULL;
+    if (scenario < 0 || scenario >= life_scenario_count()) return NULL;
     if (app->previews[scenario]) return app->previews[scenario];
     const LifeScenarioInfo *info = life_scenario_info(scenario);
     if (!info) return NULL;

@@ -131,6 +131,22 @@ static const LifeScenarioInfo infos[] = {
         "Observa en Estructuras (4) las regiones periódicas e interiores, y en Actividad los sucesos de incorporación, liberación y transmutación. El suministro dirigido contabiliza intentos aceptados y rechazos dentro de la zona.",
         "La conservación incluye el reservorio y el sumidero; la copia estructural programada sigue separada y desactivada por defecto.",
         20260004u, 0u, true, LIFE_SCENARIO_EXPERIMENTAL
+    },
+    {
+        "propiedades-enlace",
+        "Enlaces dependientes de los componentes",
+        "Un dímero A-B forma un enlace fuerte (peso 2); dos A vecinos con calor no pueden enlazarse porque son incompatibles. Una cadena C-D-C-D-C transporta carga útil por sus enlaces y un racimo con D de grado 3 muestra enlaces tensos (estabilidad 1) frente a los estables (estabilidad 2).",
+        "Avanza paso a paso y observa en Estructuras (4) el grosor de los enlaces (fuerte/doble = peso 2, simple = peso 1). En Carga (5) los intercambios mueven carga de un sitio rico a uno pobre sin crearla ni destruirla.",
+        "La energía del enlace depende de los tipos participantes (A-B y C-D pesan 2), el coste de formarlo es ese peso y la coordinación local excesiva lo tensa. Los enlaces A-A, B-B y D-D son incompatibles.",
+        79u, 4u, true, LIFE_SCENARIO_GUIDED
+    },
+    {
+        "seguimiento-fragmentos",
+        "Seguimiento: pérdida frente a fragmento",
+        "Un anillo enlazado de C con calor y componentes libres alrededor puede romperse, dividirse y reformarse. Al seleccionarlo con G, el seguimiento observacional distingue la identidad original de la familia que continúa en un fragmento.",
+        "Selecciona un sitio del anillo y pulsa G. Avanza y revisa la pestaña Estructura: si la identidad original se pierde pero queda un fragmento activo, el panel lo indica; si toda la familia desaparece, muestra el último estado activo y la extinción.",
+        "El seguimiento es instrumentación de solo lectura: no modifica el mundo ni sus hashes. Las líneas de enlace también pueden romperse y rehacerse con el calor disponible.",
+        83u, 3u, true, LIFE_SCENARIO_GUIDED
     }
 };
 
@@ -237,6 +253,16 @@ static LifeConfig scenario_config(int index) {
         c.ext_period = 100; c.ext_xfer = 4;
         c.supply_zone = LIFE_ZONE_LEFT; c.sink_zone = LIFE_SINK_RIGHT;
         c.sink_rate = 1;
+        break;
+    case 16:
+        c.width = 26; c.height = 16; c.density = 0; c.heat = 0;
+        c.mutation = 0; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_REACTIONS | LIFE_BONDS | LIFE_EXTENDED | LIFE_BOND_PROPS;
+        break;
+    case 17:
+        c.width = 24; c.height = 16; c.density = 0; c.heat = 0;
+        c.mutation = 0; c.boundary = LIFE_CLOSED;
+        c.phases = LIFE_BONDS;
         break;
     default: break;
     }
@@ -425,6 +451,64 @@ bool life_scenario_create(LifeWorld *w, int index) {
                 w->sites[(size_t)y * ww + x].heat = 0;
         }
         w->sites[(size_t)5 * ww + 8].heat = 60;
+    } else if (index == 16) {
+        /* Strong A-B dimer (weight 2) plus incompatible A-A neighbours. */
+        set_cell(w, 4, 6, LIFE_A, 2);
+        set_cell(w, 5, 6, LIFE_B, 0);
+        (void)life_try_bond(w, (size_t)6 * c.width + 4, LIFE_E);
+        w->sites[(size_t)6 * c.width + 4].heat = 0;
+        set_cell(w, 4, 8, LIFE_A, 2);
+        set_cell(w, 5, 8, LIFE_A, 2);
+        set_cell(w, 4, 9, LIFE_B, 2);
+        set_cell(w, 6, 9, LIFE_C, 2);
+        /* Charge-gradient C-D chain: lossless sharing along strong bonds. */
+        const LifeType chain_types[5] = {LIFE_C, LIFE_D, LIFE_C, LIFE_D, LIFE_C};
+        for (int k = 0; k < 5; ++k)
+            set_cell(w, (uint32_t)(9 + k), 3, chain_types[k], 2);
+        for (int k = 0; k < 4; ++k)
+            (void)life_try_bond(w, (size_t)3 * c.width + 9 + k, LIFE_E);
+        for (int k = 0; k < 5; ++k)
+            w->sites[(size_t)3 * c.width + 9 + k].heat = 0;
+        w->sites[(size_t)3 * c.width + 9].charge = 8;
+        /* Crowded D (degree 3) with strained strong bonds. */
+        set_cell(w, 19, 6, LIFE_D, 6);
+        set_cell(w, 18, 6, LIFE_C, 0);
+        set_cell(w, 20, 6, LIFE_C, 0);
+        set_cell(w, 19, 5, LIFE_C, 0);
+        (void)life_try_bond(w, (size_t)6 * c.width + 19, LIFE_W);
+        (void)life_try_bond(w, (size_t)6 * c.width + 19, LIFE_E);
+        (void)life_try_bond(w, (size_t)6 * c.width + 19, LIFE_N);
+        w->sites[(size_t)6 * c.width + 19].heat = 0;
+        set_cell(w, 11, 10, LIFE_A, 4);
+        set_cell(w, 12, 10, LIFE_B, 4);
+        set_cell(w, 13, 10, LIFE_C, 4);
+        set_cell(w, 14, 10, LIFE_D, 4);
+    } else if (index == 17) {
+        /* Bonded C ring with heat and free components; it can break, split,
+           reform and be followed to distinguish identity loss from fragments. */
+        uint32_t cx = c.width / 2, cy = c.height / 2, N = 9;
+        uint32_t x0 = cx - N / 2, y0 = cy - N / 2;
+        for (uint32_t dy = 0; dy < N; ++dy) for (uint32_t dx = 0; dx < N; ++dx) {
+            if (dx != 0 && dx != N - 1 && dy != 0 && dy != N - 1) continue;
+            set_cell(w, x0 + dx, y0 + dy, LIFE_C, 1);
+        }
+        for (uint32_t dy = 0; dy < N; ++dy) for (uint32_t dx = 0; dx < N; ++dx) {
+            if (dx != 0 && dx != N - 1 && dy != 0 && dy != N - 1) continue;
+            size_t i = (size_t)(y0 + dy) * c.width + x0 + dx;
+            if ((dy == 0 || dy == N - 1) && dx + 1 < N) {
+                w->sites[i].bonds |= LIFE_E;
+                w->sites[i + 1].bonds |= LIFE_W;
+            }
+            if ((dx == 0 || dx == N - 1) && dy + 1 < N) {
+                w->sites[i].bonds |= LIFE_S;
+                w->sites[i + c.width].bonds |= LIFE_N;
+            }
+        }
+        for (uint32_t k = 0; k < 6; ++k) {
+            LifeType t = (LifeType)(LIFE_A + (k % 3));
+            set_cell(w, x0 - 2 + k, y0 - 2, t, 3);
+            set_cell(w, x0 + 2 + k, y0 + N + 1, t, 3);
+        }
     }
     finish_totals(w);
     return w->config.mode != LIFE_CONTROL || life_validate(w);

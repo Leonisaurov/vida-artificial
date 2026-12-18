@@ -65,6 +65,26 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--headless", "--scenario", "reservorio", "--steps", 40, "--check",
         "--save", root / "reservorio.life")
     run("--headless", "--load", root / "reservorio.life", "--steps", 20, "--check")
+    props_csv = root / "bond_props.csv"
+    run("--headless", "--scenario", "propiedades-enlace", "--steps", 5, "--check",
+        "--csv", props_csv, "--every", 1, "--save", root / "bond_props.life")
+    with props_csv.open(newline="") as f:
+        props_rows = list(csv.DictReader(f))
+    assert {"bond_energy", "bond_prop_formations", "bond_prop_breaks",
+            "energy_shares"} <= set(props_rows[0])
+    assert all("None" not in r for r in props_rows)
+    assert int(props_rows[-1]["bond_energy"]) > int(props_rows[-1]["bonds"])
+    assert int(props_rows[-1]["energy_shares"]) > 0
+    assert all(int(r["energy"]) == int(props_rows[0]["energy"])
+               for r in props_rows)
+    # El guardado v5 conserva las propiedades de enlace y su trayectoria.
+    run("--headless", "--load", root / "bond_props.life", "--steps", 5, "--check")
+    run("--headless", "--scenario", "seguimiento-fragmentos", "--steps", 5,
+        "--check")
+    run("--headless", "--scenario", "propiedades-enlace", "--steps", 2, "--check",
+        "--save", root / "bond_props_direct.life")
+    run("--headless", "--load", root / "bond_props_direct.life", "--steps", 3,
+        "--check")
     comp_csv = root / "compartments.csv"
     run("--headless", "--width", 24, "--height", 24, "--density", 450, "--seed", 3,
         "--extended", "--compartments", "--steps", 60, "--check",
@@ -251,7 +271,9 @@ with tempfile.TemporaryDirectory() as tmp:
         treader = csv.DictReader(f)
         assert {"tick", "track_id", "active", "size", "bonds", "cycles", "a", "b",
                 "c", "d", "charge", "heat", "internal", "energy", "splits",
-                "merges", "moves", "family_active", "primary_active"} <= set(treader.fieldnames)
+                "merges", "moves", "family_active", "primary_active",
+                "root_active", "family_size", "last_active_tick",
+                "bond_energy"} <= set(treader.fieldnames)
         trows = list(treader)
     assert len(trows) >= 3 and all("None" not in r for r in trows)
     assert int(trows[0]["track_id"]) == 1 and int(trows[0]["active"]) == 1
@@ -260,7 +282,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for r in trows:
         if int(r["active"]):
             assert int(r["energy"]) == (int(r["internal"]) + int(r["heat"]) +
-                                        int(r["charge"]) + int(r["bonds"]))
+                                        int(r["charge"]) + int(r["bond_energy"]))
     with tracked_metrics.open(newline="") as f:
         tracked_hash = list(csv.DictReader(f))[-1]["hash"]
     with plain_metrics.open(newline="") as f:

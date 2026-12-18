@@ -35,7 +35,7 @@ typedef struct {
     uint64_t tick;
     uint32_t id, size, bonds, cycles;
     uint32_t counts[LIFE_TYPE_COUNT];
-    uint64_t charge, heat, internal, energy;
+    uint64_t charge, heat, internal, energy, bond_energy;
 } LifeTrackSample;
 
 typedef struct {
@@ -53,7 +53,7 @@ typedef struct {
     bool active, focal, family;
     uint32_t size, bonds, cycles;
     uint32_t counts[LIFE_TYPE_COUNT];
-    uint64_t charge, heat, internal, energy;
+    uint64_t charge, heat, internal, energy, bond_energy;
     uint32_t splits, merges, moves;
 } LifeTrackInfo;
 
@@ -81,6 +81,10 @@ typedef struct {
     uint32_t log_head, log_count;
     uint64_t splits_total, merges_total, moves_total, losses_total;
     uint64_t last_tick;
+    /* Last tick at which any member of the family was active. Origin
+       identity (root_id / id 1) and family persistence are distinct: a
+       fragment can keep the family alive after the origin is lost. */
+    uint64_t last_active_tick;
 } LifeTracker;
 
 void life_tracker_init(LifeTracker *tracker);

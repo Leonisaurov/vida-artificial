@@ -40,6 +40,7 @@ static void sample_push(LifeTracker *t, uint64_t tick, const LifeTrackInfo *info
     s->bonds = info->bonds; s->cycles = info->cycles;
     s->charge = info->charge; s->heat = info->heat;
     s->internal = info->internal; s->energy = info->energy;
+    s->bond_energy = info->bond_energy;
     for (unsigned k = 0; k < LIFE_TYPE_COUNT; ++k) s->counts[k] = info->counts[k];
     t->sample_head = (t->sample_head + 1u) % LIFE_TRACK_SAMPLE_MAX;
     if (t->sample_count < LIFE_TRACK_SAMPLE_MAX) ++t->sample_count;
@@ -50,7 +51,7 @@ static void fill_stats(const LifeWorld *w, const uint32_t *sites, size_t n,
     memset(out->counts, 0, sizeof out->counts);
     out->size = (uint32_t)n;
     out->bonds = 0; out->cycles = 0; out->charge = 0;
-    out->heat = 0; out->internal = 0; out->energy = 0;
+    out->heat = 0; out->internal = 0; out->energy = 0; out->bond_energy = 0;
     for (size_t k = 0; k < n; ++k) {
         const LifeSite *s = &w->sites[sites[k]];
         if (s->type < LIFE_TYPE_COUNT) {
@@ -61,8 +62,23 @@ static void fill_stats(const LifeWorld *w, const uint32_t *sites, size_t n,
         out->charge += s->charge;
         out->bonds += !!(s->bonds & LIFE_E) + !!(s->bonds & LIFE_S);
     }
+    if (w->config.phases & LIFE_BOND_PROPS) {
+        for (size_t k = 0; k < n; ++k) {
+            const LifeSite *s = &w->sites[sites[k]];
+            if (s->type >= LIFE_TYPE_COUNT) continue;
+            for (unsigned q = 0; q < 2; ++q) {
+                unsigned d = q == 0 ? LIFE_E : LIFE_S;
+                if (!(s->bonds & d)) continue;
+                size_t j = 0;
+                if (life_neighbor(w, sites[k], d, &j))
+                    out->bond_energy += life_bond_weight(w, sites[k], j);
+            }
+        }
+    } else {
+        out->bond_energy = out->bonds;
+    }
     out->cycles = out->bonds + 1u > out->size ? out->bonds + 1u - out->size : 0;
-    out->energy = out->internal + out->heat + out->charge + out->bonds;
+    out->energy = out->internal + out->heat + out->charge + out->bond_energy;
 }
 
 /* Build bonded components of the world. Labels are UINT32_MAX for unbonded
@@ -213,6 +229,7 @@ bool life_tracker_begin(LifeTracker *t, const LifeWorld *w, size_t site) {
         t->prev_focus_site[t->prev[0].sites[k]] = 1;
     free(labels);
     t->active = true; t->has_focus = true;
+    t->last_active_tick = w->history.tick;
     t->primary_id = 1; t->root_id = 1;
     t->next_id = 2;
     log_push(t, w->history.tick, LIFE_TRACK_START, 1, 0, 0, info->size, (uint32_t)site);
@@ -220,31 +237,65 @@ bool life_tracker_begin(LifeTracker *t, const LifeWorld *w, size_t site) {
     return true;
 }
 
-static bool same_signature(const LifeTrackComp *pc, const LifeWorld *w,
-                           const LifeTrackComp *cc) {
-    if (pc->size != cc->size) return false;
-    uint64_t pb = 0, cb = 0, pi = 0, ci = 0;
-    uint32_t pcnt[LIFE_TYPE_COUNT] = {0}, ccnt[LIFE_TYPE_COUNT] = {0};
+typedef struct {
+    uint32_t size, bonds;
+    uint32_t counts[LIFE_TYPE_COUNT];
+} TrackSig;
+
+static TrackSig comp_sig_prev(const LifeTrackComp *pc) {
+    TrackSig sig;
+    memset(&sig, 0, sizeof sig);
+    sig.size = (uint32_t)pc->size;
     for (size_t k = 0; k < pc->size; ++k) {
-        pb += !!(pc->bonds[k] & LIFE_E) + !!(pc->bonds[k] & LIFE_S);
-        if (pc->types[k] < LIFE_TYPE_COUNT) {
-            ++pcnt[pc->types[k]];
-            pi += life_types[pc->types[k]].internal;
-        }
+        if (pc->types[k] < LIFE_TYPE_COUNT) ++sig.counts[pc->types[k]];
+        sig.bonds += !!(pc->bonds[k] & LIFE_E) + !!(pc->bonds[k] & LIFE_S);
     }
+    return sig;
+}
+static TrackSig comp_sig_cur(const LifeWorld *w, const LifeTrackComp *cc) {
+    TrackSig sig;
+    memset(&sig, 0, sizeof sig);
+    sig.size = (uint32_t)cc->size;
     for (size_t k = 0; k < cc->size; ++k) {
         const LifeSite *s = &w->sites[cc->sites[k]];
-        cb += !!(s->bonds & LIFE_E) + !!(s->bonds & LIFE_S);
-        if (s->type < LIFE_TYPE_COUNT) {
-            ++ccnt[s->type];
-            ci += life_types[s->type].internal;
-        }
+        if (s->type < LIFE_TYPE_COUNT) ++sig.counts[s->type];
+        sig.bonds += !!(s->bonds & LIFE_E) + !!(s->bonds & LIFE_S);
     }
-    (void)pi; (void)ci;
-    if (pb != cb) return false;
-    for (unsigned t = 0; t < LIFE_TYPE_COUNT; ++t)
-        if (pcnt[t] != ccnt[t]) return false;
+    return sig;
+}
+static bool sig_equal(const TrackSig *a, const TrackSig *b) {
+    if (a->size != b->size || a->bonds != b->bonds) return false;
+    for (unsigned k = 0; k < LIFE_TYPE_COUNT; ++k)
+        if (a->counts[k] != b->counts[k]) return false;
     return true;
+}
+static uint64_t sig_hash(const TrackSig *s) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    h = (h ^ s->size) * UINT64_C(1099511628211);
+    h = (h ^ s->bonds) * UINT64_C(1099511628211);
+    for (unsigned k = 0; k < LIFE_TYPE_COUNT; ++k)
+        h = (h ^ s->counts[k]) * UINT64_C(1099511628211);
+    return h;
+}
+typedef struct {
+    bool used;
+    TrackSig sig;
+    size_t prev_first, cur_first;
+    uint32_t prev_n, cur_n;
+} SigBucket;
+static SigBucket *sig_bucket(SigBucket *table, size_t mask, const TrackSig *sig) {
+    size_t pos = (size_t)sig_hash(sig) & mask;
+    for (;;) {
+        if (!table[pos].used) {
+            table[pos].used = true;
+            table[pos].sig = *sig;
+            table[pos].prev_first = SIZE_MAX;
+            table[pos].cur_first = SIZE_MAX;
+            return &table[pos];
+        }
+        if (sig_equal(&table[pos].sig, sig)) return &table[pos];
+        pos = (pos + 1u) & mask;
+    }
 }
 
 bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
@@ -258,57 +309,73 @@ bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
     if (!build_components(w, labels, &cur, &cur_count)) {
         free(labels); return false;
     }
-    /* Pair matrix consulted through per-current counts. */
     size_t *cur_primary = malloc((cur_count ? cur_count : 1) * sizeof *cur_primary);
     size_t *prev_primary = malloc((t->prev_count ? t->prev_count : 1) * sizeof *prev_primary);
     uint32_t *cur_best_overlap = calloc(cur_count ? cur_count : 1, sizeof *cur_best_overlap);
     uint32_t *prev_best_overlap = calloc(t->prev_count ? t->prev_count : 1, sizeof *prev_best_overlap);
-    if (!cur_primary || !prev_primary || !cur_best_overlap || !prev_best_overlap) {
+    uint32_t *counts = calloc(cur_count ? cur_count : 1, sizeof *counts);
+    size_t *touched = malloc((cur_count ? cur_count : 1) * sizeof *touched);
+    if (!cur_primary || !prev_primary || !cur_best_overlap || !prev_best_overlap ||
+        !counts || !touched) {
         free(labels); free(cur_primary); free(prev_primary);
-        free(cur_best_overlap); free(prev_best_overlap);
+        free(cur_best_overlap); free(prev_best_overlap); free(counts); free(touched);
         for (size_t c = 0; c < cur_count; ++c) comp_free(&cur[c]);
         free(cur); return false;
     }
     for (size_t c = 0; c < cur_count; ++c) cur_primary[c] = SIZE_MAX;
     for (size_t p = 0; p < t->prev_count; ++p) prev_primary[p] = SIZE_MAX;
-    /* For each previous component count overlaps with current components
-       without allocating a full matrix: walk its sites through labels and
-       update the two best-overlap relations directly. */
+    /* Linear overlap accounting: each previous site is visited once and a
+       per-current counter with a touched list avoids a full zeroed matrix.
+       This replaces the previous quadratic per-component recount. */
     for (size_t p = 0; p < t->prev_count; ++p) {
         if (!t->prev[p].id) continue;
+        size_t ntouched = 0;
         for (size_t k = 0; k < t->prev[p].size; ++k) {
             uint32_t c = labels[t->prev[p].sites[k]];
             if (c == UINT32_MAX) continue;
-            /* Count this pair by scanning remaining sites matching c. The
-               components are small; this keeps memory bounded. */
-            uint32_t count = 0;
-            for (size_t q = k; q < t->prev[p].size; ++q)
-                if (labels[t->prev[p].sites[q]] == c) ++count;
-            if (count > prev_best_overlap[p]) {
+            if (counts[c] == 0) touched[ntouched++] = c;
+            ++counts[c];
+        }
+        for (size_t k = 0; k < ntouched; ++k) {
+            size_t c = touched[k];
+            uint32_t count = counts[c];
+            counts[c] = 0;
+            if (count > prev_best_overlap[p] ||
+                (count == prev_best_overlap[p] && prev_primary[p] != SIZE_MAX &&
+                 c < prev_primary[p])) {
                 prev_best_overlap[p] = count;
                 prev_primary[p] = c;
             }
             if (count > cur_best_overlap[c] ||
                 (count == cur_best_overlap[c] && cur_primary[c] != SIZE_MAX &&
                  t->prev[p].id < t->prev[cur_primary[c]].id)) {
-                if (count > cur_best_overlap[c]) cur_best_overlap[c] = count;
+                cur_best_overlap[c] = count;
                 cur_primary[c] = p;
             }
         }
     }
-    /* prev_to_cur[p] is the main current component of p (max overlap). */
     size_t *prev_to_cur = malloc((t->prev_count ? t->prev_count : 1) * sizeof *prev_to_cur);
-    for (size_t p = 0; p < t->prev_count; ++p) prev_to_cur[p] = prev_primary[p];
-    /* For each current component, which previous components have it as main? */
     size_t *cur_main_prev = malloc((cur_count ? cur_count : 1) * sizeof *cur_main_prev);
     uint32_t *cur_main_ov = calloc(cur_count ? cur_count : 1, sizeof *cur_main_ov);
+    uint32_t *cur_id = calloc(cur_count ? cur_count : 1, sizeof *cur_id);
+    bool *prev_alive = calloc(t->prev_count ? t->prev_count : 1, 1);
+    if (!prev_to_cur || !cur_main_prev || !cur_main_ov || !cur_id || !prev_alive) {
+        free(labels); free(cur_primary); free(prev_primary);
+        free(cur_best_overlap); free(prev_best_overlap); free(counts); free(touched);
+        free(prev_to_cur); free(cur_main_prev); free(cur_main_ov); free(cur_id);
+        free(prev_alive);
+        for (size_t c = 0; c < cur_count; ++c) comp_free(&cur[c]);
+        free(cur); return false;
+    }
+    for (size_t p = 0; p < t->prev_count; ++p) {
+        prev_to_cur[p] = prev_primary[p];
+        prev_alive[p] = true;
+    }
     for (size_t c = 0; c < cur_count; ++c) cur_main_prev[c] = SIZE_MAX;
     for (size_t p = 0; p < t->prev_count; ++p) {
         size_t c = prev_to_cur[p];
         if (c == SIZE_MAX) continue;
-        uint32_t ov = 0;
-        for (size_t k = 0; k < t->prev[p].size; ++k)
-            if (labels[t->prev[p].sites[k]] == c) ++ov;
+        uint32_t ov = prev_best_overlap[p];
         if (ov > cur_main_ov[c] ||
             (ov == cur_main_ov[c] && cur_main_prev[c] != SIZE_MAX &&
              t->prev[p].id < t->prev[cur_main_prev[c]].id)) {
@@ -316,16 +383,11 @@ bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
             cur_main_prev[c] = p;
         }
     }
-    uint32_t *cur_id = calloc(cur_count ? cur_count : 1, sizeof *cur_id);
-    bool *prev_alive = calloc(t->prev_count ? t->prev_count : 1, 1);
-    for (size_t p = 0; p < t->prev_count; ++p) prev_alive[p] = true;
     /* Assign identities to current components. */
     for (size_t c = 0; c < cur_count; ++c) {
         if (cur_best_overlap[c] == 0) continue;
         if (cur_main_prev[c] != SIZE_MAX) {
             size_t p = cur_main_prev[c];
-            /* Merge: every other previous component whose main part is c is
-               absorbed; the survivor keeps its identity. */
             for (size_t q = 0; q < t->prev_count; ++q) {
                 if (q == p || prev_to_cur[q] != c || !prev_alive[q]) continue;
                 uint32_t oid = t->prev[q].id;
@@ -365,59 +427,116 @@ bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
             size_t p = cur_primary[c];
             uint32_t pid = p != SIZE_MAX ? t->prev[p].id : 0;
             LifeTrackInfo *info = info_add(t);
-            if (!info) continue;
-            info->id = t->next_id++;
-            LifeTrackInfo *parent = info_by_id(t, pid);
-            info->root_id = parent ? parent->root_id : pid;
-            info->parent_id = pid;
-            info->birth_tick = (uint32_t)w->history.tick;
-            info->active = true; info->focal = parent ? parent->focal : false;
-            info->family = parent ? parent->family : false;
-            fill_stats(w, cur[c].sites, cur[c].size, info);
-            if (parent) ++parent->splits;
-            ++t->splits_total;
-            cur_id[c] = info->id;
-            log_push(t, w->history.tick, LIFE_TRACK_SPLIT, info->id, pid,
-                     parent ? parent->size : 0, info->size,
-                     cur[c].size ? cur[c].sites[0] : 0);
+            if (info) {
+                info->id = t->next_id++;
+                LifeTrackInfo *parent = info_by_id(t, pid);
+                info->root_id = parent ? parent->root_id : pid;
+                info->parent_id = pid;
+                info->birth_tick = (uint32_t)w->history.tick;
+                info->active = true; info->focal = parent ? parent->focal : false;
+                info->family = parent ? parent->family : false;
+                fill_stats(w, cur[c].sites, cur[c].size, info);
+                if (parent) ++parent->splits;
+                ++t->splits_total;
+                cur_id[c] = info->id;
+                log_push(t, w->history.tick, LIFE_TRACK_SPLIT, info->id, pid,
+                         parent ? parent->size : 0, info->size,
+                         cur[c].size ? cur[c].sites[0] : 0);
+            }
         }
-        cur[c].id = cur_id[c];
+        if (cur_id[c]) cur[c].id = cur_id[c];
     }
-    /* Rigid-movement heuristic for unmatched previous/current components. */
+    /* Rigid-movement heuristic for unmatched previous/current components.
+       Signatures are bucketed once (average linear cost) instead of scanning
+       all previous components for every current component. */
     bool *prev_matched = calloc(t->prev_count ? t->prev_count : 1, 1);
+    if (!prev_matched) {
+        free(labels); free(cur_primary); free(prev_primary);
+        free(cur_best_overlap); free(prev_best_overlap); free(counts); free(touched);
+        free(prev_to_cur); free(cur_main_prev); free(cur_main_ov); free(cur_id);
+        free(prev_alive);
+        for (size_t c = 0; c < cur_count; ++c) comp_free(&cur[c]);
+        free(cur); return false;
+    }
     for (size_t p = 0; p < t->prev_count; ++p) prev_matched[p] = prev_to_cur[p] != SIZE_MAX;
+    size_t table_size = 16;
+    while (table_size < 2u * (t->prev_count + cur_count + 1u)) table_size <<= 1u;
+    SigBucket *table = calloc(table_size, sizeof *table);
+    if (!table) {
+        free(prev_matched); free(labels); free(cur_primary); free(prev_primary);
+        free(cur_best_overlap); free(prev_best_overlap); free(counts); free(touched);
+        free(prev_to_cur); free(cur_main_prev); free(cur_main_ov); free(cur_id);
+        free(prev_alive);
+        for (size_t c = 0; c < cur_count; ++c) comp_free(&cur[c]);
+        free(cur); return false;
+    }
+    size_t mask = table_size - 1u;
     for (size_t p = 0; p < t->prev_count; ++p) {
         if (prev_matched[p] || !t->prev[p].id) continue;
-        size_t match = SIZE_MAX;
-        unsigned matches = 0;
-        for (size_t c = 0; c < cur_count; ++c) {
-            if (cur_id[c] != 0) continue;
-            if (!same_signature(&t->prev[p], w, &cur[c])) continue;
-            match = c; ++matches;
-        }
-        if (matches != 1) continue;
-        /* Confirm the current component is unique for this signature too. */
-        unsigned reverse = 0;
-        for (size_t q = 0; q < t->prev_count; ++q) {
-            if (!prev_matched[q] && t->prev[q].id &&
-                same_signature(&t->prev[q], w, &cur[match]))
-                ++reverse;
-        }
-        if (reverse != 1) continue;
-        cur[match].id = t->prev[p].id;
-        cur_id[match] = t->prev[p].id;
-        prev_matched[p] = true;
-        LifeTrackInfo *info = info_by_id(t, t->prev[p].id);
-        if (info) {
-            fill_stats(w, cur[match].sites, cur[match].size, info);
-            info->active = true; info->end_tick = 0;
-            ++info->moves;
-            ++t->moves_total;
-        }
-        log_push(t, w->history.tick, LIFE_TRACK_MOVE, t->prev[p].id, 0,
-                 (uint32_t)t->prev[p].size, (uint32_t)cur[match].size,
-                 cur[match].size ? cur[match].sites[0] : 0);
+        TrackSig sig = comp_sig_prev(&t->prev[p]);
+        SigBucket *b = sig_bucket(table, mask, &sig);
+        ++b->prev_n;
+        if (b->prev_first == SIZE_MAX) b->prev_first = p;
     }
+    for (size_t c = 0; c < cur_count; ++c) {
+        if (cur_id[c]) continue;
+        TrackSig sig = comp_sig_cur(w, &cur[c]);
+        SigBucket *b = sig_bucket(table, mask, &sig);
+        ++b->cur_n;
+        if (b->cur_first == SIZE_MAX) b->cur_first = c;
+    }
+    /* Collect unique one-to-one signature matches, ordered by previous id. */
+    size_t nmatch = 0;
+    for (size_t k = 0; k < table_size; ++k) {
+        SigBucket *b = &table[k];
+        if (b->used && b->prev_n == 1u && b->cur_n == 1u &&
+            b->prev_first != SIZE_MAX && b->cur_first != SIZE_MAX)
+            ++nmatch;
+    }
+    if (nmatch) {
+        size_t (*matches)[2] = malloc(nmatch * sizeof *matches);
+        if (matches) {
+            size_t m = 0;
+            for (size_t k = 0; k < table_size; ++k) {
+                SigBucket *b = &table[k];
+                if (b->used && b->prev_n == 1u && b->cur_n == 1u &&
+                    b->prev_first != SIZE_MAX && b->cur_first != SIZE_MAX) {
+                    matches[m][0] = b->prev_first;
+                    matches[m][1] = b->cur_first;
+                    ++m;
+                }
+            }
+            /* Insertion sort by previous id (nmatch is usually tiny). */
+            for (size_t a = 1; a < m; ++a) {
+                size_t pa = matches[a][0], ca = matches[a][1];
+                size_t b = a;
+                while (b > 0 && t->prev[matches[b - 1][0]].id > t->prev[pa].id) {
+                    matches[b][0] = matches[b - 1][0];
+                    matches[b][1] = matches[b - 1][1];
+                    --b;
+                }
+                matches[b][0] = pa; matches[b][1] = ca;
+            }
+            for (size_t a = 0; a < m; ++a) {
+                size_t p = matches[a][0], c = matches[a][1];
+                cur[c].id = t->prev[p].id;
+                cur_id[c] = t->prev[p].id;
+                prev_matched[p] = true;
+                LifeTrackInfo *info = info_by_id(t, t->prev[p].id);
+                if (info) {
+                    fill_stats(w, cur[c].sites, cur[c].size, info);
+                    info->active = true; info->end_tick = 0;
+                    ++info->moves;
+                    ++t->moves_total;
+                }
+                log_push(t, w->history.tick, LIFE_TRACK_MOVE, t->prev[p].id, 0,
+                         (uint32_t)t->prev[p].size, (uint32_t)cur[c].size,
+                         cur[c].size ? cur[c].sites[0] : 0);
+            }
+            free(matches);
+        }
+    }
+    free(table);
     /* Unmatched previous components are lost. */
     for (size_t p = 0; p < t->prev_count; ++p) {
         if (prev_matched[p] || !t->prev[p].id) continue;
@@ -442,8 +561,8 @@ bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
     if (keep && !t->prev) {
         for (size_t c = 0; c < cur_count; ++c) comp_free(&cur[c]);
         free(cur); free(labels); free(cur_primary); free(prev_primary);
-        free(cur_best_overlap); free(prev_best_overlap); free(prev_to_cur);
-        free(cur_main_prev); free(cur_main_ov); free(cur_id);
+        free(cur_best_overlap); free(prev_best_overlap); free(counts); free(touched);
+        free(prev_to_cur); free(cur_main_prev); free(cur_main_ov); free(cur_id);
         free(prev_alive); free(prev_matched);
         return false;
     }
@@ -461,8 +580,9 @@ bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
     }
     free(cur);
     free(cur_primary); free(prev_primary); free(cur_best_overlap);
-    free(prev_best_overlap); free(prev_to_cur); free(cur_main_prev);
-    free(cur_main_ov); free(cur_id); free(prev_alive); free(prev_matched);
+    free(prev_best_overlap); free(counts); free(touched);
+    free(prev_to_cur); free(cur_main_prev); free(cur_main_ov);
+    free(cur_id); free(prev_alive); free(prev_matched);
     free(labels);
     /* Keep primary_id on an active family component. */
     LifeTrackInfo *prim = info_by_id(t, t->primary_id);
@@ -471,10 +591,8 @@ bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
         for (size_t k = 0; k < t->info_count; ++k) {
             LifeTrackInfo *info = &t->infos[k];
             if (!info->active || info->root_id != t->root_id) continue;
-            if (!best || info->id == t->primary_id ||
-                (info->size > best->size && best->id != t->primary_id) ||
-                (info->size == best->size && info->id < best->id &&
-                 best->id != t->primary_id))
+            if (!best || (info->size > best->size) ||
+                (info->size == best->size && info->id < best->id))
                 best = info;
         }
         t->primary_id = best ? best->id : 0;
@@ -484,6 +602,7 @@ bool life_tracker_advance(LifeTracker *t, const LifeWorld *w) {
     bool any_active = false;
     for (size_t k = 0; k < t->info_count; ++k)
         if (t->infos[k].active) any_active = true;
+    if (any_active) t->last_active_tick = w->history.tick;
     t->active = any_active && t->has_focus;
     return true;
 }

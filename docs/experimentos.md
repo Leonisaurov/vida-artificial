@@ -70,6 +70,36 @@ Compara las reglas predeterminadas (`dispersed`) con `--collective` en la rejill
 
 Las diferencias siguen siendo pequeñas y no sistemáticas; el movimiento colectivo no muestra un sesgo de orientación grande ni altera la conservación. Sigue siendo una fase experimental y no se interpreta como selección adaptativa.
 
+### Propiedades de enlace: prototipo comparativo
+
+`experiments/prototype_bond_props.py` compara cinco variantes abstractas sobre una rejilla periódica 10×10 con materia, calor, carga y enlaces simétricos (`uniform`, `compatibility`, `weighted`, `stable`, `full`; 5 variantes × 10 semillas × 120 pasos) auditando masa, átomos, energía (`interna + calor + carga + energía de enlace ponderada`), conservación de carga y simetría tras cada operación. Resultados en `experiments/results/prototype_bond_props.csv`: **0 violaciones** en las 50 corridas. Medianas por variante: uniforme 88 formaciones aceptadas, 21 enlaces finales; compatibilidad 77 y 20; pesos 72 y 19 (rechaza ~20 pares incompatibles); estabilidad 72 y 19 con estabilidad media 1,24; completa (con reparto de carga) 72 y 19, 11 intercambios de carga y varianza de carga final 0,75 frente a 1,21 en las demás. La compatibilidad y el peso aportan expresividad sin romper la conservación; el reparto sin pérdida reduce el gradiente de carga dentro de las estructuras conectadas y se incorporó junto con compatibilidad, peso y estabilidad como `LIFE_BOND_PROPS`.
+
+### Crecimiento y estabilidad con propiedades de enlace
+
+```sh
+python3 experiments/growth_stability.py --binary build-linux/life-sim \
+  --output experiments/results/growth_stability.csv \
+  --summary experiments/results/growth_stability_summary.csv --seeds 1 2 3 4 5 --steps 160
+```
+
+7 condiciones × 5 semillas = 35 corridas (`--check`, conservación y energía total verificadas; 25 corridas con estructura sembrada comparan además el tracker con/sin él y preservan el hash 25/25). Mundo 24×24, densidad 250, calor 4, sin transporte/difusión/reacciones libres, con química estructural y enlaces; cadena sembrada de 7 C; suministro dirigido finito de 240 unidades en el centro. Resumen de medianas (y recuentos donde aplica):
+
+| Condición | Raíz / familia / fragmento / extinción | Tamaño máx / final | Inc. / lib. / transm. globales | Form. / rupt. prop. | Intercambios | Enlaces globales | Enlaces fuera de familia | Grupos globales | Energía final |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `props_supply_chain` | 5 / 5 / 0 / 0 | 8 / 3 | 10 / 9 / 19 | 46 / 25 | 68 | 32 | 48 | 25 | 1696 |
+| `props_nosupply_chain` | 5 / 5 / 0 / 0 | 8 / 3 | 4 / 0 / 26 | 47 / 24 | 0 | 30 | 48 | 25 | 1456 |
+| `legacy_supply_chain` | 5 / 5 / 0 / 0 | 8 / 2 | 24 / 19 / 41 | 0 / 0 | 0 | 34 | 58 | 31 | 1696 |
+| `legacy_nosupply_chain` | 3 / 3 / 0 / 2 | 7 / 2 | 8 / 0 / 43 | 0 / 0 | 0 | 30 | 53 | 26 | 1456 |
+| `props_supply_dispersed` | n/a (sin estructura inicial) | 0 | 5 / 2 / 16 | 50 / 17 | 28 | 29 | 53 | 24 | 1691 |
+| `props_nosupply_dispersed` | n/a | 0 | 4 / 0 / 15 | 42 / 17 | 0 | 25 | 46 | 21 | 1451 |
+| `legacy_supply_dispersed` | n/a | 0 | 12 / 9 / 38 | 0 / 0 | 0 | 29 | 56 | 25 | 1691 |
+
+Resultados y límites: las propiedades de enlace producen diferencias observables en la trayectoria de la agrupación original y en el resto del universo —formaciones/rupturas ponderadas y reparto de carga solo aparecen con `--bond-props`; la cadena con propiedades conserva la identidad original 5/5 también sin suministro, mientras la equivalente legacy sin suministro la pierde en 2/5 con extinciones de familia; la incorporación/liberación con suministro es menor en props que en legacy (10/9 frente a 24/19) y los enlaces globales/fuera de familia también difieren; sin embargo, el tamaño máximo (8) y final (2–3) son pequeños y la estructura original se reduce en todas las condiciones con cadena. En los controles sin estructura inicial las propiedades también forman enlaces y muestran recambio, de modo que parte del cambio global no requiere estructura inicial. Las corridas son exploratorias (5 semillas, un tamaño y horizonte), no demuestran crecimiento sostenido, mantenimiento autónomo ni ventaja adaptativa.
+
+### Perfilado del rastreador
+
+`benchmarks/tracker_profile.py --binary build-linux/life-sim --output experiments/results/tracker_profile.csv --repeats 3` compara tiempo con y sin `--track-csv` y registra `tracker_seconds` por `--profile` (hash idéntico en los 6 casos). Resultados en `experiments/results/tracker_profile.csv`: anillo de 24 sitios en 64×64 ~2–3 ms totales, 11,6–14,7 µs/paso; anillo de 120 sitios en 256×256 ~19 ms totales, 182–194 µs/paso; mundo denso 256×256 con 100 pasos ~240 ms de tracker (2,4 ms/paso; mundo 0,53 → 0,72 s); 512×512 denso con 50 pasos ~306 ms de tracker (6,1 ms/paso; mundo 0,99 → 1,11 s). El coste crece con el número de sitios/componentes del mundo (recorrido por paso) y la búsqueda de firmas solo se activa para componentes sin solapamiento; el índice hash y la contabilidad lineal de solapamiento evitan comparaciones cuadráticas entre componentes. Son mediciones de una máquina compartida, orientativas.
+
 ## Rendimiento
 
 Los benchmarks usan mundos de 64, 256 y 512 sitios por lado, densidades iniciales de 100, 450 y 900 por mil, tres repeticiones y 100 pasos. Las filas contienen la mediana del tiempo y de los tiempos CPU por fase. El pico RSS se obtiene de VmHWM en Linux. El campo de `wait4` puede incluir la memoria heredada del proceso lanzador. `heap_world_bytes` contabiliza los arrays del motor y excluye la sobrecarga del asignador.
@@ -488,18 +518,18 @@ python3 experiments/structure_tracking.py --binary build-linux/life-sim \
   --summary experiments/results/structure_tracking_summary.csv --seeds 1 2 3 4 5
 ```
 
-| Condición | Tamaño inicio → fin (mín. tras pert.) | Enlaces inicio → fin (mín.) | Original activa | Crecimiento | Recambio de composición | Recupera enlaces / tamaño | Global enlazados inicio → fin | Hash igual con/sin tracker |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `tracked_passive_ring_frozen` | 24 → 24 (24) | 24 → 24 (24) | 5/5 | 0/5 | 0/5 | 0/0 | 24 → 24 | sí |
-| `tracked_ring_perturbed_frozen` | 24 → 21 (21) | 24 → 20 (20) | 5/5 | 0/5 | 0/5 | 0/0 | 24 → 21 | sí |
-| `tracked_ring_recovery_bonds` | 24 → 2 (2) | 24 → 1 (1) | 5/5 | 0/5 | 0/5 | 1/1 | 24 → 19 | sí |
-| `tracked_chain_chem_nosupply` | 7 → 7 (7) | 6 → 6 (6) | 5/5 | 0/5 | 0/5 | 0/0 | 7 → 7 | sí |
-| `tracked_chain_chem_supply_isolated` | 7 → 7 (7) | 6 → 6 (6) | 5/5 | 0/5 | 5/5 | 0/0 | 7 → 7 | sí |
-| `tracked_chain_maintenance_supply_perturbed` | 7 → 2 (2) | 6 → 1 (1) | 5/5 | 0/5 | 5/5 | 0/0 | 7 → 6 | sí |
-| `tracked_chain_maintenance_nosupply_perturbed` | 7 → 2 (2) | 6 → 1 (1) | 5/5 | 0/5 | 0/5 | 2/2 | 7 → 6 | sí |
-| `tracked_seed_dispersed_supply` | 7 → 4 (4) | 6 → 3 (3) | 5/5 | 0/5 | 5/5 | 0/0 | 7 → 130 | sí |
+| Condición | Tamaño inicio → fin (mín. tras pert.) | Enlaces inicio → fin (mín.) | Identidad original / familia / fragmento / extinción | Crecimiento | Recambio de composición | Recupera enlaces / tamaño | Global enlazados inicio → fin | Hash igual con/sin tracker |
+|---|---|---:|---|---:|---:|---:|---:|---:|
+| `tracked_passive_ring_frozen` | 24 → 24 (24) | 24 → 24 (24) | 5 / 5 / 0 / 0 | 0/5 | 0/5 | 0/0 | 24 → 24 | sí |
+| `tracked_ring_perturbed_frozen` | 24 → 21 (21) | 24 → 20 (20) | 5 / 5 / 0 / 0 | 0/5 | 0/5 | 0/0 | 24 → 21 | sí |
+| `tracked_ring_recovery_bonds` | 24 → 2 (2) | 24 → 1 (1) | 0 / 5 / 5 / 0 | 0/5 | 0/5 | 1/1 | 24 → 19 | sí |
+| `tracked_chain_chem_nosupply` | 7 → 7 (7) | 6 → 6 (6) | 5 / 5 / 0 / 0 | 0/5 | 0/5 | 0/0 | 7 → 7 | sí |
+| `tracked_chain_chem_supply_isolated` | 7 → 7 (7) | 6 → 6 (6) | 5 / 5 / 0 / 0 | 0/5 | 5/5 | 0/0 | 7 → 7 | sí |
+| `tracked_chain_maintenance_supply_perturbed` | 7 → 2 (2) | 6 → 1 (1) | 5 / 5 / 0 / 0 | 0/5 | 5/5 | 0/0 | 7 → 6 | sí |
+| `tracked_chain_maintenance_nosupply_perturbed` | 7 → 2 (2) | 6 → 1 (1) | 2 / 5 / 3 / 0 | 0/5 | 0/5 | 2/2 | 7 → 6 | sí |
+| `tracked_seed_dispersed_supply` | 7 → 4 (4) | 6 → 3 (3) | 4 / 5 / 1 / 0 | 0/5 | 5/5 | 0/0 | 7 → 130 | sí |
 
-Lectura honesta: el control aislado con suministro y química estructural muestra recambio de composición en 5/5 (mediana 13 pasos de cambio de composición con el mismo tamaño, 7 sitios y 6 enlaces estables, carga máxima observada mediana 52 en el grupo), pero no crecimiento del tamaño en 0/5: sin materia libre externa el grupo solo puede intercambiar/transformar sus componentes. Con enlaces activos y perturbación, el anillo original se fragmenta hasta 2 sitios y 1 enlace (mediana final) mientras el mundo conserva 19 sitios enlazados: la métrica global anterior ocultaba que la agrupación inicial casi desaparece; la “recuperación” de enlaces en 1/5 es parcial y no restaura el anillo. En la cadena con suministro y perturbación, el grupo tracked cae de 7 a 2 sitios aunque el total global de enlaces pasa de 7 a 6; el recambio 5/5 no impide la pérdida. En el mundo disperso, la cadena sembrada queda en 4 sitios y 3 enlaces mientras los sitios enlazados globales crecen de 7 a 130: el crecimiento global no proviene de la estructura inicial. La química estructural sin suministro no produce recambio (0/5). Ninguna corrida muestra crecimiento sostenido de la estructura inicial ni replicación; los resultados confirman que el mantenimiento autónomo sigue siendo una cuestión abierta y que las métricas individuales son necesarias.
+Lectura honesta (revisión independiente corregida): cada corrida comprueba y registra individualmente `plain_hash == tracked_hash` (40/40 preservan el hash), la monotonicidad de ticks y la ausencia de resurrección de raíz o familia. El anillo con recuperación de enlaces conserva una familia activa 5/5, pero **pierde la identidad original 5/5** (mediana de pérdida de raíz en el tick 357): las filas finales muestran un fragmento (tamaño 2, 1 enlace) y no el anillo original de 24 sitios; la “recuperación” de enlaces en 1/5 es parcial. Confundir familia con estructura seleccionada habría ocultado esta pérdida. La cadena sin suministro con perturbación pierde la identidad original en 3/5 (conserva familia 5/5 mediante fragmentos) y la dispersa pierde la raíz en 1/5. El resto de condiciones mantiene la raíz 5/5. El control aislado con suministro muestra recambio 5/5 sin crecimiento de tamaño (0/5); en el mundo disperso la cadena sembrada queda en 4 sitios mientras el total global crece a 130 sitios enlazados. La química estructural sin suministro no produce recambio (0/5). Ninguna corrida muestra crecimiento sostenido ni replicación; las métricas individuales separan último estado activo, estado real final, familia y extinción.
 
 ### Experiencia visual de seguimiento
 
