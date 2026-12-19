@@ -1,0 +1,5 @@
+scenario,kind,steps,occupied,groups,largest,bonded_sites,edges,max_degree,energy_total,internal,heat,charge,charge_in_groups,charge_in_free,potential_energy,supplied,excitation_energy,chem_incorporate,chem_release,chem_exchange,chem_transfer,chem_relax,chem_align,bond_form,bond_break,track_active,track_preserved,track_ended,track_grew,track_shrank,track_mean_life_x100,track_max_age,enclosed_regions,pid_assigned,pid_carried,n,all_audit_ok
+15,branched_star,0,125,1,5,5,4,4,900,350,258,0,0,0,8,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,73,125,0,5,1
+15,branched_star,120,125,1,5,5,4,4,900,350,269,8,0,8,8,0,25,0,0,0,0,8,0,3,4,1,109,0,3,4,0,120,73,125,15000,5,1
+16,linear_chain,0,125,1,5,5,4,2,900,350,258,0,0,0,8,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,73,125,0,5,1
+16,linear_chain,120,125,1,5,5,4,2,900,350,272,9,0,9,8,0,32,0,0,0,0,9,0,2,2,1,125,3,2,3,2300,75,73,127,14998,5,1

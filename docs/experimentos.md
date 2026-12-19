@@ -966,3 +966,60 @@ Resultado negativo/débil: en estos horizontes y tamaños los mecanismos de fase
 - La captación equivalente usa un coste uniforme de excitación de 3 (`--active-cost 3`); otras políticas de coste pueden cambiar el reparto entre química y calor aunque la energía externa total sea la misma.
 - Los resultados usan 5 semillas, 36×36/24×24 y horizontes de 400–900 pasos; la ausencia de estructuras relacionadas o de ventaja es un resultado para este régimen y no una prueba general.
 - `ALT18` v3 solo es legible por esta versión; la lectura de v1/v2 se prueba con fixtures exactos y extensiones de fase 20 inertes.
+
+
+## Fase 21: química ramificada, seguimiento temporal y evaluación arquitectónica
+
+`experiments/alt_phase21.py` ejecuta el bloque de experimentos de fase 21 con `--check`; los resultados están en `experiments/results/alt_phase21_{graphs,chemistry,dynamic*,functional*,observer}.csv`. Todas las corridas tienen `audit_ok=1`.
+
+### Posibilidades por grafo y conjunto químico
+
+Enumeración exhaustiva de grafos simples etiquetados conexos de 2–5 vértices (`alt_phase21_graphs.csv`):
+
+| Valencia máxima | n=4 conexos | n=4 ramificados (grado ≥3) | n=5 conexos | n=5 ramificados |
+|---|---:|---:|---:|---:|
+| 2 (selectiva fase 20) | 38 | 0 | 728 | 0 |
+| 4 (ramificada fase 21) | 38 | 23 | 728 | 632 |
+
+Con valencia 2 solo existen caminos y ciclos (n=5: 60 caminos etiquetados con 4 aristas y 12 ciclos de 5 vértices). Con la tabla ramificada aparecen árboles y ciclos con grado 3 y 4; n=5 tiene 60 grafos de 4 aristas con grado 3, 5 con grado 4 y hasta 1 grafo completo de grado 4. La tabla química (`alt_phase21_chemistry.csv`) tiene A={N,E,S:1} valencia 3, B={N,E:3,S:2} valencia 3, C={N:1,E:3} valencia 2 y D={N:1,E:3,S:2,W:2} valencia 4; las afinidades complementarias son `1↔3` (peso 3) y `2↔2` (peso 1). Esto muestra posibilidades topológicas y límites algebraicos, no comportamientos funcionales.
+
+### Autoensamblaje dinámico (escenarios 13/14)
+
+5 semillas, 24×24, 120 pasos; ambos usan la misma configuración ramificada con suministro/sumidero y la misma distribución de materia, salvo que 13 parte de una estrella D preformada y 14 sin enlaces iniciales. Medianas (`alt_phase21_dynamic_summary.csv`):
+
+| Escenario | Grupos | Mayor | Enlazados | Aristas | Grado máx. | Ciclos | Creadas / terminadas / activas | Conservadas | Crecidas / perdidas | Fragmentadas / fusionadas | Rel. tardías / indep. | Procedencia heredada / nueva |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---|---|---|---|
+| 13 estrella preformada | 8 | 9 | 28 | 21 | 4 | 1 | 9 / 0 / 8 | 670 | 10 / 2 | 0 / 0 | 3 / 5 | 2442 / 7 |
+| 14 sin semilla | 8 | 8 | 28 | 21 | 3 | 1 | 10 / 2 / 8 | 630 | 10 / 2 | 0 / 1 | 5 / 6 | 2164 / 2 |
+
+Ambos llegan a totales globales similares porque la materia libre circundante forma agregados comparables; la estrella preformada se conserva sin terminaciones en mediana y el caso sin semilla también ensambla ramificaciones de grado 3. El observador detecta relaciones entre estructuras aparecidas después del inicio (`track_new_related_later` 3 y 5) sin confundirlas con descendencia. Son controles de mecanismo diseñados, no origen espontáneo en universo abierto.
+
+### Comparación funcional estrella vs cadena (escenarios 15/16)
+
+5 semillas, 24×24, 120 pasos, con 120 sitios libres idénticos alrededor de la configuración central. Al inicio ambos tienen 125 ocupados, 5 enlazados, 4 aristas, energía total 900 (interna 350, calor 258, potencial 8) y la misma composición; la estrella tiene grado máximo 4 y la cadena 2. Medianas a 120 pasos (`alt_phase21_functional_summary.csv`):
+
+| Configuración | Enlazados | Aristas | Grado máx. | Interna / calor / carga | Potencial | Excitación | Relax | Form. / rupt. | Incorp. / liber. / interc. / transf. | Conservadas | Terminadas | Vida máx. | Regiones encerradas |
+|---|---:|---:|---:|---|---:|---:|---:|---|---|---:|---:|---:|---:|
+| Estrella ramificada | 5 | 4 | 4 | 350 / 269 / 8 | 8 | 25 | 8 | 3 / 4 | 0 / 0 / 0 / 0 | 109 | 0 | 120 | 73 |
+| Cadena lineal | 5 | 4 | 2 | 350 / 272 / 9 | 8 | 32 | 9 | 2 / 2 | 0 / 0 / 0 / 0 | 125 | 3 | 75 | 73 |
+
+No aparecen captación, transferencia ni intercambio en ninguna de las dos configuraciones en este horizonte; ambas conservan 5 sitios enlazados, con diferencias pequeñas en excitación/carga/relajación y en la supervivencia de la identidad (la cadena muestra terminadas porque la conservación se mide por solapamiento, no por descendencia). Las regiones encerradas (73) provienen de la misma materia libre del anillo en ambos casos, no de compartimentación de la estrella. No se interpreta tamaño, grado ni diversidad como ventaja funcional.
+
+### Observador: coste, memoria y no interferencia
+
+40 pasos, semilla 9, densidad 350‰, modo D ramificado (`alt_phase21_observer.csv`):
+
+| Tamaño | Física sola | Con observador | Con observador + IDs | Memoria observador | Actualizaciones | Comparaciones firma / geometría | Hash idéntico |
+|---|---:|---:|---:|---:|---:|---|---|
+| 64×64 | 0,019 s | 0,034 s | 0,039 s | 298 574 B | 41 | 191 293 / 28 477 | sí (3/3) |
+| 128×128 | 0,068 s | 0,190 s | 0,202 s | 501 920 B | 41 | 2 483 608 / 361 958 | sí (3/3) |
+| 256×256 | 0,339 s | 1,728 s | 1,762 s | 1 312 754 B | 41 | 41 491 987 / 5 802 167 | sí (3/3) |
+
+Los hashes son idénticos con física sola, observador y observador con IDs en 9/9 corridas; la física sin observador no cambia. El coste del observador crece con el número de componentes (2082 grupos en 256×256) y sigue siendo mayor que la física, aunque los índices por firma y la poda geométrica reducen las comparaciones y evitan asignaciones por comparación.
+
+### Límites de la fase 21
+
+- La enumeración de grafos demuestra posibilidades con valencia máxima 2 vs 4, no que la química ramificada produzca ventaja funcional, replicación, metabolismo, compartimentación ni vida.
+- Los escenarios 13–16 son fixtures diseñados con 5 semillas, 24×24 y 120 pasos; las diferencias observadas son exploratorias y la materia libre circundante domina parte de los agregados y de las regiones encerradas.
+- El observador usa solapamiento de células e identidades observacionales: un desplazamiento sin solapamiento solo se reconoce con firma idéntica y transformación rígida; una configuración que se deshace y reforma en celdas distintas puede parecer conservada o nueva según el caso, y nunca se cuenta como descendencia. El historial está acotado a 2048 clases y la similitud parcial a componentes de ≤48 sitios.
+- El seguimiento CLI actualiza en cada paso con `--observe`, por lo que el coste en 256×256 es ~5× la física sola; con observador desactivado no hay sobrecoste. `ALT18` v4 conserva v1/v2/v3; los guardados antiguos no llevan el flag ramificado y se cargan con `branched=false`.

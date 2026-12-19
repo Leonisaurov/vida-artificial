@@ -24,7 +24,23 @@ const uint8_t alt_select_arms[ALT_TYPE_COUNT][4] = {
     {0, 0, 0, 0}, {1, 0, 0, 0}, {3, 0, 0, 0},
     {1, 0, 3, 0}, {1, 2, 0, 0}
 };
+/* Phase-21 compact branched arm geometry (index 0=N,1=E,2=S,3=W):
+   A has three donor arms, B two acceptors plus one weak arm, C is a
+   bifunctional donor/acceptor linker and D is a tetrafunctional node with
+   strong and weak faces.  Geometry lives here; the energetic affinity table
+   below is independent from it. */
+const uint8_t alt_branch_arms[ALT_TYPE_COUNT][4] = {
+    {0, 0, 0, 0}, {1, 1, 1, 0}, {3, 3, 2, 0},
+    {1, 3, 0, 0}, {1, 3, 2, 2}
+};
+unsigned alt_branch_affinity_weight(uint8_t a, uint8_t b) {
+    if (!a || !b) return 0;
+    if ((a == 1 && b == 3) || (a == 3 && b == 1)) return 3;
+    if (a == 2 && b == 2) return 1;
+    return 0;
+}
 static const uint8_t (*arm_table(const AltConfig *c))[4] {
+    if (c->branched) return alt_branch_arms;
     return c->selective ? alt_select_arms : alt_base_arms;
 }
 static const int8_t ADX[4] = {0, 1, 0, -1};
@@ -32,7 +48,7 @@ static const int8_t ADY[4] = {-1, 0, 1, 0};
 
 uint8_t alt_arms(const AltConfig *c, uint8_t type, uint8_t orient) {
     if (!type || type >= ALT_TYPE_COUNT) return 0;
-    if (!c->arms && !c->selective) return 0;
+    if (!c->arms && !c->selective && !c->branched) return 0;
     uint8_t out = 0;
     const uint8_t (*tab)[4] = arm_table(c);
     for (int d = 0; d < 4; ++d) {
@@ -48,7 +64,7 @@ uint8_t alt_arm_at(const AltConfig *c, const AltSite *s, int d) {
 }
 unsigned alt_valence(const AltConfig *c, uint8_t type) {
     if (!type || type >= ALT_TYPE_COUNT) return 0;
-    if (c->arm_valence && (c->arms || c->selective)) {
+    if ((c->arm_valence || c->branched) && (c->arms || c->selective || c->branched)) {
         unsigned n = 0;
         const uint8_t (*tab)[4] = arm_table(c);
         for (int d = 0; d < 4; ++d) if (tab[type][(d + 0) & 3]) ++n;
@@ -67,10 +83,15 @@ static unsigned legacy_weight(uint8_t a, uint8_t b) {
 unsigned alt_bond_weight(const AltConfig *c, uint8_t ta, uint8_t oa, int dir,
                          uint8_t tb, uint8_t ob) {
     if (dir < 0 || dir > 3) return 0;
-    if (!c->arms && !c->selective) return legacy_weight(ta, tb);
+    if (!c->arms && !c->selective && !c->branched)
+        return legacy_weight(ta, tb);
     uint8_t aa = alt_arm_at(c, &(AltSite){.type=ta, .orient=oa}, dir);
     uint8_t bb = alt_arm_at(c, &(AltSite){.type=tb, .orient=ob}, (dir + 2) & 3);
     if (!aa || !bb) return 0;
+    if (c->branched) {
+        if (!c->affinity) return 1; /* geometry only: affinities disabled */
+        return alt_branch_affinity_weight(aa, bb);
+    }
     if (c->selective) {
         if (!c->affinity) return 1; /* geometry only: affinities disabled */
         if ((aa == 1 && bb == 3) || (aa == 3 && bb == 1)) return 3;

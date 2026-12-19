@@ -54,6 +54,10 @@ static const SDL_Color MATTER[5] = {
 static const char *TYPE_NAME[5] = {"--", "A", "B", "C", "D"};
 static const char *DIR_NAME[4] = {"N", "E", "S", "W"};
 static const char *scenario_kind(int sc) {
+    if (sc >= 13 && sc <= 14)
+        return "dinamico ramificado (control de mecanismo)";
+    if (sc == 15 || sc == 16)
+        return "funcional ramificado (composicion equivalente)";
     if (sc >= 5 && sc <= 11) return "control disenado (no espontaneo)";
     if (sc == 12) return "formacion independiente sin semilla";
     if (sc == 0 || sc == 3) return "universo disperso espontaneo";
@@ -332,7 +336,8 @@ static void draw_panel(AltUi *ui, int win_w) {
           (unsigned long long)w->tick, ui->paused ? "PAUSA" : "activo",
           ui->speed); y += 17;
     textf(ui, px + 14, y, false, MUTED,
-          "Afinidad %s | selectiva %s | alineacion %s | catalisis %s",
+          "Ramif. %s | afinidad %s | selectiva %s | alin. %s | cat. %s",
+          c->branched ? "si (hasta 4)" : "no (max 2)",
           c->affinity ? "si" : "no", c->selective ? "si" : "no",
           c->alignment ? "si" : "no", c->catalysis ? "si" : "no");
     y += 17;
@@ -434,10 +439,26 @@ static void draw_panel(AltUi *ui, int win_w) {
           (unsigned long long)os->original_survivors,
           (unsigned long long)os->turnover_persist,
           (unsigned long long)os->max_partial_x100); y += 17;
+    textf(ui, px + 14, y, false, ACCENT,
+          "  traza: +%llu -%llu act %llu | cons %llu mov %llu rot %llu",
+          (unsigned long long)os->track_created,
+          (unsigned long long)os->track_ended,
+          (unsigned long long)os->track_active,
+          (unsigned long long)os->track_preserved,
+          (unsigned long long)os->track_moved,
+          (unsigned long long)os->track_rotated); y += 17;
     textf(ui, px + 14, y, false, MUTED,
-          "  transfer. libre->grupo %llu | alineaciones %llu",
+          "  crec %llu frag %llu fus %llu | rel.tard %llu | hist %llu",
+          (unsigned long long)os->track_grew,
+          (unsigned long long)os->track_fragmented,
+          (unsigned long long)os->track_merged,
+          (unsigned long long)os->track_new_related_later,
+          (unsigned long long)os->history_classes); y += 17;
+    textf(ui, px + 14, y, false, MUTED,
+          "  libre->grupo %llu | alineac. %llu | regiones %llu",
           (unsigned long long)k->charge_free_to_group,
-          (unsigned long long)k->chem_align); y += 21;
+          (unsigned long long)k->chem_align,
+          (unsigned long long)os->enclosed_regions); y += 17;
     set_color(ui->renderer, BORDER);
     SDL_RenderLine(ui->renderer, px + 12, y, px + 368, y); y += 8;
     if (ui->selected >= 0 && (size_t)ui->selected < w->count) {
@@ -545,7 +566,7 @@ static void draw_panel(AltUi *ui, int win_w) {
           "1-9 escenario | N/P siguiente/anterior | M modo | C quimica");
     fy += 17;
     textf(ui, px + 14, fy, false, MUTED,
-          "H estructura | E excitacion | B suministro | D perturbar | R reiniciar");
+          "H estructura | E excitacion | B suministro | T ramif. | R reiniciar");
     fy += 17;
     textf(ui, px + 14, fy, false, MUTED,
           "S guardar | L cargar (ALT18) | clic inspeccionar | rueda zoom");
@@ -584,7 +605,7 @@ static void draw_header(AltUi *ui, int win_w) {
     textf(ui, 14, 13, true, ACCENT, "ALT · segundo universo fisico-quimico experimental");
     const AltConfig *c = &ui->world.config;
     textf(ui, 430, 15, false, MUTED,
-          "A=tabla B=potencial C=direccional D=combinacion | actual %c | Fase 20 | %s",
+          "A=tabla B=potencial C=direccional D=combinacion | actual %c | Fase 21 | %s",
           c->potential ? (c->arms ? 'D' : 'B') : (c->arms ? 'C' : 'A'),
           alt_scenario_name(ui->scenario));
 }
@@ -728,6 +749,10 @@ int main(int argc, char **argv) {
                     reset_world(&ui); layout(&ui, win_w, win_h);
                 } else if (k == SDLK_C) {
                     ui.initial.chemistry = !ui.initial.chemistry;
+                    reset_world(&ui); layout(&ui, win_w, win_h);
+                } else if (k == SDLK_T) {
+                    ui.initial.branched = !ui.initial.branched;
+                    ui.initial.arms = true;
                     reset_world(&ui); layout(&ui, win_w, win_h);
                 } else if (k == SDLK_H) {
                     ui.initial.structural_dynamics = !ui.initial.structural_dynamics;

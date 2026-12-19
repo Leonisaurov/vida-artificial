@@ -100,7 +100,7 @@ bool alt_try_break(AltWorld *w, int x, int y, int d) {
     return true;
 }
 bool alt_try_rotate(AltWorld *w, int x, int y) {
-    if (!inside(w, x, y) || (!w->config.arms && !w->config.selective))
+    if (!inside(w, x, y) || (!w->config.arms && !w->config.selective && !w->config.branched))
         return false;
     AltSite *s = &w->sites[idx(w, x, y)];
     if (!s->type || (s->bonds & ALT_BONDS_MASK)) return false;
@@ -326,7 +326,7 @@ bool alt_try_transfer(AltWorld *w, int x, int y, int d) {
     if (!b->type || (b->bonds & ALT_ACTIVE_BIT)) return false;
     unsigned e = alt_active_energy[s->type];
     unsigned q = e / 2, h = e - q;
-    if (w->config.selective) {
+    if (w->config.selective || w->config.branched) {
         /* Transfer depends on the facing chemical arm of both endpoints. */
         unsigned wgt = alt_bond_weight(&w->config, s->type, s->orient, d,
                                        b->type, b->orient);
@@ -599,7 +599,7 @@ void alt_chemistry_phase(AltWorld *w) {
            are enabled (facing compatible arms required). */
         if (gs && gf && free_site(s) && free_site(f) &&
             ((s->type == 1 && f->type == 2) || (s->type == 2 && f->type == 1))) {
-            if ((c->arms || c->selective) &&
+            if ((c->arms || c->selective || c->branched) &&
                 !alt_bond_weight(c, s->type, s->orient, d, f->type, f->orient))
                 continue;
             if (s->heat + f->heat > ALT_MAX_HEAT ||
@@ -625,7 +625,7 @@ void alt_chemistry_phase(AltWorld *w) {
         /* 6. Orientation-dependent free isomerisation C -> D (facing arms). */
         if (gs && gf && free_site(s) && free_site(f) &&
             s->type == 3 && f->type == 3) {
-            if ((c->arms || c->selective) &&
+            if ((c->arms || c->selective || c->branched) &&
                 !alt_bond_weight(c, s->type, s->orient, d, f->type, f->orient))
                 continue;
             size_t cells[1] = {p};
@@ -651,7 +651,7 @@ void alt_chemistry_phase(AltWorld *w) {
                 size_t ap = idx(w, ax, ay);
                 AltSite *a = &w->sites[ap];
                 if (!free_site(a) || !ground_site(a) || a->type > 2) continue;
-                if (c->selective &&
+                if ((c->selective || c->branched) &&
                     !alt_bond_weight(c, s->type, s->orient, qd,
                                      a->type, a->orient)) continue;
                 for (int rd = 0; rd < 4 && !done; ++rd) {

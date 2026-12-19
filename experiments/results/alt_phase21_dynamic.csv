@@ -1,0 +1,11 @@
+scenario,kind,seed,groups,largest,bonded_sites,edges,max_degree,branched,cycles,energy_total,obs_initial,obs_final,track_created,track_ended,track_active,track_preserved,track_grew,track_shrank,track_fragmented,track_merged,track_new_related_later,track_new_independent,enclosed_regions,pid_assigned,pid_carried,pid_moved,prov_inherited,prov_new,bond_form,bond_break,audit_ok
+13,preformed_star_seed,1,9,9,28,21,4,1,2,501,1,9,9,0,9,690,10,3,0,0,3,5,0,378,4747,8,2388,7,20,3,1
+13,preformed_star_seed,2,8,9,26,20,4,1,2,501,1,8,8,0,8,663,9,2,0,0,2,5,1,331,4548,7,2442,6,17,1,1
+13,preformed_star_seed,3,7,13,32,26,3,1,1,501,1,7,11,4,7,670,16,5,0,2,5,5,1,316,4620,6,2648,9,24,2,1
+13,preformed_star_seed,4,8,17,33,26,4,1,1,501,1,8,14,6,8,699,14,2,2,2,9,4,0,309,4876,3,2873,6,25,3,1
+13,preformed_star_seed,5,8,7,25,18,4,1,1,501,1,8,8,0,8,646,8,2,0,0,2,5,0,356,4630,0,2123,7,15,1,1
+14,dispersed_no_seed,1,7,8,24,17,3,1,0,501,0,7,9,2,7,630,10,3,0,1,3,6,1,411,4783,5,2164,3,18,1,1
+14,dispersed_no_seed,2,10,5,31,22,3,1,1,501,0,10,10,0,10,861,13,2,0,0,4,6,0,330,4534,6,2454,2,24,2,1
+14,dispersed_no_seed,3,8,9,28,22,3,1,2,501,0,8,13,5,8,605,11,3,0,2,6,7,0,372,4615,2,2041,1,25,3,1
+14,dispersed_no_seed,4,10,9,31,21,4,1,0,501,0,10,14,4,10,831,9,2,0,2,8,6,0,327,4711,4,2594,1,22,1,1
+14,dispersed_no_seed,5,7,7,22,16,4,1,1,501,0,7,9,2,7,630,7,1,0,1,5,4,0,379,4545,3,1961,2,17,1,1

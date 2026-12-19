@@ -1381,6 +1381,371 @@ static void test_capture_modes_cli_equivalent(void) {
     }
 }
 
+
+/* Phase-20 v3 on-disk config layout (without phase-21 branched flag). */
+typedef struct {
+    int width, height;
+    bool arms, affinity, arm_valence, potential, chemistry, transport, thermal,
+         group_move, structural_dynamics, supply, sink;
+    uint32_t barrier_form, barrier_break;
+    uint64_t reservoir;
+    uint32_t supply_rate, supply_period, sink_rate, sink_period;
+    uint32_t form_rate, break_rate, rotate_rate, move_rate, group_rate;
+    uint32_t chem_rate, share_rate, diffuse_rate, supply_tries;
+    uint32_t exchange_zone;
+    bool supply_free_only, supply_excite, step_audit;
+    uint32_t active_cost;
+    uint64_t seed;
+    bool selective, alignment, catalysis;
+    uint64_t supply_limit;
+} TestConfigV3;
+
+static void test_branched_chemistry(void) {
+    AltWorld w = make_world(ALT_MODE_D, false, -1);
+    w.config.branched = true;
+    w.config.selective = false;
+    w.config.affinity = true;
+    w.config.potential = true;
+    rebalance(&w);
+    CHECK(alt_valence(&w.config, 1) == 3, "valencia A ramificada 3");
+    CHECK(alt_valence(&w.config, 2) == 3, "valencia B ramificada 3");
+    CHECK(alt_valence(&w.config, 3) == 2, "valencia C ramificada 2");
+    CHECK(alt_valence(&w.config, 4) == 4, "valencia D ramificada 4");
+    AltSite pA = {.type = 1, .orient = 0};
+    AltSite pB = {.type = 2, .orient = 0};
+    AltSite pC = {.type = 3, .orient = 0};
+    AltSite pD = {.type = 4, .orient = 0};
+    CHECK(alt_arm_at(&w.config, &pA, 0) == 1 && alt_arm_at(&w.config, &pA, 1) == 1 &&
+          alt_arm_at(&w.config, &pA, 2) == 1 && alt_arm_at(&w.config, &pA, 3) == 0,
+          "brazos A ramificada");
+    CHECK(alt_arm_at(&w.config, &pB, 0) == 3 && alt_arm_at(&w.config, &pB, 1) == 3 &&
+          alt_arm_at(&w.config, &pB, 2) == 2 && alt_arm_at(&w.config, &pB, 3) == 0,
+          "brazos B ramificada");
+    CHECK(alt_arm_at(&w.config, &pC, 0) == 1 && alt_arm_at(&w.config, &pC, 1) == 3,
+          "brazos C ramificada");
+    CHECK(alt_arm_at(&w.config, &pD, 0) == 1 && alt_arm_at(&w.config, &pD, 1) == 3 &&
+          alt_arm_at(&w.config, &pD, 2) == 2 && alt_arm_at(&w.config, &pD, 3) == 2,
+          "brazos D ramificada");
+    /* A E (1) facing B W (3) -> weight 3; weak 2<->2 -> weight 1; 1<->1 -> 0. */
+    CHECK(alt_bond_weight(&w.config, 1, 0, 1, 2, 1) == 3,
+          "afinidad fuerte 1<->3 peso 3");
+    CHECK(alt_bond_weight(&w.config, 2, 0, 2, 2, 2) == 1,
+          "afinidad debil 2<->2 peso 1");
+    CHECK(alt_bond_weight(&w.config, 1, 0, 1, 1, 2) == 0,
+          "1<->1 incompatible con afinidad");
+    w.config.affinity = false;
+    CHECK(alt_bond_weight(&w.config, 1, 0, 1, 1, 2) == 1,
+          "sin afinidad solo geometria de brazos");
+    w.config.affinity = true;
+    /* Branched 4-connected star (center + N/E/S/W), weights 3+3+1+1. */
+    *at(&w, 4, 4) = (AltSite){.type = 4, .orient = 0};
+    *at(&w, 4, 3) = (AltSite){.type = 4, .orient = 3};
+    *at(&w, 5, 4) = (AltSite){.type = 4, .orient = 1};
+    *at(&w, 4, 5) = (AltSite){.type = 4, .orient = 2};
+    *at(&w, 3, 4) = (AltSite){.type = 4, .orient = 1};
+    rebalance(&w);
+    CHECK(alt_try_bond(&w, 4, 4, 0), "enlace N estrella");
+    CHECK(alt_try_bond(&w, 4, 4, 1), "enlace E estrella");
+    CHECK(alt_try_bond(&w, 4, 4, 2), "enlace S estrella");
+    CHECK(alt_try_bond(&w, 4, 4, 3), "enlace W estrella");
+    CHECK(alt_site_degree(at(&w, 4, 4)->bonds) == 4, "centro con 4 conexiones");
+    CHECK(alt_audit(&w, NULL), "auditoria estrella ramificada");
+    AltSnapshot m;
+    alt_measure(&w, &m);
+    CHECK(m.groups == 1 && m.bonded_sites == 5 && m.max_degree == 4 &&
+          m.branched == 1 && m.edges == 4 && m.cycles == 0,
+          "ramificacion detectada: deg %d branched %d", m.max_degree, m.branched);
+    /* Previous selective model (phase 20) remains reproducible: no type has
+       valence 3 or 4, so no component can branch. */
+    AltWorld old = make_world(ALT_MODE_D, false, -1);
+    old.config.selective = true;
+    old.config.branched = false;
+    for (int t = 1; t < ALT_TYPE_COUNT; ++t)
+        CHECK(alt_valence(&old.config, t) <= 2,
+              "modelo selectivo previo sin valencia >2 (tipo %d)", t);
+    CHECK(alt_valence(&old.config, 4) == 2 && alt_valence(&old.config, 3) == 2,
+          "selectivo previo C/D con dos brazos");
+    CHECK(alt_bond_weight(&old.config, 1, 3, 1, 2, 1) == 3,
+          "selectivo previo 1<->3 peso 3");
+    alt_world_free(&old);
+    /* Phase-21 save (v4) preserves branched flag and hash. */
+    char path[96];
+    snprintf(path, sizeof path, "/tmp/alt_v4_%ld.alt", (long)getpid());
+    uint64_t h0 = alt_hash(&w);
+    CHECK(alt_save(&w, path), "guardar v4 ramificado");
+    AltWorld lw;
+    memset(&lw, 0, sizeof lw);
+    CHECK(alt_load(&lw, path), "cargar v4 ramificado");
+    if (lw.sites) {
+        CHECK(lw.config.branched && alt_valence(&lw.config, 4) == 4,
+              "flag ramificado preservado en v4");
+        CHECK(alt_hash(&lw) == h0, "hash preservado en v4");
+        CHECK(alt_audit(&lw, NULL), "auditoria tras cargar v4");
+    }
+    alt_world_free(&lw);
+    remove(path);
+    alt_world_free(&w);
+}
+
+static void test_alt18_v3_compatibility(void) {
+    char path[96];
+    snprintf(path, sizeof path, "/tmp/alt_v3_%ld.alt", (long)getpid());
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL, "crear fixture v3");
+    if (!f) return;
+    TestConfigV3 cv;
+    AltCounters kv;
+    TestStateV2 sv;
+    AltSite sites[64];
+    unsigned char bonded[64], first[64];
+    memset(&cv, 0, sizeof cv); memset(&kv, 0, sizeof kv);
+    memset(&sv, 0, sizeof sv); memset(sites, 0, sizeof sites);
+    memset(bonded, 0, sizeof bonded); memset(first, 0, sizeof first);
+    cv.width = cv.height = 8; cv.arms = true; cv.affinity = true;
+    cv.arm_valence = true; cv.potential = true; cv.chemistry = true;
+    cv.transport = true; cv.thermal = true; cv.group_move = false;
+    cv.structural_dynamics = true; cv.supply = false; cv.sink = false;
+    cv.barrier_form = 0; cv.barrier_break = 0;
+    cv.form_rate = 10; cv.break_rate = 6; cv.rotate_rate = 20;
+    cv.move_rate = 15; cv.group_rate = 2; cv.chem_rate = 10;
+    cv.share_rate = 20; cv.diffuse_rate = 20; cv.supply_tries = 1;
+    cv.supply_free_only = true; cv.supply_excite = false;
+    cv.step_audit = true; cv.active_cost = 3; cv.seed = 5;
+    cv.selective = true; cv.alignment = true; cv.catalysis = true;
+    cv.supply_limit = 30;
+    sv.tick = 7; sv.rng = 12345; sv.initial_charge = 1;
+    sv.initial_total = 3 + 3 + 1; /* A internal 3 + heat 3 + charge 1 */
+    sv.initial_atom_a = 1;
+    sites[2 * 8 + 2] = (AltSite){.heat = 3, .type = 1, .charge = 1};
+    const unsigned char magic[8] = {'A','L','T','1','8','\r','\n',0};
+    uint64_t h = UINT64_C(14695981039346656037);
+    uint32_t version = 3, sc = (uint32_t)sizeof cv,
+             cc = (uint32_t)sizeof kv, ss = (uint32_t)sizeof(AltSite);
+    v1_write(f, &h, magic, 8);
+    v1_write(f, &h, &version, 4); v1_write(f, &h, &sc, 4);
+    v1_write(f, &h, &cc, 4); v1_write(f, &h, &ss, 4);
+    v1_write(f, &h, &cv, sizeof cv);
+    v1_write(f, &h, &kv, sizeof kv);
+    v1_write(f, &h, &sv, sizeof sv);
+    v1_write(f, &h, sites, sizeof sites);
+    v1_write(f, &h, bonded, sizeof bonded);
+    v1_write(f, &h, first, sizeof first);
+    uint64_t check = h;
+    fwrite(&check, 1, sizeof check, f);
+    fclose(f);
+    AltWorld w;
+    memset(&w, 0, sizeof w);
+    CHECK(alt_load(&w, path), "cargar ALT18 v3");
+    if (w.sites) {
+        CHECK(alt_audit(&w, NULL), "auditoria tras cargar v3");
+        CHECK(w.tick == 7 && w.rng == 12345 && at(&w, 2, 2)->type == 1 &&
+              at(&w, 2, 2)->heat == 3, "estado v3 preservado");
+        CHECK(!w.config.branched, "extension ramificada inerte en v3");
+        CHECK(w.config.selective && w.config.alignment &&
+              w.config.catalysis && w.config.supply_limit == 30,
+              "flags fase 20 preservados en v3");
+        for (int k = 0; k < 20; ++k)
+            CHECK(alt_step(&w), "paso v3 %d", k);
+    }
+    alt_world_free(&w);
+    remove(path);
+}
+
+
+static void obs_vchain3(AltWorld *w, int x, int y) {
+    *at(w, x, y) = (AltSite){.type = 3, .bonds = 1u << 2};
+    *at(w, x, y + 1) = (AltSite){.type = 3, .bonds = (1u << 0) | (1u << 2)};
+    *at(w, x, y + 2) = (AltSite){.type = 3, .bonds = 1u << 0};
+}
+static void obs_hchain(AltWorld *w, int x, int y, int len) {
+    for (int k = 0; k < len; ++k) {
+        uint8_t b = 0;
+        if (k > 0) b |= 1u << 3;
+        if (k + 1 < len) b |= 1u << 1;
+        *at(w, x + k, y) = (AltSite){.type = 3, .bonds = b};
+    }
+}
+static void test_observer_tracking_temporal(void) {
+    AltWorld w = make_world(ALT_MODE_A, false, 0);
+    obs_vchain3(&w, 1, 1);
+    alt_rebase(&w);
+    AltObserver *o = alt_observer_create();
+    CHECK(o != NULL, "observador temporal");
+    alt_observer_enable_particle_ids(o, true);
+    AltObserverSummary s;
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.initial_structures == 1 && s.track_created == 1 &&
+          s.track_active == 1 && s.particle_ids_assigned >= 3 &&
+          s.provenance_new_cells >= 3, "estado inicial con IDs");
+    uint32_t pid0 = 0;
+    CHECK(alt_observer_particle_id(o, (uint32_t)(1 * 8 + 1), &pid0) && pid0 != 0,
+          "ID observacional asignado");
+    /* Pure translation: same shape elsewhere -> moved, no birth/death. */
+    memset(at(&w, 1, 1), 0, sizeof(AltSite));
+    memset(at(&w, 1, 2), 0, sizeof(AltSite));
+    memset(at(&w, 1, 3), 0, sizeof(AltSite));
+    obs_vchain3(&w, 4, 1);
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.track_moved >= 1 && s.track_created == 1 && s.track_ended == 0 &&
+          s.track_preserved == 0 && s.track_active == 1,
+          "desplazamiento seguido sin crear/terminar (mov %llu cr %llu end %llu)",
+          (unsigned long long)s.track_moved,
+          (unsigned long long)s.track_created,
+          (unsigned long long)s.track_ended);
+    uint32_t pid1 = 0;
+    CHECK(alt_observer_particle_id(o, (uint32_t)(1 * 8 + 4), &pid1) && pid1 == pid0,
+          "ID de particula transportado en traslacion");
+    CHECK(s.particle_ids_moved >= 3 && s.provenance_inherited_cells >= 3,
+          "procedencia heredada en traslacion");
+    /* Pure rotation of the same shape. */
+    memset(at(&w, 4, 1), 0, sizeof(AltSite));
+    memset(at(&w, 4, 2), 0, sizeof(AltSite));
+    memset(at(&w, 4, 3), 0, sizeof(AltSite));
+    *at(&w, 1, 5) = (AltSite){.type = 3, .bonds = 1u << 1};
+    *at(&w, 2, 5) = (AltSite){.type = 3, .bonds = (1u << 1) | (1u << 3)};
+    *at(&w, 3, 5) = (AltSite){.type = 3, .bonds = 1u << 3};
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.track_rotated >= 1 && s.track_created == 1 && s.track_ended == 0 &&
+          s.track_active == 1, "rotacion seguida como rotacion");
+    /* Growth: add a bonded cell at the right end. */
+    at(&w, 3, 5)->bonds = (1u << 1) | (1u << 3);
+    *at(&w, 4, 5) = (AltSite){.type = 3, .bonds = 1u << 3};
+    (void)0;
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.track_grew >= 1 && s.track_cells_added >= 1 &&
+          s.track_created == 1 && s.track_ended == 0 && s.track_active == 1,
+          "crecimiento registrado");
+    alt_observer_free(o);
+    alt_world_free(&w);
+
+    /* Shrink without split: chain 3 -> terminal dimer. */
+    AltWorld sh = make_world(ALT_MODE_A, false, 0);
+    obs_vchain3(&sh, 1, 1);
+    alt_rebase(&sh);
+    AltObserver *os = alt_observer_create();
+    alt_observer_update(os, &sh);
+    memset(at(&sh, 1, 3), 0, sizeof(AltSite));
+    at(&sh, 1, 2)->bonds = 1u << 0;
+    alt_observer_update(os, &sh);
+    alt_observer_summary(os, &s);
+    CHECK(s.track_shrank >= 1 && s.track_cells_removed >= 1 &&
+          s.track_created == 1 && s.track_ended == 0 && s.track_active == 1,
+          "perdida de materia registrada");
+    alt_observer_free(os);
+    alt_world_free(&sh);
+
+    /* Fragmentation and fusion. */
+    AltWorld f = make_world(ALT_MODE_A, false, 0);
+    obs_hchain(&f, 1, 1, 4);
+    alt_rebase(&f);
+    AltObserver *of = alt_observer_create();
+    alt_observer_update(of, &f);
+    at(&f, 2, 1)->bonds = 1u << 3;
+    at(&f, 3, 1)->bonds = 1u << 1;
+    alt_observer_update(of, &f);
+    alt_observer_summary(of, &s);
+    CHECK(s.track_fragmented >= 1 && s.track_created >= 3 &&
+          s.track_ended >= 1 && s.track_active == 2,
+          "fragmentacion: frag %llu cr %llu end %llu act %llu",
+          (unsigned long long)s.track_fragmented,
+          (unsigned long long)s.track_created,
+          (unsigned long long)s.track_ended,
+          (unsigned long long)s.track_active);
+    at(&f, 2, 1)->bonds = (1u << 3) | (1u << 1);
+    at(&f, 3, 1)->bonds = (1u << 3) | (1u << 1);
+    alt_observer_update(of, &f);
+    alt_observer_summary(of, &s);
+    CHECK(s.track_merged >= 1 && s.track_active == 1 &&
+          s.track_ended >= 3, "fusion registrada: merged %llu",
+          (unsigned long long)s.track_merged);
+    alt_observer_free(of);
+    alt_world_free(&f);
+}
+
+static void test_observer_later_relations_and_readonly(void) {
+    /* World with NO initial structures: old observer classified every later
+       structure as independent; temporal tracking must relate a structure to
+       one that arose after the start. */
+    AltWorld w = make_world(ALT_MODE_A, false, 0);
+    alt_rebase(&w);
+    uint64_t hash0 = alt_hash(&w);
+    AltSite *snap = malloc(w.count * sizeof *snap);
+    CHECK(snap != NULL, "copia para solo lectura");
+    if (snap) memcpy(snap, w.sites, w.count * sizeof *snap);
+    uint64_t rng0 = w.rng;
+    AltObserver *o = alt_observer_create();
+    alt_observer_enable_particle_ids(o, true);
+    AltObserverSummary s;
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.initial_structures == 0 && s.track_created == 0,
+          "mundo sin estructuras iniciales");
+    /* First chain appears after the start. */
+    obs_vchain3(&w, 1, 1);
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.track_created == 1 && s.track_new_related == 0 &&
+          s.track_new_independent == 1 && s.new_related == 0,
+          "primera estructura posterior sin relacion previa");
+    /* Second, independent-appearing copy of the same configuration later. */
+    obs_vchain3(&w, 5, 1);
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.track_new_related_later >= 1 && s.track_new_related >= 1,
+          "relacion entre estructuras surgidas despues del inicio detectada");
+    CHECK(s.new_related == 0 && s.new_independent >= 2,
+          "clasificacion antigua contra instantanea inicial se conserva");
+    CHECK(s.equivalent_pairs >= 1, "relacion entre estructuras coexistentes");
+    /* Negative control: unrelated composition is not related. */
+    uint64_t indep_before = s.track_new_independent;
+    *at(&w, 2, 7) = (AltSite){.type = 1, .bonds = 1u << 1};
+    *at(&w, 3, 7) = (AltSite){.type = 2, .bonds = 1u << 3};
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.track_new_independent == indep_before + 1,
+          "control negativo: composicion no relacionada sigue independiente");
+    CHECK(s.particle_ids_assigned >= 6, "IDs observacionales en movimiento");
+    CHECK(w.rng == rng0, "observador con IDs no altera RNG");
+    if (snap) {
+        /* Sites only changed by this test itself; observer updates never do. */
+        memcpy(snap, w.sites, w.count * sizeof *snap);
+        uint64_t h1 = alt_hash(&w);
+        (void)hash0;
+        alt_observer_update(o, &w);
+        alt_observer_update(o, &w);
+        CHECK(memcmp(snap, w.sites, w.count * sizeof *snap) == 0 && alt_hash(&w) == h1,
+              "actualizaciones del observador son de solo lectura");
+        free(snap);
+    }
+    alt_observer_free(o);
+    alt_world_free(&w);
+}
+
+static void test_observer_enclosed_regions(void) {
+    AltWorld w = make_world(ALT_MODE_A, false, 0);
+    int xs[8] = {2, 3, 4, 4, 4, 3, 2, 2};
+    int ys[8] = {2, 2, 2, 3, 4, 4, 4, 3};
+    for (int k = 0; k < 8; ++k)
+        *at(&w, xs[k], ys[k]) = (AltSite){.type = 1};
+    alt_rebase(&w);
+    AltObserver *o = alt_observer_create();
+    AltObserverSummary s;
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.enclosed_regions == 1, "region encerrada detectada (%llu)",
+          (unsigned long long)s.enclosed_regions);
+    memset(at(&w, 2, 3), 0, sizeof(AltSite));
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.enclosed_regions == 0, "region abierta no cuenta como encerrada");
+    alt_observer_free(o);
+    alt_world_free(&w);
+}
+
 int main(void) {
     test_break_semantics();
     test_valence_symmetry_orient();
@@ -1395,10 +1760,15 @@ int main(void) {
     test_structural_dynamics();
     test_alt18_v1_compatibility();
     test_alt18_v2_compatibility();
+    test_alt18_v3_compatibility();
+    test_branched_chemistry();
     test_selective_affinity_and_transfer();
     test_alignment_local();
     test_observer_equivalence_and_readonly();
     test_observer_classification_and_turnover();
+    test_observer_tracking_temporal();
+    test_observer_later_relations_and_readonly();
+    test_observer_enclosed_regions();
     test_scenarios_and_audit();
     test_mass_occupancy_and_hash_sensitivity();
     test_energy_conservation_and_no_cycles();

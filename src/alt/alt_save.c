@@ -33,6 +33,23 @@ typedef struct {
     uint32_t active_cost;
     uint64_t seed;
 } AltConfigV2;
+/* Exact phase-20 (ALT18 v3) config layout, without phase-21 branched flag. */
+typedef struct {
+    int width, height;
+    bool arms, affinity, arm_valence, potential, chemistry, transport, thermal,
+         group_move, structural_dynamics, supply, sink;
+    uint32_t barrier_form, barrier_break;
+    uint64_t reservoir;
+    uint32_t supply_rate, supply_period, sink_rate, sink_period;
+    uint32_t form_rate, break_rate, rotate_rate, move_rate, group_rate;
+    uint32_t chem_rate, share_rate, diffuse_rate, supply_tries;
+    uint32_t exchange_zone;
+    bool supply_free_only, supply_excite, step_audit;
+    uint32_t active_cost;
+    uint64_t seed;
+    bool selective, alignment, catalysis;
+    uint64_t supply_limit;
+} AltConfigV3;
 typedef struct {
     uint64_t bond_form, bond_break, form_rej_incompat, form_rej_barrier,
              form_rej_heat, break_rej_barrier, break_rej_heat;
@@ -149,7 +166,7 @@ bool alt_save(const AltWorld *w, const char *path) {
     }
     if (!f) { free(tmp); return false; }
     AltIO io = {f, UINT64_C(14695981039346656037), true};
-    uint32_t version = 3;
+    uint32_t version = 4;
     uint32_t sc = (uint32_t)sizeof(AltConfig);
     uint32_t cc = (uint32_t)sizeof(AltCounters);
     uint32_t site_size = (uint32_t)sizeof(AltSite);
@@ -249,6 +266,35 @@ static void counters_from_v2(const AltCountersV2 *o, AltCounters *n) {
     n->bond_heat_released = o->bond_heat_released;
     n->bond_heat_absorbed = o->bond_heat_absorbed;
     n->events_total = o->events_total;
+}
+static void config_from_v3(const AltConfigV3 *o, AltConfig *n) {
+    memset(n, 0, sizeof *n);
+    n->width = o->width; n->height = o->height;
+    n->arms = o->arms; n->affinity = o->affinity;
+    n->arm_valence = o->arm_valence; n->potential = o->potential;
+    n->chemistry = o->chemistry; n->transport = o->transport;
+    n->thermal = o->thermal; n->group_move = o->group_move;
+    n->structural_dynamics = o->structural_dynamics;
+    n->supply = o->supply; n->sink = o->sink;
+    n->barrier_form = o->barrier_form; n->barrier_break = o->barrier_break;
+    n->reservoir = o->reservoir;
+    n->supply_rate = o->supply_rate; n->supply_period = o->supply_period;
+    n->sink_rate = o->sink_rate; n->sink_period = o->sink_period;
+    n->form_rate = o->form_rate; n->break_rate = o->break_rate;
+    n->rotate_rate = o->rotate_rate; n->move_rate = o->move_rate;
+    n->group_rate = o->group_rate; n->chem_rate = o->chem_rate;
+    n->share_rate = o->share_rate; n->diffuse_rate = o->diffuse_rate;
+    n->supply_tries = o->supply_tries; n->exchange_zone = o->exchange_zone;
+    n->supply_free_only = o->supply_free_only;
+    n->supply_excite = o->supply_excite;
+    n->step_audit = o->step_audit;
+    n->active_cost = o->active_cost;
+    n->seed = o->seed;
+    n->selective = o->selective;
+    n->alignment = o->alignment;
+    n->catalysis = o->catalysis;
+    n->supply_limit = o->supply_limit;
+    n->branched = false; /* phase-21 extension absent from v3 */
 }
 static void config_from_v1(const AltConfigV1 *o, AltConfig *n) {
     memset(n, 0, sizeof *n);
@@ -481,7 +527,15 @@ bool alt_load(AltWorld *out, const char *path) {
         *out = w;
         return true;
     }
-    if (version != 3 || sc != sizeof(AltConfig) ||
+    if (version == 3) {
+        if (sc != sizeof(AltConfigV3) || cc != sizeof(AltCounters) ||
+            site_size != sizeof(AltSite)) {
+            fclose(f); return false;
+        }
+        AltConfigV3 cv3;
+        if (!io_read(&io, &cv3, sizeof cv3)) { fclose(f); return false; }
+        config_from_v3(&cv3, &cfg);
+    } else if (version != 4 || sc != sizeof(AltConfig) ||
         cc != sizeof(AltCounters) || site_size != sizeof(AltSite) ||
         !io_read(&io, &cfg, sizeof cfg)) {
         fclose(f); return false;

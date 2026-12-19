@@ -39,7 +39,7 @@ uint64_t alt_canonical_sig(const AltWorld *w, const uint32_t *cells, int n,
                 if (s->bonds & (1u << d))
                     bonds |= (uint8_t)(1u << ((d + rot) & 3));
             uint8_t orient = 0;
-            if (w->config.arms || w->config.selective)
+            if (w->config.arms || w->config.selective || w->config.branched)
                 orient = (uint8_t)((s->orient - rot) & 3);
             uint32_t code = ((uint32_t)x * 1024u + (uint32_t)y) << 11;
             code |= ((uint32_t)s->type << 8) | ((uint32_t)orient << 6) | bonds;

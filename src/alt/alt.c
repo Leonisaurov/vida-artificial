@@ -19,10 +19,21 @@ void alt_config_default(AltConfig *c) {
     c->supply_excite = false; c->active_cost = 0;
     c->selective = false; c->alignment = false; c->catalysis = true;
     c->supply_limit = 0;
+    c->branched = false;
     c->exchange_zone = 0;
     c->step_audit = true;
     c->seed = 1;
     alt_config_mode(c, ALT_MODE_D);
+}
+void alt_config_recommended(AltConfig *c) {
+    alt_config_default(c);
+    alt_config_mode(c, ALT_MODE_D);
+    c->arms = true;
+    c->arm_valence = true;
+    c->selective = false;
+    c->branched = true;
+    c->alignment = true;
+    c->catalysis = true;
 }
 void alt_config_mode(AltConfig *c, int mode) {
     if (!c) return;
@@ -95,7 +106,9 @@ static const char *const ALT_SCENARIO_NAMES[ALT_SCENARIO_COUNT] = {
     "demo controlada: ensamblaje", "control: sin semilla",
     "control: geometria alterna", "control: sin afinidad",
     "control: sin flujo energetico", "control: sin catalisis",
-    "control: formacion independiente"
+    "control: formacion independiente",
+    "ramificado dinamico con semilla", "ramificado dinamico sin semilla",
+    "funcional ramificado (estrella)", "funcional cadena (control)"
 };
 const char *alt_scenario_name(int scenario) {
     if (scenario < 0 || scenario >= ALT_SCENARIO_COUNT) return "desconocido";
@@ -108,6 +121,9 @@ static void scen_put(AltWorld *w, int x, int y, uint8_t type, uint8_t orient,
     *s = (AltSite){.heat = heat, .type = type, .orient = orient,
                    .charge = charge};
 }
+static bool inside_scenario(const AltWorld *w, int x, int y) {
+    return x >= 0 && y >= 0 && x < w->width && y < w->height;
+}
 static void scen_chain(AltWorld *w, int x, int y0, int len) {
     for (int k = 0; k < len; ++k)
         scen_put(w, x, y0 + k, 3, 0, 16, 0);
@@ -117,6 +133,43 @@ static void scen_chain(AltWorld *w, int x, int y0, int len) {
 static void scen_ensure_size(AltConfig *c, int need) {
     if (c->width < need) c->width = need;
     if (c->height < need) c->height = need;
+}
+static void scen_branched_base(AltConfig *c) {
+    c->arms = true;
+    c->arm_valence = true;
+    c->branched = true;
+    c->selective = false;
+    c->affinity = true;
+    c->potential = true;
+    c->chemistry = true;
+    c->thermal = true;
+    c->structural_dynamics = true;
+    c->alignment = true;
+    c->catalysis = true;
+    c->barrier_form = 0;
+    c->barrier_break = 3;
+}
+/* Five-D branched star (center + N/E/S/W) under the branched table.
+   Returns true if all four bonds were formed. */
+static bool scen_branched_star(AltWorld *w, int cx, int cy) {
+    scen_put(w, cx, cy, 4, 0, 2, 0);
+    scen_put(w, cx, cy - 1, 4, 3, 2, 0);
+    scen_put(w, cx + 1, cy, 4, 1, 2, 0);
+    scen_put(w, cx, cy + 1, 4, 2, 2, 0);
+    scen_put(w, cx - 1, cy, 4, 1, 2, 0);
+    for (int d = 0; d < 4; ++d)
+        if (!alt_try_bond(w, cx, cy, d)) return false;
+    return true;
+}
+/* Five-D linear chain with the same composition, bond count (4) and total
+   bond weight (8) as the branched star. */
+static bool scen_branched_chain(AltWorld *w, int cx, int cy) {
+    static const uint8_t ori[5] = {0, 1, 0, 1, 0};
+    for (int k = 0; k < 5; ++k)
+        scen_put(w, cx - 2 + k, cy, 4, ori[k], 2, 0);
+    for (int k = 0; k < 4; ++k)
+        if (!alt_try_bond(w, cx - 2 + k, cy, 1)) return false;
+    return true;
 }
 bool alt_scenario_init(AltWorld *w, const AltConfig *base, int scenario) {
     if (!w || !base || scenario < 0 || scenario >= ALT_SCENARIO_COUNT)
@@ -352,6 +405,87 @@ bool alt_scenario_init(AltWorld *w, const AltConfig *base, int scenario) {
             s->type = (uint8_t)(1 + alt_rand(w, 2)); /* A or B only */
             s->heat = alt_rand(w, 6);
             s->orient = (uint8_t)alt_rand(w, 4);
+        }
+        memset(&w->counters, 0, sizeof w->counters);
+        alt_rebase(w);
+        return true;
+    }
+    if (scenario >= 13 && scenario <= 16) {
+        scen_ensure_size(&c, 24);
+        scen_branched_base(&c);
+        c.transport = (scenario == 13 || scenario == 14);
+        c.group_move = (scenario == 13 || scenario == 14);
+        c.chemistry = true;
+        c.supply = true;
+        c.sink = true;
+        c.supply_excite = (scenario >= 15);
+        c.supply_free_only = (scenario < 15);
+        if (!c.reservoir) c.reservoir = 300;
+        if (!c.supply_rate) c.supply_rate = 2;
+        if (!c.supply_period) c.supply_period = 1;
+        c.sink_rate = 1; c.sink_period = (scenario >= 15) ? 2 : 3;
+        c.form_rate = (scenario >= 15) ? 10 : 20;
+        c.break_rate = (scenario >= 15) ? 3 : 1;
+        c.move_rate = 15;
+        c.chem_rate = 20;
+        c.rotate_rate = (scenario >= 15) ? 0 : 20;
+        if (!alt_world_init(w, &c)) return false;
+        int cx = w->width / 2, cy = w->height / 2;
+        if (scenario == 15) {
+            if (!scen_branched_star(w, cx, cy)) { alt_world_free(w); return false; }
+        } else if (scenario == 16) {
+            if (!scen_branched_chain(w, cx, cy)) { alt_world_free(w); return false; }
+        } else {
+            /* Same deterministic matter distribution in both dynamic cases;
+               scenario 13 preforms the central 5-D branched star, scenario 14
+               has identical sites/orientations/heat without seed bonds.
+               Bond formation in potential mode moves bond weight from
+               potential to heat, so initial total energy is identical. */
+            if (scenario == 13) {
+                if (!scen_branched_star(w, cx, cy)) {
+                    alt_world_free(w); return false;
+                }
+            } else {
+                scen_put(w, cx, cy, 4, 0, 2, 0);
+                scen_put(w, cx, cy - 1, 4, 3, 2, 0);
+                scen_put(w, cx + 1, cy, 4, 1, 2, 0);
+                scen_put(w, cx, cy + 1, 4, 2, 2, 0);
+                scen_put(w, cx - 1, cy, 4, 1, 2, 0);
+            }
+            int slot = 0;
+            for (int oy = -5; oy <= 5; oy += 2) {
+                for (int ox = -5; ox <= 5; ox += 2) {
+                    int x = cx + ox, y = cy + oy;
+                    if (!inside_scenario(w, x, y)) continue;
+                    uint8_t type = (uint8_t)(1 + (slot % 4));
+                    uint8_t orient = (uint8_t)((slot * 3 + ox + oy) & 3);
+                    scen_put(w, x, y, type, orient, 2, 0);
+                    slot++;
+                }
+            }
+        }
+        if (scenario >= 15) {
+            /* Identical free matter for star and chain controls: same
+               positions, types, orientations and heat, outside a central
+               radius of 4 (no overlap with either five-site configuration).
+               Composition, free energy and size are matched. */
+            int slot = 0;
+            for (int oy = -8; oy <= 8; ++oy) {
+                for (int ox = -8; ox <= 8; ++ox) {
+                    int ax = ox < 0 ? -ox : ox;
+                    int ay = oy < 0 ? -oy : oy;
+                    int cheb = ax > ay ? ax : ay;
+                    if (cheb < 4 || ((ox + oy) & 1)) continue;
+                    int x = cx + ox, y = cy + oy;
+                    if (!inside_scenario(w, x, y)) continue;
+                    if (w->sites[(size_t)y * (size_t)w->width + (size_t)x].type)
+                        continue;
+                    uint8_t type = (uint8_t)(1 + (slot % 4));
+                    uint8_t orient = (uint8_t)((slot * 3 + ox + oy) & 3);
+                    scen_put(w, x, y, type, orient, 2, 0);
+                    slot++;
+                }
+            }
         }
         memset(&w->counters, 0, sizeof w->counters);
         alt_rebase(w);

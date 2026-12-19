@@ -1,0 +1,5 @@
+type,valence,arms,donor_1,weak_2,acceptor_3,weighted_bonds_total
+A,3,1110,3,0,0,9
+B,3,3320,0,1,2,1
+C,2,1300,1,0,1,3
+D,4,1322,1,2,1,5

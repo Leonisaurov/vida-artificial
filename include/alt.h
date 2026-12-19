@@ -59,6 +59,7 @@ typedef struct {
     bool alignment;        /* local free-particle alignment to facing arms */
     bool catalysis;        /* abstract catalyst neighbour rule (on by default) */
     uint64_t supply_limit; /* 0 = none; cap on total reservoir energy drawn */
+    bool branched;         /* phase-21 compact branched chemistry table */
 } AltConfig;
 
 typedef struct {
@@ -153,8 +154,11 @@ bool alt_world_init(AltWorld *w, const AltConfig *c);
 void alt_world_free(AltWorld *w);
 void alt_config_default(AltConfig *c);
 void alt_config_mode(AltConfig *c, int mode);
+/* Phase-21 recommended experimental preset (branched chemistry, alignment,
+   catalysis, mode D).  Previous defaults remain unchanged for compatibility. */
+void alt_config_recommended(AltConfig *c);
 bool alt_world_destroy_check(const AltWorld *w);
-#define ALT_SCENARIO_COUNT 13
+#define ALT_SCENARIO_COUNT 17
 const char *alt_scenario_name(int scenario);
 bool alt_scenario_init(AltWorld *w, const AltConfig *base, int scenario);
 void alt_rebase(AltWorld *w);
@@ -226,11 +230,33 @@ typedef struct {
     uint64_t fragments, modified, original_survivors;
     uint64_t turnover_persist;
     uint64_t max_partial_x100;
+    /* Phase-21 temporal tracking of structures across the whole run. */
+    uint64_t track_created, track_ended, track_active;
+    uint64_t track_preserved, track_moved, track_rotated;
+    uint64_t track_grew, track_shrank;
+    uint64_t track_fragmented, track_merged, track_reconfigured;
+    uint64_t track_cells_added, track_cells_removed;
+    uint64_t track_new_related, track_new_related_later, track_new_independent;
+    uint64_t track_mean_life_x100, track_max_age;
+    uint64_t history_classes;
+    /* Phase-21 observer cost counters and compartment metric. */
+    uint64_t sig_comparisons, geom_comparisons;
+    uint64_t enclosed_regions;
+    /* Optional observational particle identifiers (provenance only). */
+    uint64_t particle_ids_assigned, particle_ids_carried,
+             particle_ids_moved;
+    uint64_t provenance_inherited_cells, provenance_new_cells;
 } AltObserverSummary;
 AltObserver *alt_observer_create(void);
 void alt_observer_free(AltObserver *obs);
 void alt_observer_update(AltObserver *obs, const AltWorld *w);
 void alt_observer_summary(const AltObserver *obs, AltObserverSummary *out);
+/* Optional observational particle IDs (phase 21).  They are maintained only
+   inside the observer, never in the world, RNG or hash. */
+void alt_observer_enable_particle_ids(AltObserver *obs, bool enabled);
+bool alt_observer_particle_id(const AltObserver *obs, uint32_t cell,
+                              uint32_t *pid_out);
+size_t alt_observer_memory_bytes(const AltObserver *obs);
 
 /* serialization (alt_save.c) */
 bool alt_save(const AltWorld *w, const char *path);
@@ -252,5 +278,15 @@ extern const uint8_t alt_base_arms[ALT_TYPE_COUNT][4];
    presence of facing nonzero arms matters (weight 1), separating geometry
    from chemical selectivity. */
 extern const uint8_t alt_select_arms[ALT_TYPE_COUNT][4];
+/* Phase-21 compact branched chemistry table (used only when
+   config.branched=true).  Arm geometry, affinity class and energetic weight
+   remain separate: arm values 1 (donor), 3 (acceptor) and 2 (weak) are read
+   from this geometry table, while alt_bond_weight derives the energetic
+   weight from the affinity class pair.  A={N,E,S:1}, B={N,E:3,S:2},
+   C={N:1,E:3}, D={N:1,E:3,S:2,W:2}: 3- and 4-connected sites, differentiated
+   surfaces and two complementary affinity classes (1<->3 weight 3,
+   2<->2 weight 1).  With affinity=false only facing nonzero arms matter. */
+extern const uint8_t alt_branch_arms[ALT_TYPE_COUNT][4];
+unsigned alt_branch_affinity_weight(uint8_t arm_a, uint8_t arm_b);
 
 #endif
