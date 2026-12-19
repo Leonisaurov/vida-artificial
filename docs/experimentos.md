@@ -1127,3 +1127,43 @@ Dirección: no añadir más opciones a AltWorld; conservarlo como sustrato y ref
 - La traza registra eventos reales, pero no guarda el historial de cada átomo entre eventos (solo mapas actuales e IDs en eventos); el registro de eventos es opcional y acotado. No se serializa en `ALT18`, por lo que tras `--load` una traza nueva empieza con los átomos presentes en la instantánea (no conoce la historia anterior).
 - La omisión de actualizaciones del observador solo detecta cambios de ocupación/tipo/enlace/orientación; es correcta porque sus métricas no usan calor ni carga, pero no acelera mundos con estructura cambiante. El observador cada paso sigue costando ~6× la física en 256×256.
 - **No se declara vida, replicación, herencia, metabolismo ni evolución**; los resultados negativos y la ausencia de candidato funcional sólido se registran como tales.
+
+## Fase 23: tercer módulo experimental de protocélulas abstractas (`pc-sim`)
+
+Se añadió un **tercer motor independiente** en C17 (`include/pc.h`, `src/pc/`, CLI
+`src/cli/pc_main.c`) para investigar protocélulas como configuraciones de materia sin
+agentes privilegiados. La especificación científica, los criterios operativos C1–C8 y el
+presupuesto se fijaron **antes** de ejecutar en `docs/protocelulas.md`; LifeWorld (`life`)
+y AltWorld (`alt`) no se modificaron (9/9 hashes de `benchmarks/results/reference.csv`
+idénticos; guardados v1–v5 y ALT18 intactos).
+
+- **Diseño:** estado compacto de 8 bytes/sitio (`heat`, `type`, `bonds`, `orient`,
+  `charge`); componentes X/Y (membrana, brazos 1↔3 peso 3), Z/W (almacén disipativo sin
+  brazos), P/Q (plantilla y complemento, 2↔2 peso 1) con orientaciones discretas. Libro
+  entero exacto `interna + calor + carga - potencial + reservorio + flow_out == inicial`
+  verificado por paso (`pc_audit`), con auditoría de enlaces, valencia, átomos y límites.
+- **Mecanismos separables por banderas:** enlace/ruptura con potencial y barrera,
+  selectividad de flujo en enlaces de membrana (`--no-flux`), ciclo local `Z+3 carga→W+1
+  calor` y `W→Z+2 carga` (`--no-cycle`), copia local Q–Q junto a plantilla P emparejada que
+  cuesta 2 de carga (`--no-copy`/`--no-template`), transporte libre, térmica, compartición
+  de carga, suministro externo solo de carga y sumidero contabilizado.
+- **Guardado y pruebas:** formato propio `PC23` con integridad y auditoría al cargar;
+  `pc-tests` (conservación, afinidades, selectividad térmica, ciclo sin calor→carga, copia
+  con coste y plantilla, determinismo, guardado) y `pc-cli` (CLI, controles, round-trip,
+  conservación) integradas en CTest; CSV de 73 columnas.
+- **Experimentos (`experiments/pc_phase23.py`, 140 filas, 140/140 `audit_ok=1`):**
+  - Bloque A (fixtures diseñados ×5 semillas): la membrana atenúa calor local
+    (`heat_blocked` 180 vs 0), el ciclo se enciende/apaga (4/5 vs 0), el anillo se rompe y
+    reforma (cerrado en 4/5) y la copia Q–Q ocurre en 4/5 con plantilla y 0 sin ella.
+  - Bloques B/C (40+35 corridas dispersas, 8 combinaciones y 7 condiciones): C2 (ciclo)
+    cumple 5/5 con flujo y ciclo; **C1 (compartimentos cerrados espontáneos) 0/5 en todas
+    las condiciones**; **C5 (copia/plantilla) 0/5** pese a `copy_attempts>0`; C3 tiene
+    ventaja de flujo 1/5 (negativo/mixto) y la retirada de suministro conserva enlaces 5/5
+    pero también sin flujo, por lo que no se atribuye a mantenimiento energético; C4
+    (recambio) cumple en varias condiciones. C6–C8 no son evaluables y no se declaran.
+  - Bloque E (benchmark): 32/64/128 → 6,2/19,8/78,3 ms por 100 pasos con auditoría,
+    42/168/672 KiB, determinismo 3/3 y round-trip idéntico.
+- **Decisión:** detener el prototipo acotado y conservarlo como referencia experimental
+  sin UI SDL3 ni ampliación de reglas/horizontes; no se declara vida, herencia,
+  reproducción diferencial ni evolución. Límites y lectura completa en
+  `docs/protocelulas.md`.

@@ -246,3 +246,19 @@ El estado sigue siendo `AltSite` de 8 bytes; las extensiones de fase 21 son opci
 - **Observador (`alt_observe.c`):** añade un resumen FNV-1a de ocupación/tipo/enlaces/orientación por actualización; si no cambió desde la última extracción, reutiliza el resultado y suma `skipped_updates` (solo seguro porque las métricas del observador no dependen de calor ni carga). El CLI permite `--observe-every N` para desacoplar el muestreo del observador del paso físico; el hash no cambia. Para análisis posterior, `--save`/`--load` conservan el estado exacto y la traza/observador se pueden activar al cargar.
 - **Instrumento externo (`alt-search`):** no forma parte del motor ni de sus leyes. `census` enumera configuraciones conectadas realizables con las tablas de brazos, afinidad y valencia reales, reducidas por traslación y las 4 rotaciones (las reflexiones no se identifican); los subconjuntos de enlaces exigen peso de enlace no nulo y valencia. `evaluate` y `assemble` construyen fixtures con `alt_try_bond` (contabilidad energética exacta) y miden con contadores del motor y del observador; ninguna métrica se escribe en el mundo ni modifica reglas, RNG o guardado.
 - **Guardado:** sin cambios (`ALT18` v4); la traza y las opciones de muestreo no se serializan.
+
+## Fase 23: tercer motor de protocélulas abstractas (`pc`)
+
+El módulo `pc` mantiene su propio estado (`PcSite`, 8 bytes: calor, tipo, enlaces,
+orientación y carga) y sus propias leyes locales, separadas por banderas. Los tipos X/Y
+son unidades de membrana con brazos complementarios 1↔3 (peso 3); P/Q forman plantilla y
+complemento con brazos 2↔2 (peso 1) y un brazo 3 en Q; Z/W son isómeros de un almacén
+químico sin brazos (potencial interno 4/6). Enlace y ruptura usan potencial y barrera
+como disponibilidad; la ruptura consume `peso + barrier_break` del receptor y `peso` de
+energía. Los enlaces de membrana atenúan localmente difusión térmica y compartición de
+carga (`--no-flux` lo desactiva). El ciclo `Z+3 carga→W+1 calor` y `W→Z+2 carga` es un
+almacén disipativo sin ruta calor→carga. La copia local enlaza un Q libre con un Q
+emparejado a una P de plantilla y convierte 2 de carga en calor; no existe copia global.
+El libro exacto `interna + calor + carga - potencial + reservorio + flow_out == inicial`
+se verifica en `pc_audit`, y el guardado `PC23` conserva el estado íntegro. La
+especificación y los resultados están en `docs/protocelulas.md`.

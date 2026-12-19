@@ -208,3 +208,34 @@ Se amplió el segundo motor manteniendo intacto el motor original (v1–v5, 9 ha
 - **Controles de mecanismo (medianas de 5 semillas):** 6 conserva/gira la cadena sembrada (1 grupo, 6 enlazados, modificada), 7 alcanza la misma configuración sin enlace inicial (1 estructura nueva independiente en la instantánea, no fragmento), 8 con la misma composición y geometría alterna mantiene 2 grupos (4 enlazados, 1 fragmento/1 original), 9 sin afinidad acepta el par 3↔3 y forma un grupo mayor (8 enlazados, 2 grupos), 10 y 11 sin flujo/sin catálisis no cambian la estructura 6, y 12 forma 169 agregados A/B independientes (mayoría de 2–4 sitios) desde materia dispersa. Todo esto muestra mecanismos locales en fixtures diseñados; no demuestra replicación, herencia, evolución ni vida.
 - **Universos dispersos sin semilla ni copia estructural:** con reglas de fase 20 los grupos y tamaños son pequeños (48 grupos, mayor 3, 99 enlazados, 168 de carga, 10 relajaciones, 12 carga desde química) y similares a la base sin selectividad (42 grupos, mayor 7) y a los controles sin catálisis (54) o sin flujo (59); sin afinidad bajan a 13 grupos/28 enlazados. El observador clasifica los agregados finales como estructuras nuevas independientes (no hay estructura inicial), con `obs_new_related=0`, recambio alto y sin descendencia; el resultado sobre persistencia/ensamblaje de configuraciones relacionadas en mundos abiertos es negativo o débil y se publica con sus límites.
 - **Validación:** CTest 13/13 (incluye pruebas unitarias de selectividad, transferencia, alineación, observador, v1/v2 y escenarios; `alt-cli`; `alt-ui-x11` en Xvfb aislado), build `-Werror` sin avisos, sanitizadores `LIFE_GRAPHICS=OFF` 8/8 con `ASAN_OPTIONS=detect_leaks=1`, benchmarks con 9/9 hashes de referencia del motor original idénticos y 90/90 corridas de `alt_phase20.py` con `audit_ok=1`. CI remota en verde (run `50434607434`, commit `eb99dc4`).
+
+## Fase 23: tercer módulo experimental de protocélulas abstractas (`pc-sim`)
+
+Se implementó un tercer motor C17 independiente (`include/pc.h`, `src/pc/`, CLI `pc-sim`)
+para estudiar protocélulas como configuraciones de materia sin agentes privilegiados,
+conservando intactos LifeWorld y AltWorld (9/9 hashes de referencia idénticos).
+
+- **Especificación y criterios previos:** `docs/protocelulas.md` fija componentes, leyes
+  locales, libro energético exacto, distinción entre demostración controlada,
+  autoorganización y evolución, criterios operativos C1–C8 y presupuesto (≤150 corridas).
+- **Motor:** estado de 8 bytes/sitio; componentes X/Y (membrana), Z/W (almacén disipativo),
+  P/Q (plantilla y complemento); enlace/ruptura con potencial y barrera; flujo selectivo
+  atenuado en enlaces de membrana; ciclo Z↔W sin ruta calor→carga; copia local Q–Q con
+  coste de 2 carga junto a plantilla emparejada; suministro externo solo de carga y
+  sumidero contabilizado; guardado `PC23`; auditoría exacta por paso.
+- **Pruebas y validación:** `pc-tests` y `pc-cli` (C+CLI) integradas en CTest (11/11);
+  compilación estricta `-Werror` por Make sin avisos; sanitizadores `LIFE_GRAPHICS=OFF`
+  11/11 con `ASAN_OPTIONS=detect_leaks=1`; benchmarks del motor original 9/9 hashes
+  idénticos.
+- **Experimentos:** `experiments/pc_phase23.py` (140 filas: 50 mecanismos, 40 matriz de
+  combinaciones, 35 mundos dispersos, 10 mantenimiento, 5 benchmark), 140/140 `audit_ok=1`.
+  Mecanismos separados verificados en fixtures (atenuación térmica con
+  `heat_blocked` 180 vs 0; ciclo encendido/apagado 4/5 vs 0; anillo dinámico cerrado 4/5;
+  copia local 4/5 con plantilla, 0 sin ella). En mundos dispersos: C1 (compartimentos
+  cerrados) 0/5 en todas las condiciones, C5 (copia con plantilla) 0/5, C3 (ventaja de
+  flujo) 1/5 y retirada de suministro conserva enlaces incluso sin flujo; C4 cumple en
+  varias condiciones; C6–C8 no son evaluables. Rendimiento 32/64/128×128 en 100 pasos:
+  ~6,2/19,8/78,3 ms, 42/168/672 KiB, determinismo 3/3 y round-trip idéntico.
+- **Decisión:** detener el prototipo acotado como referencia experimental separada, sin
+  UI SDL3 ni ampliación de reglas/horizontes. **No se declara vida, herencia,
+  reproducción diferencial ni evolución.**

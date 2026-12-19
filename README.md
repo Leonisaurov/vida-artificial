@@ -332,6 +332,7 @@ La interfaz usa **Liberation Sans** (Regular y Bold), incluida en `assets/fonts/
 - [Decisiones, arquitectura y límites](docs/decisiones.md)
 - [Experimentos, criterios y resultados](docs/experimentos.md)
 - [Estado, validación y pendientes](docs/estado.md)
+- [Protocélulas abstractas: especificación, criterios y resultados (fase 23)](docs/protocelulas.md)
 
 Capturas reales tomadas en X11 bajo Xvfb (ventana 1360×860 salvo la compacta) con el binario actual:
 
@@ -339,3 +340,19 @@ Capturas reales tomadas en X11 bajo Xvfb (ventana 1360×860 salvo la compacta) c
 - [Escenario de reacción](docs/capturas/03-reaccion-paso.png), [ramificación con D](docs/capturas/04-ramificacion.png) y [carga útil](docs/capturas/05-carga.png)
 - [Difusión térmica](docs/capturas/06-difusion-calor.png) y [estructuras enlazadas](docs/capturas/07-estructuras-grupo.png)
 - [Pestaña Serie en un universo extendido](docs/capturas/08-serie.png), [ayuda](docs/capturas/09-ayuda.png) y [ventana mínima 820×560](docs/capturas/10-compacto-820x560.png)
+
+## Tercer módulo experimental (`pc-sim`) — fase 23
+
+Además de LifeWorld y AltWorld (ambos conservados sin cambios), el repositorio incluye un
+**tercer motor C17 independiente** para investigar protocélulas abstractas como
+configuraciones de materia sin agentes privilegiados: `include/pc.h`, `src/pc/` y CLI
+`pc-sim`. Tiene componentes de membrana X/Y, almacén químico Z/W, plantilla/complemento
+P/Q, enlace/ruptura con potencial y barrera, atenuación local de flujo en enlaces de
+membrana, ciclo local Z↔W sin ruta calor→carga, copia local Q–Q junto a plantilla con
+coste de carga, suministro/sumidero contabilizados, auditoría exacta y guardado `PC23`.
+La especificación, los criterios preinscritos y los resultados (incluidos los negativos)
+están en [docs/protocelulas.md](docs/protocelulas.md). En resumen: los mecanismos
+funcionan por separado en fixtures diseñados, pero en mundos dispersos no aparecen
+compartimentos cerrados (0/5) ni copia con plantilla (0/5), el mantenimiento dependiente
+de flujo no se demuestra y no se declara vida, herencia ni evolución; el prototipo se
+detiene como referencia experimental separada, sin UI SDL3.
