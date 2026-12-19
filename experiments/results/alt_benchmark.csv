@@ -1,0 +1,6 @@
+case,seconds,seconds_per_step_us,memory_bytes,workspace_bytes,audit_ok
+alt_full_audit,0.1474,294.8,189184,155712,1
+alt_no_step_audit,0.1157,231.36,189184,155712,1
+alt_no_sampling,0.1437,287.36,189184,155712,1
+alt_no_step_audit_no_sampling,0.1132,226.4,189184,155712,1
+life_reference_headless,0.1191,238.21,N/A,N/A,1
