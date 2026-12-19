@@ -1,0 +1,148 @@
+#include "alt.h"
+#include <string.h>
+
+const uint16_t alt_internal[ALT_TYPE_COUNT] = {0, 3, 1, 3, 4};
+const uint8_t alt_mass[ALT_TYPE_COUNT] = {0, 1, 1, 1, 1};
+const uint8_t alt_atom_a[ALT_TYPE_COUNT] = {0, 1, 0, 1, 1};
+const uint8_t alt_atom_b[ALT_TYPE_COUNT] = {0, 0, 1, 1, 1};
+const uint8_t alt_legacy_valence[ALT_TYPE_COUNT] = {0, 1, 1, 2, 3};
+const uint8_t alt_base_arms[ALT_TYPE_COUNT][4] = {
+    {0, 0, 0, 0}, {2, 0, 0, 0}, {1, 1, 0, 0},
+    {2, 1, 1, 0}, {2, 2, 1, 1}
+};
+static const int8_t ADX[4] = {0, 1, 0, -1};
+static const int8_t ADY[4] = {-1, 0, 1, 0};
+
+uint8_t alt_arms(const AltConfig *c, uint8_t type, uint8_t orient) {
+    if (!type || type >= ALT_TYPE_COUNT) return 0;
+    if (!c->arms) return 0;
+    uint8_t out = 0;
+    for (int d = 0; d < 4; ++d) {
+        uint8_t a = alt_base_arms[type][(d + orient) & 3];
+        out |= (uint8_t)(a << (2 * d));
+    }
+    return out;
+}
+uint8_t alt_arm_at(const AltConfig *c, const AltSite *s, int d) {
+    if (d < 0 || d > 3 || !s->type) return 0;
+    uint8_t a = alt_arms(c, s->type, s->orient);
+    return (uint8_t)((a >> (2 * d)) & 3u);
+}
+unsigned alt_valence(const AltConfig *c, uint8_t type) {
+    if (!type || type >= ALT_TYPE_COUNT) return 0;
+    if (c->arm_valence && c->arms) {
+        unsigned n = 0;
+        for (int d = 0; d < 4; ++d) if (alt_base_arms[type][(d + 0) & 3]) ++n;
+        return n;
+    }
+    return alt_legacy_valence[type];
+}
+static unsigned legacy_weight(uint8_t a, uint8_t b) {
+    if (!a || !b || a >= ALT_TYPE_COUNT || b >= ALT_TYPE_COUNT) return 0;
+    if ((a == 1 && b == 2) || (a == 2 && b == 1) ||
+        (a == 3 && b == 4) || (a == 4 && b == 3)) return 2;
+    if ((a == 1 && b == 1) || (a == 2 && b == 2) || (a == 4 && b == 4))
+        return 0;
+    return 1;
+}
+unsigned alt_bond_weight(const AltConfig *c, uint8_t ta, uint8_t oa, int dir,
+                         uint8_t tb, uint8_t ob) {
+    if (dir < 0 || dir > 3) return 0;
+    if (!c->arms) return legacy_weight(ta, tb);
+    uint8_t aa = alt_arm_at(c, &(AltSite){.type=ta, .orient=oa}, dir);
+    uint8_t bb = alt_arm_at(c, &(AltSite){.type=tb, .orient=ob}, (dir + 2) & 3);
+    if (!aa || !bb) return 0;
+    if (!c->affinity) return 1;
+    unsigned diff = aa > bb ? (unsigned)(aa - bb) : (unsigned)(bb - aa);
+    if (diff > 1) return 0;
+    return aa < bb ? aa : bb;
+}
+static int degree8(uint8_t bonds) {
+    int n = 0;
+    for (int d = 0; d < 4; ++d) if (bonds & (1u << d)) ++n;
+    return n;
+}
+int64_t alt_potential_energy(const AltWorld *w) {
+    int64_t p = 0;
+    for (int y = 0; y < w->height; ++y) {
+        for (int x = 0; x < w->width; ++x) {
+            const AltSite *s = &w->sites[y * w->width + x];
+            if (!s->type) continue;
+            for (int q = 0; q < 2; ++q) {
+                int d = q == 0 ? 1 : 2;
+                if (!(s->bonds & (1u << d))) continue;
+                int nx = x + ADX[d], ny = y + ADY[d];
+                if (nx < 0 || ny < 0 || nx >= w->width || ny >= w->height) continue;
+                const AltSite *b = &w->sites[ny * w->width + nx];
+                unsigned bw = alt_bond_weight(&w->config, s->type, s->orient, d,
+                                              b->type, b->orient);
+                p += bw;
+            }
+        }
+    }
+    return p;
+}
+int64_t alt_total_energy(const AltWorld *w, int64_t *bond_energy_out) {
+    int64_t internal = 0, heat = 0, charge = 0;
+    for (size_t i = 0; i < w->count; ++i) {
+        const AltSite *s = &w->sites[i];
+        if (!s->type) continue;
+        internal += alt_internal[s->type];
+        heat += s->heat;
+        charge += s->charge;
+    }
+    int64_t bond = alt_potential_energy(w);
+    if (bond_energy_out) *bond_energy_out = bond;
+    int64_t sign = w->config.potential ? -1 : 1;
+    return internal + heat + charge + sign * bond +
+           (int64_t)w->reservoir + (int64_t)w->sink_out +
+           (int64_t)w->disturbance_out;
+}
+uint64_t alt_charge_sum(const AltWorld *w) {
+    uint64_t c = 0;
+    for (size_t i = 0; i < w->count; ++i)
+        if (w->sites[i].type) c += w->sites[i].charge;
+    return c;
+}
+bool alt_audit(const AltWorld *w, int64_t *bond_energy_out) {
+    if (!w || !w->sites || w->width <= 0 || w->height <= 0) return false;
+    if ((size_t)w->width * (size_t)w->height != w->count) return false;
+    const AltConfig *c = &w->config;
+    for (int y = 0; y < w->height; ++y) {
+        for (int x = 0; x < w->width; ++x) {
+            const AltSite *s = &w->sites[y * w->width + x];
+            if (!s->type) {
+                if (s->heat || s->bonds || s->orient || s->charge) return false;
+                continue;
+            }
+            if (s->type >= ALT_TYPE_COUNT) return false;
+            if (s->orient > 3) return false;
+            if (s->charge > ALT_CHARGE_MAX) return false;
+            if (s->heat > ALT_MAX_HEAT) return false;
+            if (s->bonds & 0xF0u) return false;
+            if (degree8(s->bonds) > (int)alt_valence(c, s->type)) return false;
+            for (int d = 0; d < 4; ++d) {
+                if (!(s->bonds & (1u << d))) continue;
+                int nx = x + ADX[d], ny = y + ADY[d];
+                if (nx < 0 || ny < 0 || nx >= w->width || ny >= w->height)
+                    return false;
+                const AltSite *b = &w->sites[ny * w->width + nx];
+                if (!b->type || !(b->bonds & (1u << ((d + 2) & 3)))) return false;
+                if (!alt_bond_weight(c, s->type, s->orient, d,
+                                     b->type, b->orient)) return false;
+            }
+        }
+    }
+    int64_t bond = 0;
+    if (alt_total_energy(w, &bond) != w->initial_total) return false;
+    if (bond_energy_out) *bond_energy_out = bond;
+    uint64_t current = alt_charge_sum(w);
+    if ((uint64_t)w->initial_charge + w->supplied !=
+        current + w->counters.charge_spent_bonds +
+        w->counters.charge_spent_chem + w->counters.charge_spent_move +
+        w->counters.charge_to_heat + w->charge_disturbed)
+        return false;
+    if (w->reservoir_initial < w->supplied) return false;
+    if ((uint64_t)w->reservoir_initial - w->supplied != w->reservoir) return false;
+    return true;
+}
