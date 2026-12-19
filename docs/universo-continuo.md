@@ -1,0 +1,52 @@
+# Universo fisicoquímico continuo (`cont-sim`, `cont-ui`)
+
+Nuevo motor **separado** (fase 25). Los motores de fases 1–24
+(`life-sim`, `alt-sim`, `pc-sim` y sus UIs) se conservan intactos como
+referencia histórica; no se adaptan sus cuadrículas ni se mezclan estados.
+
+## 1. Comparativa previa (decisión de diseño)
+
+| Enfoque | Qué tomamos | Qué no tomamos / por qué |
+|---|---|---|
+| **Particle Lenia / turmite continuo** | Interacción por radio con funciones de crecimiento por especie; comportamientos colectivos emergentes sin autómata celular | Kernel funcional con parametrización infinita: difícil contabilidad energética exacta. Se conserva la idea de potencial por distancia por par de especies. |
+| **JohnnyVon** | Partículas discretas con brazos direccionales, estados internos y autoensamblaje/copia local; prueba de que leyes locales simples bastan para replicación *diseñada* | Máquina de estados *ad hoc* orientada a copiar una plantilla dada. Aquí la copia, si aparece, debe ser consecuencia de afinidades+energía, no de un autómata de copia. |
+| **Squirm3** | Partículas con orientación que se arrastran, fuerzas de alineación y cohesión; movimiento colectivo | Sin química ni contabilidad; por sí solo no ⇐ organización sostenida con balance. |
+| **Dinámica molecular simplificada (MD)** | Integración velocity-Verlet/semiimplícita, potenciales por pares, colisiones elásticas, conservación de momento, termostato por reservorio contabilizado | Potencial único tipo Lennard-Jones no tiene valencia ni catálisis. Se combina con afinidades direccionales y estados internos. |
+| **Partículas con afinidades direccionales** | Brazos/orientación (`theta`), compatibilidad angular, valencia máxima | No basta: sin energía interna reversible el autoensamblaje es decorativo. |
+| **Química artificial** | Reacciones locales bimoleculares catalíticas contadas: `A+B(+cat)->C+D` con balance de energía interna | Ninguna función global reconoce organismos ni crea descendientes gratis; toda reacción conserva masa (suma de masas) y contabiliza `ΔE_int`. |
+
+**Síntesis:** MD simplificada + afinidades direccionales + energía interna
+por partícula + reacciones locales catalíticas, en espacio continuo 2D
+periódico. Sin cuadrícula como sustrato físico: el hash espacial es solo un
+índice de búsqueda de vecinos, reconstruible y sin semántica física.
+
+## 2. Qué está incorporado explícitamente vs qué sería emergente
+
+### Incorporado explícitamente (reglas, no emergencias)
+- Partículas A/B/C/D con masa (1000/1500/1200/1300 milli-u), radio y carga fija por especie.
+- Potencial de núcleo duro repulsivo, enlace armónico con pozo −2, coste de formación desde `e_int`.
+- Tabla de afinidades direccionales (A–B, B–C, B–D enlazan; A–A/B–B no) y alineación por torque.
+- Reacción local `A+B → C+D` solo entre enlazados, con activación desde `e_int` y calor exotérmico fijo.
+- Browniano (reservorio externo contabilizado) y amortiguación viscosa → calor local.
+
+### Emergente si se observa (no está programado)
+- Autoensamblaje de grupos, persistencia/diversidad estructural, movimiento colectivo.
+- Catálisis sostenida más allá del par enlazado, copia de estructuras, replicación con herencia.
+- Selección entre variantes estructurales.
+
+**Ninguno de estos fenómenos emergentes se declara demostrado.** No existe función que reconozca organismos ni genere descendientes; no hay copia ni mutación heredable implementadas en esta primera entrega. Fragmentación, crecimiento pasivo por enlaces y reacción química se distinguen de replicación.
+
+## 3. Contabilidad (sin correcciones arbitrarias)
+Masa total por especie se cuenta en enteros. Energía: cinética + potencial de enlaces + interna + térmica, con trabajo browniano restado explícitamente en el drift auditado. El drift **se reporta, no se corrige**. En `experiments/cont_phase25.py` (13 corridas) la masa se conserva 13/13 y la deriva por partícula con browniano por defecto (0.04) queda entre −0.002 y 0.40 según condición; sin enlaces es ≈0.01. En `dt` vs `dt/2` el comportamiento cualitativo es estable (misma conservación, deriva acotada). El control sin enlaces no forma estructura.
+
+Hallazgo negativo honesto: el escenario sembrado (anillo diseñado) apenas enlaza (0–1 enlaces en 600 pasos) porque el anillo inicial está demasiado separado para la afinidad direccional; no se ha forzado el positivo ajustando el sembrado tras ver el resultado.
+
+## 4. Uso
+```sh
+./build-linux/cont-sim --particles 300 --steps 600 --seed 7 --check
+./build-linux/cont-sim --scenario seeded --steps 600 --seed 7 --check
+./build-linux/cont-ui --particles 400 --seed 7
+python3 experiments/cont_phase25.py
+python3 benchmarks/cont_bench.py
+```
+Guardado `CT25` verificado por checksum de cabecera. `cont-ui`: espacio pausa, `.` paso, `+/−` velocidad, rueda zoom, arrastrar desplaza, clic inspecciona, `D` detalles opcionales, `H` ayuda, `S/L` guarda/carga, `R` reinicia.
