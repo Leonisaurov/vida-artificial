@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { \
@@ -334,7 +335,8 @@ static void test_determinism_save_metrics(void) {
     }
     CHECK(alt_audit(&a, NULL), "auditoria 120 pasos");
     uint64_t h = alt_hash(&a);
-    const char *path = "/tmp/opencode/alt_test_save.bin";
+    char path[96];
+    snprintf(path, sizeof path, "/tmp/alt_test_save_%ld.bin", (long)getpid());
     CHECK(alt_save(&a, path), "guardado alt");
     AltWorld loaded;
     memset(&loaded, 0, sizeof loaded);
@@ -362,6 +364,7 @@ static void test_determinism_save_metrics(void) {
     AltWorld bad;
     memset(&bad, 0, sizeof bad);
     CHECK(!alt_load(&bad, path), "archivo corrupto rechazado");
+    remove(path);
     alt_world_free(&loaded);
     alt_world_free(&a);
 }
