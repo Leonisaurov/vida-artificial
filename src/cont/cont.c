@@ -31,6 +31,7 @@ ContConfig cont_default_config(void) {
     c.bond_range = 14.0f; c.bond_eq = 5.0f; c.bond_k = 0.35f;
     c.rep_k = 0.8f; c.brownian = 0.04f; c.damping = 0.02f;
     c.reaction_rate = 0.3f; c.bond_form_energy = 0.5f; c.barrier = 2.0f;
+    c.coop_bonus = 0.8f; c.pair_depth = 1.5f; /* W: atraccion entre compatibles no enlazados (fuerza 1) */
     c.reactions_on = 1; c.bonds_on = 1;
     return c;
 }
@@ -88,7 +89,7 @@ int32_t cont_add_particle(ContWorld *w, uint8_t species, float x, float y,
     p->radius = cont_species_radius(p->species);
     /* carga: A=0 B=+1 C=-1 D=0 (asimetria quimica simple, explicita) */
     p->charge = (p->species == 1) ? 1 : (p->species == 2) ? 2 : 0; /* 2 codifica -1 */
-    p->valence_used = 0; p->id = w->next_id++;
+    p->valence_used = 0; p->port_used = 0; p->id = w->next_id++;
     return (int32_t)w->n++;
 }
 
@@ -120,51 +121,106 @@ int cont_init_dispersed(ContWorld *w, uint32_t n, uint32_t seed) {
 
 /* Escenario SEMBRADO (diseñado a mano): anillo + parejas cataliticas.
  * Explícito en docs: NO es emergente. Sirve para comparar con disperso. */
+/* Escenario SEMBRADO (diseñado a mano): cadena A-B alterna en equilibrio.
+ * Explícito en docs: NO es emergente. Sirve para comparar con disperso.
+ * Geometria coherente con las leyes: espaciado=bond_eq, eje axial (theta=0)
+ * a lo largo de la cadena; sin enlaces iniciales (deben formarse por las reglas). */
 int cont_init_seeded_cluster(ContWorld *w, uint32_t seed) {
     if (!w) return -1;
     w->rng = seed ? seed : 1; w->n = 0; w->n_bonds = 0; w->step = 0;
-    float W = w->cfg.width, H = w->cfg.height;
-    float cx = W * 0.5f, cy = H * 0.5f;
-    /* anillo de 12 A/B alternos */
-    for (int i = 0; i < 12; i++) {
-        float a = (float)i / 12.0f * (float)(2.0 * M_PI);
-        uint8_t sp = (i % 2 == 0) ? 0 : 1;
-        if (cont_add_particle(w, sp, cx + cosf(a) * 40.0f, cy + sinf(a) * 40.0f,
-                              0, 0, a + (float)M_PI, 1.0f) < 0) return -1;
+    float cx = w->cfg.width * 0.5f, cy = w->cfg.height * 0.5f;
+    int nchain = 16;
+    float x0 = cx - 0.5f * (float)(nchain - 1) * w->cfg.bond_eq;
+    for (int i = 0; i < nchain; i++) {
+        uint8_t sp = (i % 2 == 0) ? 0 : 1; /* A,B,A,B... */
+        if (cont_add_particle(w, sp, x0 + (float)i * w->cfg.bond_eq, cy,
+                              0, 0, 0.0f, 1.5f) < 0) return -1;
     }
-    /* 30 parejas dispersas controladas fuera del anillo */
-    for (int i = 0; i < 30; i++) {
-        float x = cont_rng_f(w) * W, y = cont_rng_f(w) * H;
+    /* 20 particulas libres adicionales, lejos de la cadena */
+    for (int i = 0; i < 20; i++) {
+        float x = cont_rng_f(w) * w->cfg.width;
+        float y = cont_rng_f(w) * (w->cfg.height * 0.35f) + w->cfg.height * 0.65f;
         if (cont_add_particle(w, (uint8_t)(cont_rng(w) % 4), x, y, 0, 0,
                               cont_rng_f(w) * (float)(2.0 * M_PI), 1.0f) < 0) return -1;
+    }
+    /* Control DISENADO de templado lateral: monomeros junto a los puertos
+     * laterales libres (90/270 deg) de 8 sitios de la cadena, a bond_eq,
+     * compatibles (A frente a B y viceversa) y alineados (theta=0).
+     * Deben poder acoplarse sin ocupar los puertos de la cadena. */
+    for (int i = 1; i < nchain - 1; i += 2) {
+        uint8_t need = (i % 2 == 0) ? 1 : 0; /* complementario del sitio i */
+        float sx = x0 + (float)i * w->cfg.bond_eq;
+        if (cont_add_particle(w, need, sx, cy - w->cfg.bond_eq, 0, 0, 0.0f, 1.5f) < 0) return -1;
+        if (cont_add_particle(w, need, sx, cy + w->cfg.bond_eq, 0, 0, 0.0f, 1.5f) < 0) return -1;
     }
     return 0;
 }
 
-/* Afinidad direccional explicita: brazos en theta (2 por particula, opuestos
- * salvo D que tiene 4). Compatible si el brazo de a apunta a b y el de b a a. */
-float cont_affinity(float theta_a, float theta_b, float dx, float dy,
-                    uint8_t sp_a, uint8_t sp_b) {
+/* Compatibilidad de especies (tabla explicita compartida por afinidad y
+ * potencial de par): A-B, B-C y B-D enlazan/at raen; A-A y B-B no. */
+static int species_compat(uint8_t sp_a, uint8_t sp_b) {
+    if (sp_a == sp_b) return 0;
+    static const uint8_t compat[4][4] = {
+        {0,1,0,0},
+        {0,0,1,1},
+        {0,1,0,0},
+        {0,1,0,0}
+    };
+    return compat[sp_a][sp_b] || compat[sp_b][sp_a];
+}
+
+/* Afinidad por puertos: cada particula tiene CONT_PORTS puertos a
+ * theta+k*90deg. Devuelve el mejor alineamiento puerto-puerto (producto de
+ * cosenos de desviacion) para una pareja de especies compatibles; 0 si no
+ * hay par compatible. La ocupacion unica se impone al formar (mascara). */
+static float port_best(float theta_a, float theta_b, float dx, float dy,
+                       uint8_t sp_a, uint8_t sp_b, int *best_pa, int *best_pb) {
+    if (!species_compat(sp_a, sp_b)) return 0;
     float len = sqrtf(dx * dx + dy * dy);
     if (len < 1e-6f) return 0;
     float ang = atan2f(dy, dx);
-    float da = fabsf(atan2f(sinf(theta_a - ang), cosf(theta_a - ang)));
-    float db = fabsf(atan2f(sinf(theta_b - (ang + (float)M_PI)), cosf(theta_b - (ang + (float)M_PI))));
-    float align = cosf(da) * cosf(db); /* 1 si alineados frente a frente */
-    if (align < 0.2f) return 0;
-    /* Tabla explicita de compatibilidad quimica (no oculta): pares que enlazan */
-    static const uint8_t compat[4][4] = {
-        {0,1,0,0}, /* A-B */
-        {0,0,1,1}, /* B-C, B-D */
-        {0,1,0,0}, /* C-B */
-        {0,1,0,0}  /* D-B */
-    };
-    /* A-A y B-B no enlazan (evita polimeros homogeneos triviales) */
-    if (!compat[sp_a][sp_b] && !compat[sp_b][sp_a]) return 0;
-    if (sp_a == sp_b) return 0;
-    float score = align;
-    if (sp_a == 3 || sp_b == 3) score *= 0.7f; /* D enlaza mas debil */
-    return score; /* (0,1] */
+    float best = 0; int bpa = 0, bpb = 0;
+    for (int pa = 0; pa < CONT_PORTS; pa++) {
+        float da = theta_a + (float)pa * (float)M_PI * 0.5f - ang;
+        float ca = cosf(da);
+        if (ca <= 0) continue;
+        for (int pb = 0; pb < CONT_PORTS; pb++) {
+            float db = theta_b + (float)pb * (float)M_PI * 0.5f - (ang + (float)M_PI);
+            float cb = cosf(db);
+            if (cb <= 0) continue;
+            float sc = ca * cb;
+            if (sc > best) { best = sc; bpa = pa; bpb = pb; }
+        }
+    }
+    if (sp_a == 3 || sp_b == 3) best *= 0.7f;
+    if (best_pa) *best_pa = bpa;
+    if (best_pb) *best_pb = bpb;
+    return best;
+}
+float cont_affinity(float theta_a, float theta_b, float dx, float dy,
+                    uint8_t sp_a, uint8_t sp_b) {
+    return port_best(theta_a, theta_b, dx, dy, sp_a, sp_b, NULL, NULL);
+}
+/* Diferencia angular axial modulo pi/2 (al puerto mas proximo), en [-pi/4,pi/4]. */
+static float axial_delta_90(float d) {
+    float per = (float)M_PI * 0.5f;
+    d = fmodf(d + per * 0.5f, per);
+    if (d < 0) d += per;
+    return d - per * 0.5f;
+}
+
+/* Potencial de par (no enlazado) entre compatibles: U=-W*s^2 con
+ * s=(rc-d)/(rc-sigma) para sigma<d<rc; 0 fuera. W=cfg.pair_depth, rc=bond_range. */
+static float pair_U(const ContConfig *cfg, uint8_t spa, uint8_t spb, float d, float sigma) {
+    if (!cfg || cfg->pair_depth <= 0 || !species_compat(spa, spb)) return 0;
+    float rc = cfg->bond_range;
+    if (d <= sigma || d >= rc || rc <= sigma) return 0;
+    float s = (rc - d) / (rc - sigma);
+    return -cfg->pair_depth * s * s;
+}
+static float bond_pot(const ContConfig *cfg, float d) {
+    float dr = d - cfg->bond_eq;
+    return 0.5f * cfg->bond_k * dr * dr - 2.0f;
 }
 
 static float wrap_delta(float d, float L) {
@@ -274,8 +330,55 @@ void cont_audit(const ContWorld *w, ContAudit *out) {
         float dx = wrap_delta(w->p[b->b].x - w->p[b->a].x, w->cfg.width);
         float dy = wrap_delta(w->p[b->b].y - w->p[b->a].y, w->cfg.height);
         float d = sqrtf(dx * dx + dy * dy);
-        float dr = d - w->cfg.bond_eq;
-        pot += 0.5 * (double)w->cfg.bond_k * (double)dr * dr - 2.0; /* pozo -2 (explicito) */
+        pot += (double)bond_pot(&w->cfg, d);
+    }
+    /* potencial de par de compatibles NO enlazados (indice local, solo lectura) */
+    if (w->cfg.pair_depth > 0 && w->n > 1) {
+        (void)rebuild_adjacency((ContWorld *)w);
+        float cwA = w->cfg.width / (float)w->ncell_x, chA = w->cfg.height / (float)w->ncell_y;
+        uint32_t ncA = w->ncell_x * w->ncell_y;
+        uint32_t *cnt = (uint32_t *)calloc((size_t)ncA + 1, sizeof(uint32_t));
+        uint32_t *ord = (uint32_t *)malloc((size_t)w->n * sizeof(uint32_t));
+        uint32_t *cur2 = (uint32_t *)malloc((size_t)ncA * sizeof(uint32_t));
+        if (cnt && ord && cur2) {
+            for (uint32_t i = 0; i < w->n; i++) {
+                uint32_t cx = (uint32_t)(w->p[i].x / cwA); if (cx >= w->ncell_x) cx = w->ncell_x - 1;
+                uint32_t cy = (uint32_t)(w->p[i].y / chA); if (cy >= w->ncell_y) cy = w->ncell_y - 1;
+                cnt[cy * w->ncell_x + cx + 1]++;
+            }
+            for (uint32_t i = 0; i < ncA; i++) cnt[i + 1] += cnt[i];
+            memcpy(cur2, cnt, (size_t)ncA * sizeof(uint32_t));
+            for (uint32_t i = 0; i < w->n; i++) {
+                uint32_t cx = (uint32_t)(w->p[i].x / cwA); if (cx >= w->ncell_x) cx = w->ncell_x - 1;
+                uint32_t cy = (uint32_t)(w->p[i].y / chA); if (cy >= w->ncell_y) cy = w->ncell_y - 1;
+                ord[cur2[cy * w->ncell_x + cx]++] = i;
+            }
+            float rcA = w->cfg.bond_range;
+            int rrx = (int)(rcA / cwA) + 1, rry = (int)(rcA / chA) + 1;
+            if (rrx > 2) rrx = 2;
+            if (rry > 2) rry = 2;
+            for (uint32_t i = 0; i < w->n; i++) {
+                const ContParticle *a = &w->p[i];
+                int ccx = (int)(a->x / cwA); if (ccx >= (int)w->ncell_x) ccx = (int)w->ncell_x - 1;
+                int ccy = (int)(a->y / chA); if (ccy >= (int)w->ncell_y) ccy = (int)w->ncell_y - 1;
+                for (int oy = -rry; oy <= rry; oy++) for (int ox = -rrx; ox <= rrx; ox++) {
+                    int ncx = (ccx + ox + (int)w->ncell_x) % (int)w->ncell_x;
+                    int ncy = (ccy + oy + (int)w->ncell_y) % (int)w->ncell_y;
+                    uint32_t cell = (uint32_t)(ncy * (int)w->ncell_x + ncx);
+                    for (uint32_t k = cnt[cell]; k < cnt[cell + 1]; k++) {
+                        uint32_t j = ord[k];
+                        if (j <= i) continue;
+                        if (bond_exists((ContWorld *)w, i, j)) continue;
+                        const ContParticle *b = &w->p[j];
+                        float dx = wrap_delta(b->x - a->x, w->cfg.width);
+                        float dy = wrap_delta(b->y - a->y, w->cfg.height);
+                        float d = sqrtf(dx * dx + dy * dy);
+                        pot += (double)pair_U(&w->cfg, a->species, b->species, d, a->radius + b->radius);
+                    }
+                }
+            }
+        }
+        free(cnt); free(ord); free(cur2);
     }
     out->kinetic = ke; out->potential = pot; out->internal = eint;
     out->thermal = eth; /* la amortiguacion pasa KE->e_therm; el browniano es trabajo externo */
@@ -325,6 +428,30 @@ static int ensure_scratch(ContWorld *w) {
     return (g_fx && g_fy && g_torque) ? 0 : -1;
 }
 
+/* Transfiere `heat` a la cuenta termica de la pareja (mitad/mitad).
+ * Si heat<0 (endotermico) se extrae primero de e_therm y el resto de e_int;
+ * devuelve -1 si el deposito total no alcanza (sin tocar el estado). */
+static int add_heat_pair(ContWorld *w, uint32_t ia, uint32_t ib, float heat) {
+    ContParticle *a = &w->p[ia], *b = &w->p[ib];
+    if (heat >= 0) {
+        a->e_therm += heat * 0.5f; b->e_therm += heat * 0.5f;
+        w->reaction_heat_release += heat;
+        return 0;
+    }
+    float need = -heat;
+    float pool = a->e_therm + b->e_therm + a->e_int + b->e_int;
+    if (pool < need) return -1;
+    float rem = need;
+    float take;
+    take = a->e_therm < rem ? a->e_therm : rem; a->e_therm -= take; rem -= take;
+    take = b->e_therm < rem ? b->e_therm : rem; b->e_therm -= take; rem -= take;
+    take = a->e_int < rem ? a->e_int : rem; a->e_int -= take; rem -= take;
+    take = b->e_int < rem ? b->e_int : rem; b->e_int -= take; rem -= take;
+    (void)rem;
+    w->reaction_heat_release += heat;
+    return 0;
+}
+
 void cont_step(ContWorld *w) {
     if (!w || w->n == 0) return;
     if (ensure_scratch(w) != 0) return;
@@ -332,7 +459,7 @@ void cont_step(ContWorld *w) {
     memset(g_fx, 0, (size_t)w->n * sizeof(float));
     memset(g_fy, 0, (size_t)w->n * sizeof(float));
     memset(g_torque, 0, (size_t)w->n * sizeof(float));
-    for (uint32_t i = 0; i < w->n; i++) w->p[i].valence_used = 0;
+    for (uint32_t i = 0; i < w->n; i++) { w->p[i].valence_used = 0; w->p[i].port_used = 0; }
 
     /* 1) nucleo duro repulsivo via hash espacial (solo indice de vecinos) */
     rebuild_index(w);
@@ -341,6 +468,7 @@ void cont_step(ContWorld *w) {
     int rx = (int)(range / cw) + 1, ry = (int)(range / ch) + 1;
     if (rx > 2) rx = 2;
     if (ry > 2) ry = 2;
+    (void)rebuild_adjacency(w); /* para excluir pares ya enlazados del potencial de par */
     for (uint32_t i = 0; i < w->n; i++) {
         ContParticle *a = &w->p[i];
         int ccx = (int)(a->x / cw); if (ccx >= (int)w->ncell_x) ccx = (int)w->ncell_x - 1;
@@ -362,6 +490,29 @@ void cont_step(ContWorld *w) {
                     g_fx[i] -= dx * f; g_fy[i] -= dy * f;
                     g_fx[j] += dx * f; g_fy[j] += dy * f;
                 }
+                /* atraccion de par entre compatibles NO enlazados:
+                   U=-W*s^2, s=(rc-d)/(rc-sigma); F=-dU/dd atrae (signo verificado
+                   en tests con dos particulas). */
+                if (w->cfg.pair_depth > 0 && d2 > 1e-9f && d2 < w->cfg.bond_range * w->cfg.bond_range) {
+                    float d = sqrtf(d2);
+                    if (d > min_d && !bond_exists(w, i, j)) {
+                        float rc = w->cfg.bond_range, span = rc - min_d;
+                        if (span > 1e-6f) {
+                            float sp = (rc - d) / span;
+                            float dud = 2.0f * w->cfg.pair_depth * sp / span; /* dU/dd > 0 */
+                            float f = -dud / d; /* fuerza sobre a = -dU/dd * dx/d */
+                            g_fx[i] += dx * f; g_fy[i] += dy * f;
+                            g_fx[j] -= dx * f; g_fy[j] -= dy * f;
+                            float angp = atan2f(dy, dx);
+                            float dpa = atan2f(sinf(angp - a->theta), cosf(angp - a->theta));
+                            float dpb = atan2f(sinf((angp + (float)M_PI) - b->theta), cosf((angp + (float)M_PI) - b->theta));
+                            /* axial: enfold modulo pi (eje sin direccion) */
+                            dpa = axial_delta_90(angp - a->theta);
+                            dpb = axial_delta_90((angp + (float)M_PI) - b->theta);
+                            g_torque[i] += 0.03f * dpa; g_torque[j] += 0.03f * dpb;
+                        }
+                    }
+                }
             }
         }
     }
@@ -371,6 +522,8 @@ void cont_step(ContWorld *w) {
         bd->age++;
         ContParticle *a = &w->p[bd->a], *b = &w->p[bd->b];
         a->valence_used++; b->valence_used++;
+        a->port_used |= (uint8_t)(1u << (bd->arm_a & 3));
+        b->port_used |= (uint8_t)(1u << (bd->arm_b & 3));
         float dx = wrap_delta(b->x - a->x, W), dy = wrap_delta(b->y - a->y, H);
         float d = sqrtf(dx * dx + dy * dy);
         if (d < 1e-6f) continue;
@@ -380,8 +533,10 @@ void cont_step(ContWorld *w) {
         float ang = atan2f(dy, dx);
         float da = atan2f(sinf(ang - a->theta), cosf(ang - a->theta));
         float db = atan2f(sinf((ang + (float)M_PI) - b->theta), cosf((ang + (float)M_PI) - b->theta));
+        da = axial_delta_90(ang - a->theta);
+        db = axial_delta_90((ang + (float)M_PI) - b->theta);
         g_torque[bd->a] += 0.06f * da; g_torque[bd->b] += 0.06f * db;
-        bd->energy = 0.5f * w->cfg.bond_k * (d - w->cfg.bond_eq) * (d - w->cfg.bond_eq) - 2.0f;
+        bd->energy = bond_pot(&w->cfg, d);
     }
     /* 3) integracion semi-implicita + browniano contabilizado + amortig->calor */
     for (uint32_t i = 0; i < w->n; i++) {
@@ -418,7 +573,9 @@ void cont_step(ContWorld *w) {
         float stretch = fabsf(d - w->cfg.bond_eq) * w->cfg.bond_k;
         float thermal_drive = a->e_therm + b->e_therm;
         if (d > w->cfg.bond_range * 1.8f || stretch > w->cfg.barrier + thermal_drive) {
-            a->e_therm += 1.0f; b->e_therm += 1.0f;
+            float pu_after = pair_U(&w->cfg, a->species, b->species, d, a->radius + b->radius);
+            float heat = bond_pot(&w->cfg, d) - pu_after; /* cierre: dPot = pu_after - bond_pot */
+            (void)add_heat_pair(w, bd->a, bd->b, heat);
             w->bonds[bi] = w->bonds[w->n_bonds - 1]; w->n_bonds--;
             w->bonds_broken++;
         } else bi++;
@@ -453,26 +610,55 @@ void cont_step(ContWorld *w) {
                     float d = sqrtf(dx * dx + dy * dy);
                     float min_d = a->radius + b->radius;
                     if (d < min_d * 0.9f || d > w->cfg.bond_range) continue;
-                    float aff = cont_affinity(a->theta, b->theta, dx, dy, a->species, b->species);
+                    int pa_best = 0, pb_best = 0;
+                    float aff = port_best(a->theta, b->theta, dx, dy, a->species, b->species, &pa_best, &pb_best);
                     if (aff < 0.45f) continue;
+                    if ((a->port_used >> pa_best) & 1u) continue; /* ocupacion unica */
+                    if ((b->port_used >> pb_best) & 1u) continue;
                     float cost = w->cfg.bond_form_energy;
-                    if (a->e_int < cost * 0.5f || b->e_int < cost * 0.5f) continue;
-                    a->e_int -= cost * 0.5f; b->e_int -= cost * 0.5f;
-                    /* cierre: pozo -2.0 pasa a potencial; +2.0 de calor y -coste
-                       de interna => neto -coste, contabilizado como trabajo quimico */
-                    a->e_therm += 1.0f; b->e_therm += 1.0f;
-                    w->reaction_heat_release -= (double)cost;
+                    /* cooperativo: enlazar junto a un enlace existente libera
+                       extra desde e_int (transferencia contabilizada a calor) */
+                    float pool0 = a->e_int + b->e_int;
+                    float coop = 0;
+                    if (a->valence_used > 0 || b->valence_used > 0) {
+                        coop = w->cfg.coop_bonus;
+                        if (coop > pool0 - cost) coop = pool0 - cost > 0 ? pool0 - cost : 0;
+                    }
+                    if (pool0 < cost + coop) coop = 0;
+                    if (pool0 < cost) continue;
+                    float pu = pair_U(&w->cfg, a->species, b->species, d, min_d);
+                    float need_tot = cost + coop;
+                    float take_a = a->e_int < need_tot ? a->e_int : need_tot;
+                    float take_b = need_tot - take_a;
+                    a->e_int -= take_a; b->e_int -= take_b;
+                    /* cierre exacto: potencial -2 entra; pair_U sale (q=+2+pu).
+                       El coste sale de la interna; el calor neto es (2+pu)-cost
+                       si se incluye el coste, asi el total no cambia en esta
+                       subfase (la energia simplemente cambia de cuenta). Para
+                       no suponer solvencia termica si q<0 se cobra el deficit
+                       primero de e_therm y despues de e_int (helper). */
+                    float heat_tot = need_tot - bond_pot(&w->cfg, d) + pu;
+                    if (add_heat_pair(w, i, j, heat_tot) != 0) {
+                        a->e_int += take_a; b->e_int += take_b;
+                        continue;
+                    }
                     ContBond nb; memset(&nb, 0, sizeof nb);
                     nb.a = i; nb.b = j; nb.kind = (uint8_t)(a->species * 4 + b->species);
+                    nb.arm_a = (uint8_t)pa_best; nb.arm_b = (uint8_t)pb_best;
                     nb.energy = -2.0f;
-                    if (append_bond(w, &nb) == 0) { a->valence_used++; b->valence_used++; w->bonds_formed++; (void)rebuild_adjacency(w); }
+                    if (append_bond(w, &nb) == 0) { a->valence_used++; b->valence_used++;
+                        a->port_used |= (uint8_t)(1u << pa_best); b->port_used |= (uint8_t)(1u << pb_best);
+                        w->bonds_formed++; (void)rebuild_adjacency(w); }
                 }
             }
         }
     }
     /* 6) reacciones locales: A+B (enlazados) -> C+D. Masa 1000+1500=1200+1300.
-     * Activacion 0.8 de interna; exotermico 1.2 a calor; identidad del enlace
-     * (pozo -2) se devuelve a calor al romperse. Balance neto contabilizado. */
+     * Activacion 0.8 desde e_int (sin clamp: si no alcanza, no hay reaccion).
+     * Al cambiar la masa de cada particula se conserva su momento p=mv
+     * (v' = v*m/m'), y la diferencia de KE va a calor via helper (puede ser
+     * endotermica: helper cobra e_therm y, si falta, e_int; si el deposito no
+     * alcanza, la reaccion NO ocurre). El pozo del enlace roto vuelve a calor. */
     if (w->cfg.reactions_on) {
         for (uint32_t bi = 0; bi < w->n_bonds; bi++) {
             uint32_t ia = w->bonds[bi].a, ib = w->bonds[bi].b;
@@ -483,18 +669,34 @@ void cont_step(ContWorld *w) {
             ContParticle *pa = &w->p[ia], *pb = &w->p[ib];
             float need = 0.8f;
             if (pa->e_int + pb->e_int < need) continue;
-            pa->e_int -= need * 0.5f; pb->e_int -= need * 0.5f;
-            pa->species = 2; pb->species = 3;
-            pa->mass = species_mass_f(2); pb->mass = species_mass_f(3);
-            pa->radius = cont_species_radius(2); pb->radius = cont_species_radius(3);
-            pa->charge = 2; pb->charge = 0;
-            pa->e_therm += 0.6f; pb->e_therm += 0.6f;
-            w->reaction_heat_release += 1.2;
+            float dxb = wrap_delta(pb->x - pa->x, W), dyb = wrap_delta(pb->y - pa->y, H);
+            float db = sqrtf(dxb * dxb + dyb * dyb);
+            uint8_t orig_a = pa->species, orig_b = pb->species;
+            /* identidad: el extremo A -> C (masa 1.2), el extremo B -> D (1.3) */
+            float ma_new = (orig_a == 0) ? species_mass_f(2) : species_mass_f(3);
+            float mb_new = (orig_b == 0) ? species_mass_f(2) : species_mass_f(3);
+            double ke_old = 0.5 * pa->mass * ((double)pa->vx * pa->vx + (double)pa->vy * pa->vy)
+                          + 0.5 * pb->mass * ((double)pb->vx * pb->vx + (double)pb->vy * pb->vy);
+            double ke_new = 0.5 * ((double)pa->vx * pa->vx + (double)pa->vy * pa->vy) * (double)pa->mass * (double)pa->mass / (double)ma_new
+                          + 0.5 * ((double)pb->vx * pb->vx + (double)pb->vy * pb->vy) * (double)pb->mass * (double)pb->mass / (double)mb_new;
+            /* cierre: dKE + dPot(-bond_pot) + dInt(-need) + heat = 0 */
+            float heat_tot = (float)((ke_old - ke_new) + bond_pot(&w->cfg, db) + (double)need);
+            float take_a = pa->e_int < need ? pa->e_int : need;
+            float take_b = need - take_a;
+            pa->e_int -= take_a; pb->e_int -= take_b;
+            if (add_heat_pair(w, ia, ib, heat_tot) != 0) {
+                pa->e_int += take_a; pb->e_int += take_b;
+                continue;
+            }
+            pa->vx = pa->vx * pa->mass / ma_new; pa->vy = pa->vy * pa->mass / ma_new;
+            pb->vx = pb->vx * pb->mass / mb_new; pb->vy = pb->vy * pb->mass / mb_new;
+            pa->species = (orig_a == 0) ? 2 : 3; pb->species = (orig_b == 0) ? 2 : 3;
+            pa->mass = ma_new; pb->mass = mb_new;
+            pa->radius = cont_species_radius(pa->species); pb->radius = cont_species_radius(pb->species);
+            pa->charge = (pa->species == 2) ? 2 : 0; pb->charge = (pb->species == 2) ? 2 : 0;
             w->reactions_total++;
             w->bonds[bi] = w->bonds[w->n_bonds - 1]; w->n_bonds--; bi--;
             w->bonds_broken++;
-            /* pozo del enlace roto vuelve como calor (cierre de balance) */
-            pa->e_therm += 1.0f; pb->e_therm += 1.0f;
         }
     }
     w->step++;

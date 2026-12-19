@@ -96,6 +96,16 @@ static void test_reaction_mass_balance(void) {
     for (int i = 0; i < 400; i++) cont_step(w);
     ContAudit a; cont_audit(w, &a);
     CHECK(a.mass_total == a0.mass_total, "masa tras reacciones (A+B=C+D en masa)");
+    /* Experimento DISENADO de templado: cadena + monomeros laterales junto a
+     * puertos libres deben acoplarse (largest>>16). No es replicacion: es
+     * crecimiento pasivo sobre una plantilla sembrada a mano. */
+    CHECK(a.largest_cluster >= 20, "templado disenado: largest>=20 (crecimiento pasivo, no replicacion)");
+    for (uint32_t i = 0; i < w->n; i++) {
+        CHECK(w->p[i].valence_used <= CONT_PORTS, "puertos: valencia por paso <= CONT_PORTS");
+        uint8_t m = w->p[i].port_used, cnt = 0;
+        while (m) { cnt += (uint8_t)(m & 1u); m >>= 1; }
+        CHECK(cnt == w->p[i].valence_used, "puertos: mascara de ocupacion unica coherente");
+    }
     printf("seeded reactions=%u bonds=%u clusters=%u largest=%u C=%llu D=%llu\n",
            a.n_reactions, a.n_bonds, a.n_clusters, a.largest_cluster,
            (unsigned long long)a.counts[2], (unsigned long long)a.counts[3]);

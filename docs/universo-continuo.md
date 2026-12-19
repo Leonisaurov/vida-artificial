@@ -50,3 +50,38 @@ python3 experiments/cont_phase25.py
 python3 benchmarks/cont_bench.py
 ```
 Guardado `CT25` verificado por checksum de cabecera. `cont-ui`: espacio pausa, `.` paso, `+/−` velocidad, rueda zoom, arrastrar desplaza, clic inspecciona, `D` detalles opcionales, `H` ayuda, `S/L` guarda/carga, `R` reinicia.
+
+## 5. Revisión de leyes (puertos direccionales, continua fase 25)
+
+Diagnóstico previo: la afinidad axial exigía que el eje completo apuntara a la
+pareja; ocupado un enlace, no quedaban huecos de templado y el sembrado
+espaciado > `bond_range` no enlazaba. Revisión mínima justificada por ese
+diagnóstico, sin nuevas especies ni copia programada:
+
+- **4 puertos por partícula** (`CONT_PORTS`, cada 90° desde `theta`), con
+  ocupación única por máscara `port_used`: un puerto solo puede tomar un
+  enlace a la vez, pero los puertos laterales quedan libres en una cadena.
+- **Potencial de par** entre compatibles no enlazados (`pair_depth`,
+  `U=-W·s²`), incluido en fuerzas y en `cont_audit`; torque axial módulo π/2.
+- **Bono cooperativo** (`coop_bonus`): formar junto a un enlace existente
+  libera energía extra desde `e_int`, contabilizada como calor.
+- Cierre exacto de formación/ruptura/reacción (incluido rescambio de momento
+  `p=mv` al cambiar masa/especie e identidad A→C, B→D).
+
+### Experimento de templado (diseñado, no emergente)
+
+El sembrado coloca monómeros complementarios junto a los puertos laterales
+libres de una cadena A–B a `bond_eq` con `theta=0`. Es un **control diseñado**:
+los monómeros llegan colocados a mano. Si se acoplan, eso demuestra que las
+leyes permiten crecimiento lateral sobre una plantilla, no autorreplicación.
+
+Resultados medidos (semillas 1,2,3,7,42,99; 3000 pasos): `largest_cluster`
+27–28 (30 sin reacciones), masa conservada en todas las corridas. Sin
+reacciones el crecimiento es mayor (largest 30) porque la reacción rompe
+enlaces A–B y consume la plantilla: las reacciones deben seguir separadas de
+cualquier afirmación de crecimiento. En disperso (300 partículas) los
+clusters crecen lentamente sin templado (largest 9 a 12000 pasos); no hay
+copia, herencia ni mutación declaradas. La deriva energética por partícula
+es ~0,03 en disperso 600 pasos y ~0,28 en sembrado templado; se reporta,
+no se corrige, y es mayor donde hay más formación cooperativa (cautela
+numérica documentada, no éxito oculto).

@@ -13,7 +13,8 @@ enum {
     CONT_SPECIES = 4,          /* 0=A 1=B 2=C 3=D (reactivos/productos) */
     CONT_MAX_PARTICLES = 200000,
     CONT_MAX_BONDS = 400000,
-    CONT_MAX_VALENCE = 4
+    CONT_MAX_VALENCE = 4,
+    CONT_PORTS = 4             /* puertos direccionales por particula (cada 90 deg desde theta) */
 };
 
 /* Enlace reversible entre dos particulas por afinidad direccional. */
@@ -38,6 +39,7 @@ typedef struct {
     uint8_t species;    /* 0..3 */
     uint8_t charge;     /* carga quimica -2..2 codificada; afinidad coulomb simplificada */
     uint16_t valence_used;
+    uint8_t port_used;         /* mascara de puertos ocupados (1 bit/puerto, ocupacion unica) */
     uint32_t id;        /* id estable para trazabilidad (nunca reutilizado) */
 } ContParticle; /* 44->48B aprox */
 
@@ -54,6 +56,8 @@ typedef struct {
     float reaction_rate;     /* probabilidad/paso de reaccion catalitica en contacto */
     float bond_form_energy;  /* coste interno al formar enlace (reserva) */
     float barrier;           /* barrera termica para romper enlace (activa termicamente) */
+    float coop_bonus;          /* calor extra desde e_int al enlazar junto a un enlace existente (cooperativo) */
+    float pair_depth;        /* profundidad W del potencial de atraccion entre compatibles no enlazados (0 = desactivado) */
     uint8_t reactions_on;    /* A+B -> C+D catalizada localmente */
     uint8_t bonds_on;
 } ContConfig;
@@ -121,7 +125,8 @@ int cont_load(ContWorld *w, const char *path);
 /* Masa por especie (unidades enteras): A=1000,B=1500,C=1200,D=1300 (A+B=C+D? no: se conserva masa total via reaccion balanceada) */
 uint32_t cont_species_mass_milli(uint8_t species);
 float cont_species_radius(uint8_t species);
-/* Afinidad direccional: brazos en theta; compatibilidad en [0,1]. */
+/* Afinidad por PUERTOS: 4 puertos a theta+k*90deg; mejor par puerto-puerto frente a frente;
+ * compatibilidad de la tabla de especies; devuelve [0,1] (0 = incompatible). */
 float cont_affinity(float theta_a, float theta_b, float dx, float dy, uint8_t sp_a, uint8_t sp_b);
 
 #endif

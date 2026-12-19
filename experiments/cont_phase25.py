@@ -2,7 +2,8 @@
 """Experimentos reproducibles del universo continuo (fase 25).
 
 Separa EXPLICITAMENTE:
-- sembrado: estructura inicial disenada (anillo + parejas). NO emergente.
+- sembrado: cadena disenada + monomeros laterales junto a puertos libres.
+  Crecimiento pasivo DISENADO sobre plantilla; NO es replicacion emergente.
 - disperso: todo comienza disperso, sin estructuras.
 
 Mide: conservacion de masa, deriva energetica NO corregida, enlaces formados/
@@ -37,10 +38,15 @@ def main():
         cases.append((f"dispersed_nobonds_s{seed}", ["--scenario", "dispersed", "--particles", "300",
                                                     "--steps", "600", "--seed", str(seed), "--check",
                                                     "--no-bonds", "--no-reactions"]))
-    # sembrado (control disenado, separado del disperso)
-    for seed in (1, 7):
-        cases.append((f"seeded_s{seed}", ["--scenario", "seeded", "--steps", "600",
+    # sembrado/templado disenado (control separado del disperso; NO replicacion)
+    for seed in (1, 7, 42):
+        cases.append((f"seeded_s{seed}", ["--scenario", "seeded", "--steps", "3000",
                                           "--seed", str(seed), "--check"]))
+        cases.append((f"seeded_noreact_s{seed}", ["--scenario", "seeded", "--steps", "3000",
+                                                  "--seed", str(seed), "--check", "--no-reactions"]))
+    # persistencia larga dispersa (crecimiento de clusters sin templado)
+    cases.append(("dispersed_long_s7", ["--scenario", "dispersed", "--particles", "300",
+                                        "--steps", "12000", "--seed", "7", "--check"]))
     # estabilidad dt: mismo escenario, dt y dt/2 (doble de pasos para igual tiempo fisico)
     cases.append(("dt_base_s7", ["--scenario", "dispersed", "--particles", "200", "--steps", "400",
                                  "--seed", "7", "--check", "--dt", "0.016"]))
@@ -78,7 +84,7 @@ def main():
               f"largest={d.get('largest')} drift/p={d.get('drift_per_particle')}")
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields)
+        w = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
         w.writeheader(); w.writerows(rows)
     print(f"OK -> {OUT} ({len(rows)} filas)")
 

@@ -10,7 +10,7 @@ La **química extendida** añade un isómero trivalente `D` (A + B junto a un en
 
 ## Universo continuo (fase 25, motor nuevo y separado)
 
-Además de las fases 1–24, ahora existe un **universo fisicoquímico continuo** independiente (`cont-sim`/`cont-ui`): partículas libres en espacio 2D continuo (sin cuadrícula), con movimiento, colisiones, rotación, enlaces reversibles por afinidades direccionales, energía interna/térmica y reacciones locales. Los motores anteriores se conservan intactos. Detalle, distinción entre reglas explícitas y fenómenos emergentes (sin declarar vida ni replicación), experimentos y benchmarks reproducibles en [docs/universo-continuo.md](docs/universo-continuo.md).
+Además de las fases 1–24, ahora existe un **universo fisicoquímico continuo** independiente (`cont-sim`/`cont-ui`): partículas libres en espacio 2D continuo (sin cuadrícula), con movimiento, colisiones, rotación, enlaces reversibles por afinidades direccionales con **4 puertos de ocupación única**, potencial de par entre compatibles, energía interna/térmica y reacciones locales. El escenario sembrado es un **control diseñado de templado lateral** (monómeros junto a puertos libres; largest 27–30 a 3000 pasos), no replicación emergente. Los motores anteriores se conservan intactos. Detalle, distinción entre reglas explícitas y fenómenos emergentes (sin declarar vida ni replicación), experimentos y benchmarks reproducibles en [docs/universo-continuo.md](docs/universo-continuo.md).
 
 ```sh
 ./build-linux/cont-sim --particles 300 --steps 600 --seed 7 --check
