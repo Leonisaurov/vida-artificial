@@ -585,3 +585,121 @@ La pestaña **Estructura** se validó en Xvfb aislado con renderizador software 
 ### Rendimiento tras el seguimiento
 
 Se ejecutó `python3 benchmarks/run.py --binary build/life-sim --output /tmp/opencode/bench_new.csv --steps 100 --repeats 3`: los 9 hashes (tamaños 64/256/512 × densidades 100/450/900 permille) coinciden exactamente con `benchmarks/results/reference.csv`. En esta máquina compartida el rendimiento observado fue ~4467/2355/3151 pasos/s para 64×64, ~246/202/226 para 256×256 y ~91/76/80 para 512×512, con RSS pico entre 4,6 y 6,7 MiB; son cifras orientativas de esta corrida (las de referencia en `reference.csv` se conservan). El tracker solo se activa explícitamente y no participa en los benchmarks por defecto.
+
+## Experimentos integrados, energía indirecta y seguimiento observacional (fase 16)
+
+Esta fase amplía los controles estrechos anteriores (24×24 con transporte, difusión y reacciones desactivados) con mundos donde esos mecanismos están activos. No se añadió ninguna fase nueva al motor: primero se miden los mecanismos existentes, se compara el prototipo probabilístico y se conserva evidencia negativa antes de decidir. Todos los lotes usan `--check`, conservación global, identidad de carga, energía útil ajustada no creciente y ausencia de `R`/nacimientos; no se usa copia estructural.
+
+### Matriz progresiva integrada (`experiments/integrated_matrix.py`)
+
+Diez condiciones construidas sobre la base activa (transporte, difusión, reacciones y enlaces) más `active_legacy`, en 24×24, 48×48 y 96×96. El cribado usó semillas 1–3 (24/48) y 1–2 (96); las condiciones que superaron en al menos un tamaño cualquier mediana de sitios enlazados, diversidad de firmas, eventos estructurales, rewires, carga transportada o movimientos pagados frente a `active_legacy` se confirmaron con semillas independientes 11–15 (24), 11–14 (48) y 11–13 (96). Se confirmaron las 11 condiciones (220 corridas: 88 de cribado y 132 de confirmación); esto es una selección amplia de cribado, no una jerarquía de rendimiento.
+
+```sh
+python3 experiments/integrated_matrix.py --binary build-linux/life-sim \
+  --output experiments/results/integrated_matrix.csv \
+  --summary experiments/results/integrated_matrix_summary.csv \
+  --perf-output experiments/results/integrated_matrix_performance.csv \
+  --tracker-output experiments/results/integrated_matrix_tracker.csv \
+  --sizes 24 48 96 --steps 120 --perf-steps 120 \
+  --tracker-size 96 --tracker-steps 120
+```
+
+Medianas de confirmación a 96×96 (3 semillas; 24/48 en el CSV):
+
+| Condición | Sitios enlaz. fin (máx.) | Firmas | Eventos estr. | Rewires | Carga transp. | Movs. pagados | Suministro / sumidero |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `active_legacy` | 1516 (1516) | 16 | 0 | 0 | 0 | 0 | 0 / 0 |
+| `active_extended` | 1123 (1123) | 24 | 0 | 0 | 0 | 0 | 0 / 0 |
+| `active_carried` | 1085 (1085) | 25 | 0 | 0 | 542 | 0 | 0 / 0 |
+| `active_structural_chem` | 1032 (1036) | 26 | 646 | 0 | 0 | 0 | 0 / 0 |
+| `active_bond_props` | 1028 (1028) | 27 | 0 | 0 | 0 | 0 | 0 / 0 |
+| `active_bond_accounting` | 1022 (1022) | 27 | 526 | 0 | 0 | 0 | 0 / 0 |
+| `active_accounting_reorganize` | 1060 (1060) | 28 | 533 | 182 | 0 | 0 | 0 / 0 |
+| `active_accounting_compartments` | 1033 (1033) | 28 | 559 | 0 | 0 | 0 | 0 / 0 |
+| `active_accounting_gradient` | 1060 (1060) | 31 | 555 | 0 | 0 | 0 | 120 / 63 |
+| `active_accounting_collective` | 1005 (1005) | 26 | 538 | 0 | 0 | 0 | 0 / 0 |
+| `active_integrated_all` | 1005 (1005) | 27 | 565 | 197 | 2378 | 2 | 116 / 63 |
+
+Conservación, identidad de carga, energía útil ajustada no creciente, partición de regiones y contabilidad de suministro pasaron en 220/220 corridas; 0/220 produjeron `R` o nacimientos. Las condiciones con suma de mecanismos muestran más diversidad de firmas y actividad estructural que `active_legacy` (16 → 24–31 firmas), pero **menos sitios enlazados** (1516 → ~1005–1123): no se interpreta como mejora funcional. El movimiento colectivo es una fase diseñada explícitamente (`designed_collective` en el CSV), no emergencia. La bandera `sustained_bonded_growth` fue 220/220 porque la muestra inicial (tick 0) aún no tiene enlaces y los enlaces se forman después; `transient_bonded_growth` fue 0/220, así que el indicador no demuestra crecimiento sostenido ni automantenimiento y debe leerse junto al estado inicial. En `active_integrated_all` aparecen rewires, carga transportada y movimientos pagados, pero las regiones interiores observadas siguen siendo 0 (mediana) en 96×96: los compartimentos no producen compartimentación global observable en este horizonte.
+
+Perfilado (`--profile`, 96×96, 120 pasos, semilla 42; `integrated_matrix_performance.csv`): `active_legacy` 0,066 s (1805 pasos/s), `active_structural_chem` 0,061 s, `active_bond_accounting` 0,072 s, `active_integrated_all` 0,084 s (1424 pasos/s); RSS pico ~4,7–4,9 MiB; heap del mundo idéntico (129 024 bytes). El tracker en 96×96 añadió ~0,012 s de motor (0,082 → 0,097 s) y elevó el RSS de ~4720 a ~5012 KiB, con hash final idéntico (`hash_equal=1`). Son mediciones de una máquina compartida y una sola semilla; no son comparaciones de rendimiento finas.
+
+### Captura indirecta de energía mediada por materia libre (`experiments/indirect_energy.py`)
+
+Mundo cerrado de 48×48 (también 24×24 y 96×96), densidad 250, calor 8, mutación 25, 240 pasos, química estructural con contabilidad exacta, transporte/difusión/reacciones activos y reservorio espacial finito de **200 unidades agotado en todas las corridas con suministro**. Cinco condiciones × 5 semillas × 3 tamaños = 75 corridas: `no_supply` (reservorio 0), `direct_all` (suministro en todo el mundo + `--carried`), `direct_all_uncarried` (control sin transporte de carga), `distant_left` (suministro solo en la mitad izquierda, sin `--carried`) y `mediated_left` (mitad izquierda + `--carried`, para que la carga viaje con materia libre). Comparación con agrupamiento aleatorio equivalente: por cada instantánea se sortean grupos disjuntos del mismo número y tamaños que los grupos enlazados, sobre los mismos sitios ocupados (16 repeticiones deterministas por semilla/instantánea).
+
+```sh
+python3 experiments/indirect_energy.py --binary build-linux/life-sim \
+  --output experiments/results/indirect_energy.csv \
+  --summary experiments/results/indirect_energy_summary.csv \
+  --sizes 24 48 96 --seeds 1 2 3 4 5 --steps 240 --every 40 --random-repeats 16
+```
+
+Medianas (5 semillas) a 48×48; el CSV conserva 24/96:
+
+| Condición | Suministrado | Carga total final | Carga en grupos | Mediana aleatoria | Exceso medio grupos−aleatorio | Deriva carga derecha | Unidades de carga transportadas | Grupos | Eventos estr. |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `no_supply` | 0 | 0 | 0 | 0 | −0,07 | 0 | 151 | 110 | 256 |
+| `direct_all` | 200 | 2 | 1 | 1 | −0,93 | +1 | 5209 | 110 | 326 |
+| `direct_all_uncarried` | 200 | 6 | 0 | 1 | +1,93 | +3 | 0 | 106 | 299 |
+| `distant_left` | 200 | 7 | 0 | 1 | +2,07 | +1 | 0 | 106 | 288 |
+| `mediated_left` | 200 | 2 | 1 | 1 | −1,43 | +1 | 5625 | 114 | 329 |
+
+Lectura honesta: el oráculo de agrupamiento aleatorio no favorece de forma sistemática a los grupos enlazados; el exceso es negativo o pequeño y cambia de signo entre tamaños (24: `direct_all` −2,64, `mediated_left` −0,71; 96: −0,29 y −2,14). Aunque `--carried` mueve miles de unidades de carga con materia libre (y el suministro dirigido agota las 200 unidades en 60/60 corridas con presupuesto), la carga final total y la capturada en grupos enlazados son pequeñas (0–11 unidades) y no muestran ventaja robusta de la mediación por materia libre frente a los controles equivalente-aleatorio o sin transporte. No hay conversión calor→carga: `heat_to_internal=0`, energía útil ajustada no creciente, conservación global, masa y átomos A/B conservados, e identidad de carga en 75/75 corridas. La carga transportada se dispersa, se comparte o se gasta; no demuestra captura eficiente ni adaptación.
+
+### Prototipo de cinética probabilística dependiente de contexto (`experiments/prototype_probabilistic_kinetics.py`)
+
+Prototipo abstracto independiente del motor que conserva `prototype_context_chem.py` como referencia. Se añade una sola variante `prob_context_accounted`: tabla compacta de probabilidades de aceptación por operación (incorporación/liberación/transmutación), clase de composición de vecinos enlazados (A/B, C/D, mixta, ninguno), estado de carga (con/sin) y penalización por coordinación (baja/media/alta), con probabilidad mínima del 5 % para mantener actividad basal; el reparto de carga también usa una tabla compacta de probabilidad por peso de enlace y gradiente (umbral conservado). No hay sistema genético, intérprete de comportamiento ni código específico por organismo, y no se reintrodujo la compuerta catalítica que suprimía transmutaciones. Cada operación mantiene la contabilidad exacta de la fase 15 y se audita energía total, valencia, compatibilidad y simetría de enlaces cada paso.
+
+```sh
+python3 experiments/prototype_probabilistic_kinetics.py \
+  --output experiments/results/prototype_probabilistic_kinetics.csv \
+  --summary experiments/results/prototype_probabilistic_kinetics_summary.csv \
+  --seeds 1 2 3 4 5 6 7 8 9 10 --steps 600 --density 400
+```
+
+Mediana de 10 semillas (600 pasos, 10×10, densidad 400):
+
+| Variante | Aceptadas no-reparto | Inc./lib./trans. | Repartos | Rechazos contextuales | Basal | Violaciones cons./val./incompat. |
+|---|---:|---|---:|---:|---:|---:|
+| `uniform` | 51,5 | 2,0 / 1,5 / 45,5 | 0 | — | sí | 0 / 0 / 0 |
+| `props_hard_share` | 19,5 | 4,5 / 3,5 / 6,0 | 5,5 | — | no | 0 / 0 / 0 |
+| `accounted_share` | 56,0 | 4,5 / 3,5 / 45,5 | 5,5 | — | sí | 0 / 0 / 0 |
+| `catalyzed_accounted_share` | 3,5 | 2,0 / 1,5 / 0,0 | 4,5 | — | no | 0 / 0 / 0 |
+| `accounted_weighted_share` | 57,0 | 6,0 / 5,5 / 44,0 | 380 | — | sí | 0 / 0 / 0 |
+| `prob_context_accounted` | 42,5 | 4,0 / 4,0 / 35,5 | 234 | 68 (suma) | sí | 0 / 0 / 0 |
+
+La variante probabilística conserva actividad basal y las tres operaciones (incorporación, liberación y transmutación), con menos aceptaciones que `accounted_share` (56 → 42,5) y más repartos de carga (5,5 → 234) gracias a la tabla de gradiente; no hay violaciones de conservación, valencia ni compatibilidad en 60/60 corridas. La diversidad estructural final sigue siendo 1 grupo/1 firma en todas las variantes porque este prototipo parte de una única cadena sembrada y no incluye formación de enlaces: no se afirma ventaja de diversidad estructural. La comparación no justifica añadir una fase probabilística al motor; se conserva como referencia reproducible y las reglas actuales de la fase 15 permanecen sin cambios.
+
+### Seguimiento observacional de estructuras formadas y sembradas (`experiments/observational_followup.py`)
+
+30 corridas (6 condiciones × 5 semillas) en 48×48, 240 pasos, muestreo cada 20 pasos, con transporte/difusión/reacciones activos, contabilidad exacta, reorganización, gradiente espacial izquierda→sumidero derecha y reservorio finito de 120 (o 0 en las condiciones sin suministro). La mitad son mundos dispersos (sin estructura sembrada; todas las agrupaciones son espontáneas por definición) y la otra mitad parten de una cadena de 7 sitios. El análisis de instantáneas es de solo lectura: agrupa componentes enlazados, los empareja entre muestras por solapamiento de sitios y separa la línea sembrada (la agrupación inicial de 7 sitios y sus fragmentos por solapamiento) de las formaciones espontáneas nuevas (sin solapamiento previo). El tracker del motor solo se activa en las condiciones sembradas; cada corrida sembrada se ejecuta también sin `--track-csv` y se exige hash final y número de muestras idénticos.
+
+```sh
+python3 experiments/observational_followup.py --binary build-linux/life-sim \
+  --output experiments/results/observational_followup.csv \
+  --summary experiments/results/observational_followup_summary.csv \
+  --seeds 1 2 3 4 5 --size 48 --steps 240 --every 20
+```
+
+Medianas de 5 semillas salvo los recuentos de banderas (n/5):
+
+| Condición | Grupos finales | Grupos línea sembrada | Grupos espontáneos | Persist./formados/desaparecidos (totales de corrida) | Fragmentaciones | Cambios compos./topol. | Recambio de sitios | Familia tracker | Fractura / recupera / mant. por flujo | Hash igual |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---|---:|
+| `dispersed_integrated` | 113 | 0 | 113 | 1009 / 203 / 123 | 27 | 401 / 401 | 6664 | — | 5 / 0 / 0 | N/A |
+| `dispersed_no_supply` | 106 | 0 | 106 | 963 / 196 / 117 | 24 | 356 / 358 | 6550 | — | 5 / 0 / 0 | N/A |
+| `seeded_integrated` | 110 | 3 | 105 | 981 / 198 / 118 | 19 | 385 / 385 | 6705 | 10 | 5 / 0 / 0 | 5/5 |
+| `seeded_no_supply` | 106 | 3 | 103 | 1040 / 197 / 119 | 29 | 392 / 396 | 6505 | 7 | 5 / 0 / 0 | 5/5 |
+| `seeded_integrated_disturbed` | 109 | 2 | 107 | 992 / 208 / 123 | 22 | 372 / 372 | 6726 | 4 | 5 / 5 / 3 | 5/5 |
+| `seeded_no_supply_disturbed` | 106 | 2 | 103 | 1028 / 202 / 123 | 23 | 368 / 369 | 6542 | 7 | 5 / 4 / 0 | 5/5 |
+
+Lectura honesta: en mundos activos no se observa estabilidad pasiva (0/30), sino formación, desaparición, fragmentación, fusión y recambio de composición/topología en todas las condiciones; la mayoría de los grupos finales son formaciones espontáneas (103–113) y solo una minoría procede de la línea sembrada (2–3 grupos al final, que pueden ser fragmentos). El seguimiento del tracker (solo lectura, 20/20 hashes idénticos) muestra que la familia sembrada puede sobrevivir como fragmentos aunque la raíz original se pierda; la familia final mediana es 10 (integrada), 7 (sin suministro), 4 (integrada perturbada) y 7 (sin suministro perturbada). Tras la perturbación, la recuperación parcial (sitios enlazados finales > mínimo posterior) ocurre 5/5 con suministro y 4/5 sin suministro; el criterio emparejado exploratorio de mantenimiento dependiente del flujo de energía se cumple en 3/5 semillas (diferencia mediana de sitios enlazados +9 frente a la misma semilla sin suministro, pero la familia mediana emparejada es 0 y en 2/5 el suministro rinde menos): resultado mixto, no evidencia de mantenimiento autónomo. Los criterios de conservación global, masa/átomos por instantánea y energía útil ajustada no creciente pasaron en 30/30 corridas; 0/30 produjeron `R` o nacimientos. Las métricas de persistencia dependen de coincidencia por solapamiento y no identifican replicación; los fragmentos y las formaciones independientes se cuentan por separado y nunca como descendencia reproductiva.
+
+### Límites de la fase 16
+
+- Los lotes usan 5 semillas por condición (10 en el prototipo), horizontes cortos (120–240 pasos) y tamaños 24/48/96 como cribado progresivo; las medianas son descriptivas y no establecen ventajas generales.
+- El indicador de crecimiento sostenido de la matriz integrada parte de un tick 0 sin enlaces y por eso se cumple trivialmente; debe interpretarse como formación de enlaces, no como crecimiento sostenido ni mantenimiento. No hubo crecimiento transitorio en 0/220 corridas.
+- La captura indirecta de energía da resultados negativos o mixtos: no hay ventaja consistente de la carga mediada por materia libre ni de la carga en grupos enlazados frente a agrupamientos aleatorios equivalentes; la energía útil no se crea y no hay ruta calor→carga.
+- El prototipo probabilístico conserva actividad basal y contabilidad exacta, pero no mejora la diversidad estructural observada (un único grupo/firma) y no se incorporó al motor; las reglas de la fase 15 siguen siendo la referencia.
+- El seguimiento observacional usa emparejamiento por solapamiento de sitios y una marca de línea sembrada por semilla; la familia del tracker y los grupos de la línea pueden fragmentarse, y ninguno de los dos se interpreta como organismo ni como replicación. Los compartimentos no mostraron regiones interiores en la mediana de 96×96 en la matriz integrada.
+- No se añadieron fases ni se modificó el formato de guardado; los 9 hashes de referencia deben permanecer idénticos.
