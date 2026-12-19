@@ -732,6 +732,55 @@ typedef struct {
     int32_t disturb_bonded_before, disturb_bonded_immediate,
             disturb_groups_before, disturb_groups_immediate;
 } TestStateV1;
+/* Phase-19 v2 on-disk layouts for compatibility testing. */
+typedef struct {
+    int width, height;
+    bool arms, affinity, arm_valence, potential, chemistry, transport, thermal,
+         group_move, structural_dynamics, supply, sink;
+    uint32_t barrier_form, barrier_break;
+    uint64_t reservoir;
+    uint32_t supply_rate, supply_period, sink_rate, sink_period;
+    uint32_t form_rate, break_rate, rotate_rate, move_rate, group_rate;
+    uint32_t chem_rate, share_rate, diffuse_rate, supply_tries;
+    uint32_t exchange_zone;
+    bool supply_free_only, supply_excite, step_audit;
+    uint32_t active_cost;
+    uint64_t seed;
+} TestConfigV2;
+typedef struct {
+    uint64_t bond_form, bond_break, form_rej_incompat, form_rej_barrier,
+             form_rej_heat, break_rej_barrier, break_rej_heat;
+    uint64_t rotations, moves, group_moves, group_move_rejected;
+    uint64_t chem_incorporate, chem_release, chem_exchange;
+    uint64_t chem_rej, chem_heat_rejected;
+    uint64_t charge_shared_units, heat_diffused_units;
+    uint64_t charge_supplied, supply_rejected_zone, supply_rejected_ineligible,
+             supply_rejected_bonded, supply_rejected_full,
+             supply_rejected_empty_reservoir, supply_attempts;
+    uint64_t charge_spent_bonds, charge_spent_chem, charge_spent_move;
+    uint64_t charge_to_heat, heat_sink_units;
+    uint64_t charge_from_chem, charge_to_chem;
+    uint64_t excitation_supplied, excitation_energy;
+    uint64_t chem_relax, chem_transfer, chem_free_reaction, chem_catalyzed;
+    uint64_t chem_reorient, chem_pivot, chem_orient, chem_excite_charge;
+    uint64_t chem_rej_incompat, chem_rej_energy, chem_rej_bonds;
+    uint64_t bond_heat_released, bond_heat_absorbed;
+    uint64_t events_total;
+} TestCountersV2;
+typedef struct {
+    uint64_t tick, rng, reservoir_initial, reservoir, supplied, sink_out;
+    uint64_t supply_done, sink_done, initial_charge, moves, rotations,
+             group_moves;
+    int64_t initial_total;
+    uint64_t groups_sum, samples, active_frames, turnover_sum,
+             first_bonded_sites, first_still_bonded, max_charge_in_groups,
+             sum_charge_in_groups, frames_group_charge;
+    int64_t disturbance_out;
+    uint64_t charge_disturbed, disturbance_sites;
+    uint64_t initial_atom_a, initial_atom_b, atom_a_disturbed, atom_b_disturbed;
+    int32_t disturb_bonded_before, disturb_bonded_immediate,
+            disturb_groups_before, disturb_groups_immediate;
+} TestStateV2;
 static void v1_write(FILE *f, uint64_t *h, const void *p, size_t n) {
     const unsigned char *b = (const unsigned char *)p;
     for (size_t i = 0; i < n; ++i)
@@ -793,6 +842,375 @@ static void test_alt18_v1_compatibility(void) {
     }
     alt_world_free(&w);
     remove(path);
+}
+
+static void test_alt18_v2_compatibility(void) {
+    char path[96];
+    snprintf(path, sizeof path, "/tmp/alt_v2_%ld.alt", (long)getpid());
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL, "crear fixture v2");
+    if (!f) return;
+    TestConfigV2 cv;
+    TestCountersV2 kv;
+    TestStateV2 sv;
+    AltSite sites[64];
+    unsigned char bonded[64], first[64];
+    memset(&cv, 0, sizeof cv); memset(&kv, 0, sizeof kv);
+    memset(&sv, 0, sizeof sv); memset(sites, 0, sizeof sites);
+    memset(bonded, 0, sizeof bonded); memset(first, 0, sizeof first);
+    cv.width = cv.height = 8; cv.arms = true; cv.affinity = true;
+    cv.arm_valence = true; cv.potential = false; cv.chemistry = true;
+    cv.transport = true; cv.thermal = true; cv.group_move = false;
+    cv.structural_dynamics = true; cv.supply = false; cv.sink = false;
+    cv.barrier_form = 0; cv.barrier_break = 0;
+    cv.form_rate = 10; cv.break_rate = 6; cv.rotate_rate = 20;
+    cv.move_rate = 15; cv.group_rate = 2; cv.chem_rate = 10;
+    cv.share_rate = 20; cv.diffuse_rate = 20; cv.supply_tries = 1;
+    cv.supply_free_only = true; cv.supply_excite = false;
+    cv.step_audit = true; cv.active_cost = 2; cv.seed = 5;
+    sv.tick = 5; sv.rng = 12345; sv.initial_charge = 1;
+    sv.initial_total = 7; /* A internal 3 + heat 3 + charge 1 */
+    sv.initial_atom_a = 1;
+    sites[2 * 8 + 2] = (AltSite){.heat = 3, .type = 1, .charge = 1};
+    const unsigned char magic[8] = {'A','L','T','1','8','\r','\n',0};
+    uint64_t h = UINT64_C(14695981039346656037);
+    uint32_t version = 2, sc = (uint32_t)sizeof cv,
+             cc = (uint32_t)sizeof kv, ss = (uint32_t)sizeof(AltSite);
+    v1_write(f, &h, magic, 8);
+    v1_write(f, &h, &version, 4); v1_write(f, &h, &sc, 4);
+    v1_write(f, &h, &cc, 4); v1_write(f, &h, &ss, 4);
+    v1_write(f, &h, &cv, sizeof cv);
+    v1_write(f, &h, &kv, sizeof kv);
+    v1_write(f, &h, &sv, sizeof sv);
+    v1_write(f, &h, sites, sizeof sites);
+    v1_write(f, &h, bonded, sizeof bonded);
+    v1_write(f, &h, first, sizeof first);
+    uint64_t check = h;
+    fwrite(&check, 1, sizeof check, f);
+    fclose(f);
+    AltWorld w;
+    memset(&w, 0, sizeof w);
+    CHECK(alt_load(&w, path), "cargar ALT18 v2");
+    if (w.sites) {
+        CHECK(alt_audit(&w, NULL), "auditoria tras cargar v2");
+        CHECK(w.width == 8 && w.height == 8 && w.tick == 5 &&
+              w.rng == 12345, "estado v2 preservado");
+        CHECK(at(&w, 2, 2)->type == 1 && at(&w, 2, 2)->heat == 3,
+              "sitio v2 preservado");
+        CHECK(w.config.structural_dynamics && !w.config.selective &&
+              !w.config.alignment && w.config.catalysis &&
+              w.config.supply_limit == 0 && w.config.active_cost == 2,
+              "extensiones v2 cargadas y fase 20 inertes");
+        CHECK(w.counters.chem_align == 0 && w.counters.events_total == 0,
+              "contadores nuevos en cero en v2");
+        for (int k = 0; k < 20; ++k)
+            CHECK(alt_step(&w), "paso v2 %d", k);
+    }
+    alt_world_free(&w);
+    remove(path);
+}
+
+static void test_selective_affinity_and_transfer(void) {
+    AltWorld w = make_world(ALT_MODE_D, true, 1);
+    w.config.selective = true;
+    w.config.affinity = true;
+    w.config.potential = true;
+    CHECK(alt_valence(&w.config, 1) == 1 && alt_valence(&w.config, 2) == 1 &&
+          alt_valence(&w.config, 3) == 2 && alt_valence(&w.config, 4) == 2,
+          "valencia selectiva = numero de brazos");
+    /* A N-donor (1) faces B S-acceptor (3) -> weight 3. */
+    CHECK(alt_bond_weight(&w.config, 1, 0, 0, 2, 2) == 3,
+          "A donante frente a B aceptora peso 3");
+    /* Two donor arms (1|1) are incompatible; geometry-only accepts. */
+    CHECK(alt_bond_weight(&w.config, 1, 0, 0, 1, 2) == 0,
+          "donante-donante incompatible con afinidad");
+    w.config.affinity = false;
+    CHECK(alt_bond_weight(&w.config, 1, 0, 0, 1, 2) == 1,
+          "sin afinidad solo cuenta geometria enfrentada");
+    w.config.affinity = true;
+    /* C chain head-to-tail: C S-acceptor (3) faces C N-donor (1). */
+    CHECK(alt_bond_weight(&w.config, 3, 0, 2, 3, 0) == 3,
+          "cadena C complementaria peso 3");
+    /* D weak 2|2 arms -> weight 1; C donor vs D donor -> 0. */
+    CHECK(alt_bond_weight(&w.config, 4, 0, 1, 4, 2) == 1,
+          "par D 2|2 peso 1");
+    CHECK(alt_bond_weight(&w.config, 3, 0, 0, 4, 2) == 0,
+          "C donante frente a D donante incompatible");
+    /* Direct formation rejects the incompatible facing pair and accepts the
+       selective pair. */
+    AltSite *a = at(&w, 2, 2), *b = at(&w, 2, 1);
+    *a = (AltSite){.type = 1, .orient = 0};
+    *b = (AltSite){.type = 1, .orient = 2};
+    rebalance(&w);
+    CHECK(!alt_try_bond(&w, 2, 2, 0), "enlace selectivo incompatible");
+    CHECK(w.counters.form_rej_incompat == 1, "rechazo incompatibilidad");
+    b->type = 2; b->orient = 2;
+    rebalance(&w);
+    CHECK(alt_try_bond(&w, 2, 2, 0), "enlace selectivo complementario");
+    CHECK(a->heat == 3 && b->heat == 0, "peso 3 libera 3 de calor");
+    CHECK(alt_audit(&w, NULL), "auditoria enlace selectivo");
+    alt_world_free(&w);
+
+    /* Transfer to a compatible facing neighbor: weight 3 transfers all
+       stored chemical energy (3) as charge; weight 1 splits 1 + 2 heat. */
+    AltWorld t = make_world(ALT_MODE_D, true, 1);
+    t.config.selective = true; t.config.affinity = true;
+    t.config.potential = true;
+    AltSite *s = at(&t, 2, 2), *nb = at(&t, 2, 1);
+    *s = (AltSite){.type = 3, .orient = 0, .bonds = ALT_ACTIVE_BIT};
+    *nb = (AltSite){.type = 2, .orient = 2};
+    rebalance(&t);
+    CHECK(alt_audit(&t, NULL), "auditoria inicial transferencia selectiva");
+    CHECK(alt_try_transfer(&t, 2, 2, 0), "transferencia peso 3");
+    CHECK(!(s->bonds & ALT_ACTIVE_BIT) && nb->charge == 3 && nb->heat == 0,
+          "peso 3 convierte toda la energia en carga");
+    CHECK(t.counters.chem_transfer == 1 &&
+          t.counters.chem_transfer_from_free == 1 &&
+          t.counters.chem_rej_incompat == 0, "contadores transferencia 3");
+    CHECK(alt_audit(&t, NULL), "auditoria transferencia peso 3");
+    alt_world_free(&t);
+
+    AltWorld u = make_world(ALT_MODE_D, true, 1);
+    u.config.selective = true; u.config.affinity = true;
+    u.config.potential = true;
+    AltSite *us = at(&u, 2, 2), *un = at(&u, 3, 2);
+    *us = (AltSite){.type = 4, .orient = 0, .bonds = ALT_ACTIVE_BIT};
+    *un = (AltSite){.type = 4, .orient = 2};
+    rebalance(&u);
+    CHECK(alt_try_transfer(&u, 2, 2, 1), "transferencia peso 1");
+    CHECK(un->charge == 1 && un->heat == 2,
+          "peso 1 reparte 1 carga y 2 calor");
+    CHECK(alt_audit(&u, NULL), "auditoria transferencia peso 1");
+    alt_world_free(&u);
+
+    /* Incompatible neighbor is rejected even if occupied and inactive. */
+    AltWorld v = make_world(ALT_MODE_D, true, 1);
+    v.config.selective = true; v.config.affinity = true;
+    v.config.potential = true;
+    AltSite *vs = at(&v, 2, 2), *vn = at(&v, 2, 1);
+    *vs = (AltSite){.type = 3, .orient = 0, .bonds = ALT_ACTIVE_BIT};
+    *vn = (AltSite){.type = 4, .orient = 2};
+    rebalance(&v);
+    CHECK(!alt_try_transfer(&v, 2, 2, 0),
+          "transferencia rechaza vecino incompatible");
+    CHECK(v.counters.chem_rej_incompat == 1 &&
+          (vs->bonds & ALT_ACTIVE_BIT) && vn->charge == 0 && vn->heat == 0,
+          "rechazo deja estado intacto");
+    CHECK(alt_audit(&v, NULL), "auditoria rechazo transferencia");
+    alt_world_free(&v);
+
+    /* Transfer into a bonded group records the free-to-group counters. */
+    AltWorld g = make_world(ALT_MODE_D, true, 1);
+    g.config.selective = true; g.config.affinity = true;
+    g.config.potential = true;
+    AltSite *top = at(&g, 2, 1), *mid = at(&g, 2, 2), *src = at(&g, 2, 3);
+    *top = (AltSite){.type = 3, .orient = 0};
+    *mid = (AltSite){.type = 3, .orient = 0};
+    *src = (AltSite){.type = 3, .orient = 0};
+    rebalance(&g);
+    CHECK(alt_try_bond(&g, 2, 1, 2), "enlace grupo receptor");
+    rebalance(&g); /* keep counters focused, state already valid */
+    src->bonds |= ALT_ACTIVE_BIT;
+    g.initial_total += alt_active_energy[3];
+    CHECK(alt_audit(&g, NULL), "auditoria grupo receptor");
+    CHECK(alt_try_transfer(&g, 2, 3, 0),
+          "transferencia a vecino enlazado");
+    CHECK(g.counters.chem_transfer_to_bonded == 1 &&
+          g.counters.charge_free_to_group == 3,
+          "contadores transferencia a grupo");
+    CHECK(alt_audit(&g, NULL), "auditoria transferencia a grupo");
+    alt_world_free(&g);
+}
+
+static void test_alignment_local(void) {
+    AltWorld w = make_world(ALT_MODE_D, true, 1);
+    w.config.selective = true;
+    w.config.affinity = true;
+    w.config.potential = true;
+    w.config.alignment = true;
+    AltSite *a = at(&w, 2, 2), *b = at(&w, 2, 1);
+    *a = (AltSite){.type = 1, .orient = 1}; /* W donor: not facing north */
+    *b = (AltSite){.type = 2, .orient = 2}; /* S acceptor */
+    rebalance(&w);
+    uint64_t rng0 = w.rng;
+    int64_t e0 = alt_total_energy(&w, NULL);
+    CHECK(alt_try_align(&w, 2, 2), "alineacion rota hacia brazo compatible");
+    CHECK(a->orient == 0 && w.counters.chem_align == 1,
+          "orientacion alineada y contada");
+    CHECK(w.rng == rng0 && alt_total_energy(&w, NULL) == e0,
+          "alineacion no consume RNG ni energia");
+    CHECK(!alt_try_align(&w, 2, 2),
+          "alineacion no actua si ya hay brazo compatible");
+    CHECK(alt_audit(&w, NULL), "auditoria alineacion");
+    alt_world_free(&w);
+
+    AltWorld off = make_world(ALT_MODE_D, true, 1);
+    off.config.selective = true;
+    off.config.affinity = true;
+    off.config.alignment = false;
+    *at(&off, 2, 2) = (AltSite){.type = 1, .orient = 1};
+    *at(&off, 2, 1) = (AltSite){.type = 2, .orient = 2};
+    rebalance(&off);
+    CHECK(!alt_try_align(&off, 2, 2) && at(&off, 2, 2)->orient == 1,
+          "alineacion desactivada no modifica orientacion");
+    alt_world_free(&off);
+
+    AltWorld none = make_world(ALT_MODE_D, true, 1);
+    none.config.selective = true;
+    none.config.affinity = true;
+    none.config.alignment = true;
+    *at(&none, 2, 2) = (AltSite){.type = 1, .orient = 1};
+    rebalance(&none);
+    CHECK(!alt_try_align(&none, 2, 2) && at(&none, 2, 2)->orient == 1,
+          "sin vecino compatible no gira");
+    alt_world_free(&none);
+}
+
+static void test_observer_equivalence_and_readonly(void) {
+    AltWorld w = make_world(ALT_MODE_A, false, 0);
+    /* Vertical chain of three C: (1,1)-(1,2)-(1,3). */
+    *at(&w, 1, 1) = (AltSite){.type = 3, .bonds = 1u << 2};
+    *at(&w, 1, 2) = (AltSite){.type = 3, .bonds = (1u << 0) | (1u << 2)};
+    *at(&w, 1, 3) = (AltSite){.type = 3, .bonds = 1u << 0};
+    /* Translated + rotated horizontal chain of three C. */
+    *at(&w, 4, 5) = (AltSite){.type = 3, .bonds = 1u << 1};
+    *at(&w, 5, 5) = (AltSite){.type = 3, .bonds = (1u << 1) | (1u << 3)};
+    *at(&w, 6, 5) = (AltSite){.type = 3, .bonds = 1u << 3};
+    /* Same composition, bent L geometry. */
+    *at(&w, 2, 6) = (AltSite){.type = 3, .bonds = (1u << 1) | (1u << 2)};
+    *at(&w, 3, 6) = (AltSite){.type = 3, .bonds = 1u << 3};
+    *at(&w, 2, 7) = (AltSite){.type = 3, .bonds = 1u << 0};
+    alt_rebase(&w);
+
+    AltStructDesc d[8];
+    int n = alt_observe_components(&w, d, 8);
+    CHECK(n == 3, "observador detecta tres componentes (%d)", n);
+    int idx_chain = -1, idx_rot = -1, idx_l = -1;
+    for (int i = 0; i < n; ++i) {
+        if (d[i].anchor == (uint32_t)(1 * 8 + 1)) idx_chain = i;
+        if (d[i].anchor == (uint32_t)(5 * 8 + 4)) idx_rot = i;
+        if (d[i].anchor == (uint32_t)(6 * 8 + 2)) idx_l = i;
+    }
+    CHECK(idx_chain >= 0 && idx_rot >= 0 && idx_l >= 0,
+          "anclas de componentes encontradas");
+    if (idx_chain >= 0 && idx_rot >= 0 && idx_l >= 0) {
+        CHECK(d[idx_chain].size == 3 && d[idx_chain].edges == 2 &&
+              d[idx_chain].cycles == 0 && d[idx_chain].counts[3] == 3,
+              "descriptor de cadena");
+        CHECK(alt_struct_equivalent(&d[idx_chain], &d[idx_rot]),
+              "equivalencia tras rotacion y traslacion");
+        CHECK(!alt_struct_equivalent(&d[idx_chain], &d[idx_l]),
+              "geometria distinta no equivalente");
+        CHECK(alt_composition_similarity(&d[idx_chain], &d[idx_l]) == 1.0,
+              "misma composicion");
+    }
+    AltStructDesc ca, cb;
+    memset(&ca, 0, sizeof ca); memset(&cb, 0, sizeof cb);
+    ca.size = 2; ca.counts[1] = 2;
+    cb.size = 2; cb.counts[1] = 1; cb.counts[2] = 1;
+    CHECK(alt_composition_similarity(&ca, &cb) == 0.5,
+          "similitud de composicion 0.5");
+    double p_eq = alt_partial_similarity(&w, (uint32_t)(1 * 8 + 1),
+                                         (uint32_t)(5 * 8 + 4));
+    CHECK(p_eq > 0.999, "similitud parcial 1 en cadena rotada (%f)", p_eq);
+    double p_l = alt_partial_similarity(&w, (uint32_t)(1 * 8 + 1),
+                                        (uint32_t)(6 * 8 + 2));
+    CHECK(p_l > 0.0 && p_l < 1.0, "similitud parcial intermedia con L (%f)",
+          p_l);
+
+    /* Instrumentation must not mutate the world, its RNG or its hash. */
+    uint64_t rng0 = w.rng, hash0 = alt_hash(&w);
+    AltSite *copy = malloc(w.count * sizeof *copy);
+    CHECK(copy != NULL, "copia para prueba de solo lectura");
+    if (copy) {
+        memcpy(copy, w.sites, w.count * sizeof *copy);
+        AltObserver *o = alt_observer_create();
+        CHECK(o != NULL, "crear observador");
+        if (o) {
+            alt_observer_update(o, &w);
+            alt_observer_update(o, &w);
+            alt_observer_free(o);
+        }
+        CHECK(w.rng == rng0 && alt_hash(&w) == hash0,
+              "observador no altera RNG ni hash");
+        CHECK(memcmp(copy, w.sites, w.count * sizeof *copy) == 0,
+              "observador no modifica sitios");
+        free(copy);
+    }
+    alt_world_free(&w);
+}
+
+static void test_observer_classification_and_turnover(void) {
+    /* Initial vertical chain of three C. */
+    AltWorld w = make_world(ALT_MODE_A, false, 0);
+    *at(&w, 1, 1) = (AltSite){.type = 3, .bonds = 1u << 2};
+    *at(&w, 1, 2) = (AltSite){.type = 3, .bonds = (1u << 0) | (1u << 2)};
+    *at(&w, 1, 3) = (AltSite){.type = 3, .bonds = 1u << 0};
+    alt_rebase(&w);
+    AltObserver *o = alt_observer_create();
+    CHECK(o != NULL, "observador clasificacion");
+    AltObserverSummary s;
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.initial_structures == 1 && s.final_structures == 1 &&
+          s.original_survivors == 1 && s.new_structures == 0 &&
+          s.fragments == 0 && s.modified == 0,
+          "instantanea inicial conserva estructura original");
+    /* Break the chain into a dimer: subset of initial -> fragment. */
+    *at(&w, 1, 2) = (AltSite){.type = 3, .bonds = 1u << 0};
+    memset(at(&w, 1, 3), 0, sizeof(AltSite));
+    /* Add an independent new A-B dimer far away. */
+    *at(&w, 5, 5) = (AltSite){.type = 1, .bonds = 1u << 2};
+    *at(&w, 5, 6) = (AltSite){.type = 2, .bonds = 1u << 0};
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.fragments == 1, "fragmento detectado (%llu)",
+          (unsigned long long)s.fragments);
+    CHECK(s.modified == 0, "sin modificadas por crecimiento");
+    CHECK(s.new_structures == 1 && s.new_independent == 1,
+          "estructura nueva independiente detectada");
+    alt_observer_free(o);
+    alt_world_free(&w);
+
+    /* Growth of an initial chain adds cells -> modified, not fragment. */
+    AltWorld g = make_world(ALT_MODE_A, false, 0);
+    *at(&g, 1, 1) = (AltSite){.type = 3, .bonds = 1u << 2};
+    *at(&g, 1, 2) = (AltSite){.type = 3, .bonds = (1u << 0) | (1u << 2)};
+    *at(&g, 1, 3) = (AltSite){.type = 3, .bonds = 1u << 0};
+    alt_rebase(&g);
+    AltObserver *og = alt_observer_create();
+    alt_observer_update(og, &g);
+    at(&g, 1, 3)->bonds |= 1u << 2;
+    *at(&g, 1, 4) = (AltSite){.type = 3, .bonds = 1u << 0};
+    alt_observer_update(og, &g);
+    alt_observer_summary(og, &s);
+    CHECK(s.modified == 1 && s.fragments == 0,
+          "crecimiento clasificado como modificada");
+    CHECK(s.original_survivors == 0, "cadena crecida no es original exacta");
+    alt_observer_free(og);
+    alt_world_free(&g);
+
+    /* Translated copy of the same signature persists across turnover. */
+    AltWorld t = make_world(ALT_MODE_A, false, 0);
+    *at(&t, 1, 1) = (AltSite){.type = 3, .bonds = 1u << 2};
+    *at(&t, 1, 2) = (AltSite){.type = 3, .bonds = (1u << 0) | (1u << 2)};
+    *at(&t, 1, 3) = (AltSite){.type = 3, .bonds = 1u << 0};
+    alt_rebase(&t);
+    AltObserver *ot = alt_observer_create();
+    alt_observer_update(ot, &t);
+    memset(at(&t, 1, 1), 0, sizeof(AltSite));
+    memset(at(&t, 1, 2), 0, sizeof(AltSite));
+    memset(at(&t, 1, 3), 0, sizeof(AltSite));
+    *at(&t, 4, 4) = (AltSite){.type = 3, .bonds = 1u << 2};
+    *at(&t, 4, 5) = (AltSite){.type = 3, .bonds = (1u << 0) | (1u << 2)};
+    *at(&t, 4, 6) = (AltSite){.type = 3, .bonds = 1u << 0};
+    alt_observer_update(ot, &t);
+    alt_observer_summary(ot, &s);
+    CHECK(s.turnover_persist >= 1, "persistencia durante recambio");
+    CHECK(s.new_related >= 1 && s.new_structures == 1,
+          "estructura nueva relacionada con la inicial");
+    alt_observer_free(ot);
+    alt_world_free(&t);
 }
 
 static void test_scenarios_and_audit(void) {
@@ -976,6 +1394,11 @@ int main(void) {
     test_supply_excite_and_orientation();
     test_structural_dynamics();
     test_alt18_v1_compatibility();
+    test_alt18_v2_compatibility();
+    test_selective_affinity_and_transfer();
+    test_alignment_local();
+    test_observer_equivalence_and_readonly();
+    test_observer_classification_and_turnover();
     test_scenarios_and_audit();
     test_mass_occupancy_and_hash_sensitivity();
     test_energy_conservation_and_no_cycles();

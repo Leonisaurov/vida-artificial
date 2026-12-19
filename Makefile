@@ -3,7 +3,7 @@ CPPFLAGS += -Iinclude
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic
 CORE = src/core/rng.c src/core/world.c src/core/track.c src/core/scenario.c src/io/save.c src/graphics/view.c src/graphics/camera.c
-ALT = src/alt/alt_energy.c src/alt/alt.c src/alt/alt_rules.c src/alt/alt_transport.c src/alt/alt_metrics.c src/alt/alt_save.c
+ALT = src/alt/alt_energy.c src/alt/alt.c src/alt/alt_rules.c src/alt/alt_transport.c src/alt/alt_metrics.c src/alt/alt_observe.c src/alt/alt_save.c
 BUILD ?= build
 SDL3 := $(shell pkg-config --exists 'sdl3 >= 3.2' 2>/dev/null && echo yes)
 SDL3_TTF := $(shell pkg-config --exists 'sdl3-ttf' 2>/dev/null && echo yes)

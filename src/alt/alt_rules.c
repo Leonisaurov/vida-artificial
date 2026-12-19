@@ -47,6 +47,13 @@ bool alt_try_bond(AltWorld *w, int x, int y, int d) {
             ++w->counters.form_rej_heat; return false;
         }
     }
+    bool was_bonded_a = (a->bonds & ALT_BONDS_MASK) != 0;
+    bool was_bonded_b = (b->bonds & ALT_BONDS_MASK) != 0;
+    if (was_bonded_a != was_bonded_b) {
+        AltSite *free_end = was_bonded_a ? b : a;
+        if (free_end->charge)
+            w->counters.charge_free_to_group += free_end->charge;
+    }
     a->bonds |= (uint8_t)(1u << d);
     b->bonds |= (uint8_t)(1u << ((d + 2) & 3));
     ++w->counters.bond_form;
@@ -93,7 +100,8 @@ bool alt_try_break(AltWorld *w, int x, int y, int d) {
     return true;
 }
 bool alt_try_rotate(AltWorld *w, int x, int y) {
-    if (!inside(w, x, y) || !w->config.arms) return false;
+    if (!inside(w, x, y) || (!w->config.arms && !w->config.selective))
+        return false;
     AltSite *s = &w->sites[idx(w, x, y)];
     if (!s->type || (s->bonds & ALT_BONDS_MASK)) return false;
     s->orient = (uint8_t)((s->orient + 1u) & 3u);
@@ -297,10 +305,13 @@ bool alt_try_relax(AltWorld *w, int x, int y) {
         ++w->counters.chem_rej_energy;
         return false;
     }
+    bool bonded = (s->bonds & ALT_BONDS_MASK) != 0;
     s->bonds &= (uint8_t)~ALT_ACTIVE_BIT;
     s->charge = (uint8_t)(s->charge + q);
     s->heat += h;
     w->counters.charge_from_chem += q;
+    if (bonded) ++w->counters.chem_relax_bonded;
+    else ++w->counters.chem_relax_free;
     ++w->counters.chem_relax;
     ++w->counters.events_total;
     return true;
@@ -315,14 +326,32 @@ bool alt_try_transfer(AltWorld *w, int x, int y, int d) {
     if (!b->type || (b->bonds & ALT_ACTIVE_BIT)) return false;
     unsigned e = alt_active_energy[s->type];
     unsigned q = e / 2, h = e - q;
+    if (w->config.selective) {
+        /* Transfer depends on the facing chemical arm of both endpoints. */
+        unsigned wgt = alt_bond_weight(&w->config, s->type, s->orient, d,
+                                       b->type, b->orient);
+        if (!wgt) {
+            ++w->counters.chem_rej_incompat;
+            return false;
+        }
+        q = (e * (wgt + 1u)) / 4u;
+        if (q > e) q = e;
+        h = e - q;
+    }
     if (b->charge + q > ALT_CHARGE_MAX || b->heat + h > ALT_MAX_HEAT) {
         ++w->counters.chem_rej_energy;
         return false;
     }
+    bool src_bonded = (s->bonds & ALT_BONDS_MASK) != 0;
+    bool dst_bonded = (b->bonds & ALT_BONDS_MASK) != 0;
     s->bonds &= (uint8_t)~ALT_ACTIVE_BIT;
     b->charge = (uint8_t)(b->charge + q);
     b->heat += h;
     w->counters.charge_from_chem += q;
+    if (!src_bonded) ++w->counters.chem_transfer_from_free;
+    if (dst_bonded) ++w->counters.chem_transfer_to_bonded;
+    if (!src_bonded && dst_bonded)
+        w->counters.charge_free_to_group += q;
     ++w->counters.chem_transfer;
     ++w->counters.events_total;
     return true;
@@ -348,6 +377,36 @@ bool alt_try_excite(AltWorld *w, int x, int y) {
     ++w->counters.chem_excite_charge;
     ++w->counters.events_total;
     return true;
+}
+bool alt_try_align(AltWorld *w, int x, int y) {
+    if (!inside(w, x, y) || !w->config.alignment) return false;
+    AltSite *s = &w->sites[idx(w, x, y)];
+    if (!s->type || (s->bonds & ALT_BONDS_MASK)) return false;
+    /* Already facing a compatible occupied neighbour: no change needed. */
+    for (int d = 0; d < 4; ++d) {
+        int nx = x + DX[d], ny = y + DY[d];
+        if (!inside(w, nx, ny)) continue;
+        const AltSite *nb = &w->sites[idx(w, nx, ny)];
+        if (nb->type && alt_bond_weight(&w->config, s->type, s->orient, d,
+                                        nb->type, nb->orient))
+            return false;
+    }
+    for (int o = 1; o < 4; ++o) {
+        uint8_t no = (uint8_t)((s->orient + (unsigned)o) & 3u);
+        for (int d = 0; d < 4; ++d) {
+            int nx = x + DX[d], ny = y + DY[d];
+            if (!inside(w, nx, ny)) continue;
+            const AltSite *nb = &w->sites[idx(w, nx, ny)];
+            if (nb->type && alt_bond_weight(&w->config, s->type, no, d,
+                                            nb->type, nb->orient)) {
+                s->orient = no;
+                ++w->counters.chem_align;
+                ++w->counters.events_total;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 bool alt_try_reorient(AltWorld *w, int x, int y) {
     if (!inside(w, x, y)) return false;
@@ -442,6 +501,9 @@ void alt_chemistry_phase(AltWorld *w) {
         /* 4-6. Energetic chemical state: relax locally, transfer to a
            compatible occupied neighbour, or excite by spending usable charge.
            External excitation happens only in the supply phase. */
+        if (c->alignment && action == 5 && free_site(s)) {
+            if (alt_try_align(w, x, y)) continue;
+        }
         if (action <= 1 && (s->bonds & ALT_ACTIVE_BIT)) {
             int d = (int)alt_rand(w, 4);
             int nx = x + DX[d], ny = y + DY[d];
@@ -537,7 +599,7 @@ void alt_chemistry_phase(AltWorld *w) {
            are enabled (facing compatible arms required). */
         if (gs && gf && free_site(s) && free_site(f) &&
             ((s->type == 1 && f->type == 2) || (s->type == 2 && f->type == 1))) {
-            if (c->arms &&
+            if ((c->arms || c->selective) &&
                 !alt_bond_weight(c, s->type, s->orient, d, f->type, f->orient))
                 continue;
             if (s->heat + f->heat > ALT_MAX_HEAT ||
@@ -563,7 +625,7 @@ void alt_chemistry_phase(AltWorld *w) {
         /* 6. Orientation-dependent free isomerisation C -> D (facing arms). */
         if (gs && gf && free_site(s) && free_site(f) &&
             s->type == 3 && f->type == 3) {
-            if (c->arms &&
+            if ((c->arms || c->selective) &&
                 !alt_bond_weight(c, s->type, s->orient, d, f->type, f->orient))
                 continue;
             size_t cells[1] = {p};
@@ -580,7 +642,7 @@ void alt_chemistry_phase(AltWorld *w) {
         /* 8. Abstract catalysis: a bonded ground C/D catalyst lets a free
            complementary pair on the neighbourhood react even without facing
            arms; catalyst heat may be drawn (accounted, never created). */
-        if (gs && (s->bonds & ALT_BONDS_MASK) &&
+        if (c->catalysis && gs && (s->bonds & ALT_BONDS_MASK) &&
             (s->type == 3 || s->type == 4)) {
             bool done = false;
             for (int qd = 0; qd < 4 && !done; ++qd) {
@@ -589,6 +651,9 @@ void alt_chemistry_phase(AltWorld *w) {
                 size_t ap = idx(w, ax, ay);
                 AltSite *a = &w->sites[ap];
                 if (!free_site(a) || !ground_site(a) || a->type > 2) continue;
+                if (c->selective &&
+                    !alt_bond_weight(c, s->type, s->orient, qd,
+                                     a->type, a->orient)) continue;
                 for (int rd = 0; rd < 4 && !done; ++rd) {
                     int bx = ax + DX[rd], by = ay + DY[rd];
                     if (!inside(w, bx, by)) continue;

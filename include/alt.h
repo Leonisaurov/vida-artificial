@@ -55,6 +55,10 @@ typedef struct {
     bool step_audit;       /* per-step exact audit (instrumentation switch) */
     uint32_t active_cost;  /* energy to externally excite a free particle */
     uint64_t seed;
+    bool selective;        /* phase-20 compact complementary affinity table */
+    bool alignment;        /* local free-particle alignment to facing arms */
+    bool catalysis;        /* abstract catalyst neighbour rule (on by default) */
+    uint64_t supply_limit; /* 0 = none; cap on total reservoir energy drawn */
 } AltConfig;
 
 typedef struct {
@@ -76,6 +80,12 @@ typedef struct {
     uint64_t chem_reorient, chem_pivot, chem_orient, chem_excite_charge;
     uint64_t chem_rej_incompat, chem_rej_energy, chem_rej_bonds;
     uint64_t bond_heat_released, bond_heat_absorbed;
+    /* phase 20: energetic attribution and selective local rules */
+    uint64_t chem_relax_free, chem_relax_bonded;
+    uint64_t chem_transfer_from_free, chem_transfer_to_bonded;
+    uint64_t charge_free_to_group;
+    uint64_t chem_align;
+    uint64_t supply_rejected_limit;
     uint64_t events_total;
 } AltCounters;
 
@@ -144,7 +154,7 @@ void alt_world_free(AltWorld *w);
 void alt_config_default(AltConfig *c);
 void alt_config_mode(AltConfig *c, int mode);
 bool alt_world_destroy_check(const AltWorld *w);
-#define ALT_SCENARIO_COUNT 6
+#define ALT_SCENARIO_COUNT 13
 const char *alt_scenario_name(int scenario);
 bool alt_scenario_init(AltWorld *w, const AltConfig *base, int scenario);
 void alt_rebase(AltWorld *w);
@@ -164,6 +174,7 @@ bool alt_try_transfer(AltWorld *w, int x, int y, int d);
 bool alt_try_excite(AltWorld *w, int x, int y);
 bool alt_try_reorient(AltWorld *w, int x, int y);
 bool alt_try_pivot(AltWorld *w, int x, int y, int d);
+bool alt_try_align(AltWorld *w, int x, int y);
 void alt_rules_phase(AltWorld *w);
 void alt_chemistry_phase(AltWorld *w);
 
@@ -184,6 +195,43 @@ size_t alt_memory_bytes(const AltWorld *w, size_t *workspace_out);
 bool alt_signature_validate(const AltConfig *c, uint8_t type, uint8_t orient,
                             uint8_t bonds);
 
+/* Observational structural metrics (phase 20, alt_observe.c).  These routines
+   are strictly read-only: they never modify the world, never consume the
+   simulation RNG and are not part of the saved state or world hash. */
+typedef struct {
+    int size;
+    int edges, cycles, max_degree, branched;
+    uint32_t counts[ALT_TYPE_COUNT];
+    uint32_t anchor;
+    uint64_t sig; /* canonical signature under translation/rotation */
+} AltStructDesc;
+/* Fill descriptors of bonded components (returned count, capped at cap). */
+int alt_observe_components(const AltWorld *w, AltStructDesc *out, int cap);
+/* Exact equivalent under translation/rotation (requires same composition). */
+bool alt_struct_equivalent(const AltStructDesc *a, const AltStructDesc *b);
+/* Composition-pattern similarity in [0,1] between two descriptors. */
+double alt_composition_similarity(const AltStructDesc *a,
+                                  const AltStructDesc *b);
+/* Best partial structural similarity in [0,1] under 4 rotations and
+   translation, comparing types and relative bond patterns of anchored cells. */
+double alt_partial_similarity(const AltWorld *w, uint32_t seed_a,
+                              uint32_t seed_b);
+typedef struct AltObserver AltObserver;
+typedef struct {
+    uint64_t updates;
+    uint64_t initial_structures, final_structures;
+    uint64_t sig_classes, composition_classes;
+    uint64_t equivalent_pairs, related_pairs;
+    uint64_t new_structures, new_related, new_independent;
+    uint64_t fragments, modified, original_survivors;
+    uint64_t turnover_persist;
+    uint64_t max_partial_x100;
+} AltObserverSummary;
+AltObserver *alt_observer_create(void);
+void alt_observer_free(AltObserver *obs);
+void alt_observer_update(AltObserver *obs, const AltWorld *w);
+void alt_observer_summary(const AltObserver *obs, AltObserverSummary *out);
+
 /* serialization (alt_save.c) */
 bool alt_save(const AltWorld *w, const char *path);
 bool alt_load(AltWorld *w, const char *path);
@@ -197,5 +245,12 @@ extern const uint8_t alt_atom_a[ALT_TYPE_COUNT];
 extern const uint8_t alt_atom_b[ALT_TYPE_COUNT];
 extern const uint8_t alt_legacy_valence[ALT_TYPE_COUNT];
 extern const uint8_t alt_base_arms[ALT_TYPE_COUNT][4];
+/* Phase-20 compact selective affinity table: value 1 (donor) faces 3
+   (acceptor) with weight 3; 2 faces 2 with weight 1; no other pair is
+   compatible while affinity is enabled.  Zeros mean no arm (A={N:1},
+   B={N:3}, C={N:1,S:3}, D={N:1,E:2}).  With selective=true and affinity=false only the
+   presence of facing nonzero arms matters (weight 1), separating geometry
+   from chemical selectivity. */
+extern const uint8_t alt_select_arms[ALT_TYPE_COUNT][4];
 
 #endif

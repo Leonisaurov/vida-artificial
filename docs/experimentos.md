@@ -911,3 +911,58 @@ El perfil se generó tras sustituir el balance global de la química por balance
 - El estado químico elevado, la catálisis abstracta, la reorientación/pivot y la transferencia parcial son abstracciones locales; no modelan células, ADN, membranas, metabolismo ni supervivencia.
 - El perfil y los experimentos se ejecutaron en una máquina y un caso; los contadores de química y excitación son instrumentación de tiempo de ejecución (no entran en el guardado salvo en hash de runtime según diseño).
 - La lectura de guardados ALT18 v1 se limita a la fase 18 y exige tamaños exactos; los guardados v2 actuales no son leídos por versiones antiguas.
+
+## Fase 20: captación equivalente A/B/C, controles de mecanismo y universos dispersos
+
+`experiments/alt_phase20.py` ejecuta 90 corridas de `alt-sim` (5 semillas por condición) con `--check --observe`; resultados en `experiments/results/alt_phase20_{capture,controls,dispersed}.csv` y sus `*_summary.csv`. Todas las corridas tienen `audit_ok=1`.
+
+### Captación A/B/C con energía efectivamente equivalente
+
+Presupuestos iniciales iguales (120 controlado, 240 disperso) y techo igual de energía externa efectivamente entregada (`--supply-limit` 120/240) con `--active-cost 3` para que cada excitación cueste exactamente 3 y el límite se alcance sin exceso. `external_equals_requested=1` y `reservorio_initial - reservorio_final == supplied + excitation_energy` en 30/30 corridas.
+
+| Condición (mediana 5 semillas) | E. externa | Carga | Calor | Potencial | Carga en grupo | Quím. generada | Carga a grupos | Carga usada | Sumidero | Relax | Transf. | Form./Rotura enlaces |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Controlado A (carga directa, incluye enlazados) | 120 | 54 | 474 | 6 | 94 | 33 | 94 | 88 | 0 | 25 | 9 | 180/189 |
+| Controlado B (carga solo a libres) | 120 | 54 | 469 | 2 | 67 | 32 | 67 | 89 | 0 | 28 | 5 | 168/178 |
+| Controlado C (excitación externa) | 120 | 34 | 493 | 5 | 39 | 43 | 39 | 9 | 0 | 35 | 9 | 179/192 |
+| Disperso A | 240 | 97 | 1057 | 72 | 398 | 2 | 398 | 143 | 24 | 2 | 1 | 4468/4409 |
+| Disperso B | 240 | 107 | 1066 | 78 | 424 | 2 | 424 | 134 | 23 | 1 | 0 | 4416/4351 |
+| Disperso C | 240 | 58 | 1094 | 65 | 186 | 80 | 186 | 22 | 24 | 52 | 28 | 4468/4412 |
+
+Lectura: con energía externa idéntica, A/B/C difieren en cómo la almacenan y transforman, no en la cantidad captada. En el fixture controlado los enlaces se forman y rompen masivamente (~170–190 eventos) y la relajación química ocurre en los tres modos: no se puede atribuir toda la actividad química o estructural a la captación. C convierte más energía a través de química (relajación/transferencia/carga generada 43 frente a 33/32) pero termina con menos carga almacenada (34 frente a 54/54) y similar potencial; en disperso C también produce más química (52 relax, 28 transferencias, 80 carga generada) a costa de menor carga almacenada (58 frente a 97/107), con los mismos grupos (44/42/44) y sin ventaja de captación. La carga usada se separa de la transferida y de la generada; el sumidero contabiliza la disipación térmica externa.
+
+### Controles de mecanismo 6–12 (diseñados; no aparición espontánea)
+
+| Escenario | Qué controla | Ocup. | Grupos | Mayor | Enlaz. | Observador (inicial→final; nuevas; fragmentos/modificadas/originales; recambio) |
+|---|---|---:|---:|---:|---:|---|
+| 6 demo ensamblaje | cadena sembrada + pares mal orientados | 11 | 1 | 6 | 6 | 1→1; nuevas 0; 0/1/0; recambio 0 |
+| 7 sin semilla | mismo entorno sin enlace inicial | 11 | 1 | 6 | 6 | 0→1; nuevas 1 independiente; 0/0/0 |
+| 8 geometría alterna | misma composición, dos dímeros | 12 | 2 | 2 | 4 | 2→2; nuevas 0; 1 fragmento/0/1 original |
+| 9 sin afinidad | solo geometría de brazos (3↔3 acepta) | 12 | 2 | 6 | 8 | 1→2; nuevas 1 independiente; 0/1/0 |
+| 10 sin flujo | sin suministro ni sumidero | 11 | 1 | 6 | 6 | 1→1; nuevas 0; 0/1/0 |
+| 11 sin catálisis | catálisis desactivada | 11 | 1 | 6 | 6 | 1→1; nuevas 0; 0/1/0 |
+| 12 formación independiente | materia A/B dispersa sin semilla | 628 | 169 | 4 | 360 | 0→169; nuevas 169 independientes; 0/0/0 |
+
+Los controles 6 y 7 convergen a la misma configuración local porque el fixture está diseñado para permitirlo; esto muestra que las reglas locales de enlace pueden ensamblar desde cero en ese entorno acotado, no que aparezca orden en un universo abierto. El escenario 8 conserva la geometría alternativa y el 9 muestra que desactivar afinidad permite enlaces que la selectividad química rechaza. El 12 forma agregados pequeños (mayor tamaño 4) sin semilla: `obs_new_related=0`, todos independientes y sin fragmentos porque no hay estructura inicial de comparación.
+
+### Universos inicialmente dispersos (sin semilla ni copia estructural programada)
+
+36×36, 900 pasos, densidad 350, presupuesto/límite 240, 5 semillas; no existe en el motor ninguna operación de copia global ni replicación programada. El observador mide equivalencia traslación/rotación, similitud parcial, composición, relación con estructuras iniciales, fragmentos y recambio.
+
+| Condición | E. externa | Ocup. | Grupos | Mayor | Enlaz. | Carga | Sumidero | Relax | Transf. | Carga quím. | Nuevas / indep. / rel. | Recambio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| Disperso fase 20 (selectiva+alineación+catálisis) | 240 | 423 | 48 | 3 | 99 | 168 | 22 | 10 | 1 | 12 | 48 / 48 / 0 | 222 |
+| Base sin selectividad | 240 | 387 | 42 | 7 | 99 | 107 | 23 | 1 | 0 | 2 | 42 / 42 / 0 | 317 |
+| Sin afinidad | 240 | 405 | 13 | 2 | 28 | 150 | 28 | 3 | 0 | 3 | 13 / 13 / 0 | 155 |
+| Sin catálisis | 240 | 414 | 54 | 3 | 114 | 159 | 26 | 10 | 0 | 10 | 54 / 54 / 0 | 214 |
+| Sin flujo energético | 0 | 426 | 59 | 3 | 122 | 0 | 0 | 0 | 0 | 0 | 59 / 59 / 0 | 238 |
+
+Resultado negativo/débil: en estos horizontes y tamaños los mecanismos de fase 20 no aumentan de forma marcada el tamaño de los grupos ni producen estructuras relacionadas con una configuración previa (`obs_new_related=0` en todas las condiciones; sin estructura inicial el observador clasifica los agregados como independientes, no como descendencia). La selectividad reduce el número de enlaces frente a la base y la falta de afinidad los reduce aún más; sin flujo sigue habiendo formación/ruptura local de enlaces pequeños, pero sin carga ni química activa. El recambio alto refleja componentes que se deshacen y reforman con la misma firma en celdas distintas, no herencia ni mantenimiento. La similitud parcial máxima de 100 corresponde a pares de componentes pequeñas equivalentes dentro de la misma instantánea, no a copias de una plantilla. No se declara replicación, herencia, evolución, metabolismo ni vida.
+
+### Límites de la fase 20
+
+- Los escenarios 6–12 son fixtures locales con transporte desactivado; sirven para aislar reglas, no para extrapolar emergencia en universos abiertos.
+- El observador tiene coste cuadrático en el número de componentes y similitud parcial acotada a componentes de hasta 48 sitios (para mayores usa una cota de composición ×0,25); las comparaciones de similitud parcial se limitan a composiciones con similitud ≥0,8.
+- La captación equivalente usa un coste uniforme de excitación de 3 (`--active-cost 3`); otras políticas de coste pueden cambiar el reparto entre química y calor aunque la energía externa total sea la misma.
+- Los resultados usan 5 semillas, 36×36/24×24 y horizontes de 400–900 pasos; la ausencia de estructuras relacionadas o de ventaja es un resultado para este régimen y no una prueba general.
+- `ALT18` v3 solo es legible por esta versión; la lectura de v1/v2 se prueba con fixtures exactos y extensiones de fase 20 inertes.

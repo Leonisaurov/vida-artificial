@@ -18,7 +18,10 @@ static void usage(FILE *f) {
           "  [--supply-zone all|left|right]\n"
           "  [--no-step-audit] [--no-sample]\n"
           "  [--disturb-at N --disturb-count K]\n"
-          "  [--scenario 0..4] [--list-scenarios]\n"
+          "  [--selective] [--no-selective] [--alignment] [--no-alignment]\n"
+          "  [--catalysis] [--no-catalysis] [--no-supply] [--no-sink]\n"
+          "  [--supply-limit N] [--observe]\n"
+          "  [--scenario 0..12] [--list-scenarios]\n"
           "  [--load FILE] [--save FILE] [--csv FILE] [--check]\n", f);
 }
 static bool num(const char *s, long long min, long long max, long long *out) {
@@ -54,10 +57,19 @@ static void put_csv_header(FILE *f) {
           "chem_relax,chem_transfer,chem_free_reaction,chem_catalyzed,"
           "chem_reorient,chem_pivot,chem_orient,chem_excite_charge,"
           "chem_rej_incompat,chem_rej_energy,chem_rej_bonds,"
-          "supply_rejected_active,hash\n", f);
+          "supply_rejected_active,chem_relax_free,chem_relax_bonded,"
+          "chem_transfer_from_free,chem_transfer_to_bonded,"
+          "charge_free_to_group,chem_align,supply_rejected_limit,"
+          "obs_updates,obs_initial,obs_final,obs_sig_classes,"
+          "obs_composition_classes,obs_equiv_pairs,obs_related_pairs,"
+          "obs_new_related,obs_fragments,obs_modified,obs_original_survivors,"
+          "obs_turnover,obs_max_partial_x100,obs_new_structures,"
+          "obs_new_independent,selective,alignment,catalysis,supply_limit,"
+          "hash\n", f);
 }
 static void print_row(FILE *f, AltWorld *w, uint64_t seed, int density,
-                      bool audit, uint64_t hash, size_t mem, size_t ws) {
+                      bool audit, uint64_t hash, size_t mem, size_t ws,
+                      const AltObserverSummary *os) {
     AltSnapshot m;
     alt_measure((AltWorld *)w, &m);
     int64_t total = alt_total_energy(w, NULL);
@@ -112,6 +124,21 @@ static void print_row(FILE *f, AltWorld *w, uint64_t seed, int density,
         (long long)k->chem_orient, (long long)k->chem_excite_charge,
         (long long)k->chem_rej_incompat, (long long)k->chem_rej_energy,
         (long long)k->chem_rej_bonds, (long long)k->supply_rejected_active,
+        (long long)k->chem_relax_free, (long long)k->chem_relax_bonded,
+        (long long)k->chem_transfer_from_free,
+        (long long)k->chem_transfer_to_bonded,
+        (long long)k->charge_free_to_group, (long long)k->chem_align,
+        (long long)k->supply_rejected_limit,
+        (long long)os->updates, (long long)os->initial_structures,
+        (long long)os->final_structures, (long long)os->sig_classes,
+        (long long)os->composition_classes, (long long)os->equivalent_pairs,
+        (long long)os->related_pairs, (long long)os->new_related,
+        (long long)os->fragments, (long long)os->modified,
+        (long long)os->original_survivors,
+        (long long)os->turnover_persist, (long long)os->max_partial_x100,
+        (long long)os->new_structures, (long long)os->new_independent,
+        c->selective, c->alignment, c->catalysis,
+        (long long)c->supply_limit,
     };
     fprintf(f, "%c", 'A' + (int)(c->potential ? (c->arms ? 3 : 1)
                                              : (c->arms ? 2 : 0)));
@@ -126,7 +153,7 @@ int main(int argc, char **argv) {
     uint64_t seed = 1, steps = 200, every = 50;
     int density = 300, heat = 4, charge = 0;
     const char *load = NULL, *save = NULL, *csv = NULL;
-    bool check = false, sampling = true;
+    bool check = false, sampling = true, observe = false;
     int scenario = -1;
     uint64_t disturb_at = 0, disturb_count = 0;
     for (int i = 1; i < argc; ++i) {
@@ -146,6 +173,15 @@ int main(int argc, char **argv) {
         if (!strcmp(a, "--allow-bonded-supply")) { c.supply_free_only = false; continue; }
         if (!strcmp(a, "--supply-excite")) { c.supply_excite = true; continue; }
         if (!strcmp(a, "--no-supply-excite")) { c.supply_excite = false; continue; }
+        if (!strcmp(a, "--selective")) { c.selective = true; c.arms = true; continue; }
+        if (!strcmp(a, "--no-selective")) { c.selective = false; continue; }
+        if (!strcmp(a, "--alignment")) { c.alignment = true; continue; }
+        if (!strcmp(a, "--no-alignment")) { c.alignment = false; continue; }
+        if (!strcmp(a, "--catalysis")) { c.catalysis = true; continue; }
+        if (!strcmp(a, "--no-catalysis")) { c.catalysis = false; continue; }
+        if (!strcmp(a, "--no-supply")) { c.supply = false; continue; }
+        if (!strcmp(a, "--no-sink")) { c.sink = false; continue; }
+        if (!strcmp(a, "--observe")) { observe = true; continue; }
         if (!strcmp(a, "--check")) { check = true; continue; }
         if (!strcmp(a, "--no-step-audit")) { c.step_audit = false; continue; }
         if (!strcmp(a, "--no-sample")) { sampling = false; continue; }
@@ -197,6 +233,7 @@ int main(int argc, char **argv) {
             else if (!strcmp(a, "--share")) c.share_rate = (uint32_t)n;
             else if (!strcmp(a, "--diffuse")) c.diffuse_rate = (uint32_t)n;
             else if (!strcmp(a, "--active-cost")) c.active_cost = (uint32_t)n;
+            else if (!strcmp(a, "--supply-limit")) c.supply_limit = (uint64_t)n;
             else if (!strcmp(a, "--scenario")) {
                 if (n < 0 || n >= ALT_SCENARIO_COUNT) return 2;
                 scenario = (int)n;
@@ -232,6 +269,9 @@ int main(int argc, char **argv) {
         alt_rebase(&w);
         alt_sample(&w);
     }
+    AltObserver *obs = observe ? alt_observer_create() : NULL;
+    if (observe && !obs) { alt_world_free(&w); return 2; }
+    if (obs) alt_observer_update(obs, &w);
     bool audit = true;
     for (uint64_t step = 0; step < steps; ++step) {
         if (disturb_at && disturb_count && w.tick + 1 == disturb_at) {
@@ -239,17 +279,25 @@ int main(int argc, char **argv) {
         }
         if (!alt_step(&w)) { audit = false; break; }
         if (sampling && (w.tick % every == 0 || step + 1 == steps)) alt_sample(&w);
+        if (obs && sampling && (w.tick % every == 0 || step + 1 == steps))
+            alt_observer_update(obs, &w);
     }
+    if (obs && (!sampling || steps == 0)) alt_observer_update(obs, &w);
     if (check && !alt_audit(&w, NULL)) audit = false;
     bool saved = true;
     if (save) saved = alt_save(&w, save);
     FILE *f = stdout;
-    if (csv) { f = fopen(csv, "w"); if (!f) { alt_world_free(&w); return 2; } }
+    if (csv) { f = fopen(csv, "w"); if (!f) {
+        alt_observer_free(obs); alt_world_free(&w); return 2; } }
     size_t ws = 0, mem = alt_memory_bytes(&w, &ws);
     uint64_t hash = alt_hash(&w);
+    AltObserverSummary os;
+    memset(&os, 0, sizeof os);
+    if (obs) alt_observer_summary(obs, &os);
     put_csv_header(f);
-    print_row(f, &w, seed, density, audit, hash, mem, ws);
+    print_row(f, &w, seed, density, audit, hash, mem, ws, &os);
     if (csv) fclose(f);
+    alt_observer_free(obs);
     alt_world_free(&w);
     if (!audit || !saved) return 1;
     return 0;

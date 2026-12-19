@@ -219,6 +219,12 @@ void alt_supply_sink_phase(AltWorld *w) {
                     ++w->counters.supply_rejected_empty_reservoir;
                     continue;
                 }
+                if (c->supply_limit &&
+                    w->supplied + w->counters.excitation_energy >=
+                        c->supply_limit) {
+                    ++w->counters.supply_rejected_limit;
+                    continue;
+                }
                 int x = (int)alt_rand(w, (uint32_t)w->width);
                 int y = (int)alt_rand(w, (uint32_t)w->height);
                 if (!in_zone(w, (int)c->exchange_zone, x)) {

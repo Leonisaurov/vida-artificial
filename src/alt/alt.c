@@ -17,6 +17,8 @@ void alt_config_default(AltConfig *c) {
     c->group_move = true; c->structural_dynamics = true;
     c->supply_free_only = true;
     c->supply_excite = false; c->active_cost = 0;
+    c->selective = false; c->alignment = false; c->catalysis = true;
+    c->supply_limit = 0;
     c->exchange_zone = 0;
     c->step_audit = true;
     c->seed = 1;
@@ -89,7 +91,11 @@ bool alt_world_destroy_check(const AltWorld *w) {
 }
 static const char *const ALT_SCENARIO_NAMES[ALT_SCENARIO_COUNT] = {
     "disperso", "energia quimica", "renovacion", "flujo disperso",
-    "recuperacion", "captura controlada"
+    "recuperacion", "captura controlada",
+    "demo controlada: ensamblaje", "control: sin semilla",
+    "control: geometria alterna", "control: sin afinidad",
+    "control: sin flujo energetico", "control: sin catalisis",
+    "control: formacion independiente"
 };
 const char *alt_scenario_name(int scenario) {
     if (scenario < 0 || scenario >= ALT_SCENARIO_COUNT) return "desconocido";
@@ -230,6 +236,122 @@ bool alt_scenario_init(AltWorld *w, const AltConfig *base, int scenario) {
                     scen_put(w, x + 1, y + 1, 2, 1, 3, 0);
                 }
             }
+        }
+        memset(&w->counters, 0, sizeof w->counters);
+        alt_rebase(w);
+        return true;
+    }
+    if (scenario >= 6 && scenario <= 11) {
+        /* Phase-20 mechanism controls (explicitly designed, not emergent):
+           6 = seed chain of 4 C + aligned free C above + two facing C +
+               adjacent misoriented A/B pair below + another pair far right;
+           7 = same environment and composition without any initial bond;
+           8 = same composition (7 C + 2 A + 2 B) in two horizontal dimers
+               plus three free C (different geometry);
+           9 = same as 6 with affinities disabled (facing geometry only);
+           10 = same as 6 without external energy flow (no supply/sink);
+           11 = same as 6 without catalysis.
+           Free-particle alignment and random free rotation are off here so
+           each control isolates the named local mechanism. */
+        scen_ensure_size(&c, 24);
+        c.arms = true;
+        c.selective = true;
+        c.affinity = (scenario != 9);
+        c.arm_valence = true;
+        c.potential = true;
+        c.chemistry = true;
+        c.transport = false; /* fixed local fixture: isolates binding rules */
+        c.thermal = true;
+        c.structural_dynamics = true;
+        c.group_move = false;
+        c.alignment = false;
+        c.catalysis = (scenario != 11);
+        c.supply = (scenario != 10);
+        c.sink = (scenario != 10);
+        c.supply_excite = false;
+        c.supply_free_only = true;
+        if (scenario == 10) c.reservoir = 0;
+        else if (!c.reservoir) c.reservoir = 300;
+        c.supply_rate = 2; c.supply_period = 1;
+        c.sink_rate = 1; c.sink_period = 3;
+        c.barrier_form = 0; c.barrier_break = 4;
+        c.form_rate = 20;
+        c.break_rate = 1;
+        c.rotate_rate = 0;
+        c.chem_rate = 2;
+        c.move_rate = 8;
+        if (!alt_world_init(w, &c)) return false;
+        int cx = w->width / 2, cy = w->height / 2;
+        int sx = cx - 6, sy = cy - 3;
+        int px = cx + 2, py = cy + 3;
+        if (scenario == 8) {
+            /* Two horizontal C dimers (orient 1: W donor / E acceptor) and
+               three free C elsewhere: same 7 C + 2 A + 2 B composition,
+               different geometry/bonding. */
+            for (int row = 0; row < 2; ++row) {
+                int y = sy + row * 2;
+                scen_put(w, sx, y, 3, 1, 2, 0);
+                scen_put(w, sx + 1, y, 3, 1, 2, 0);
+                (void)alt_try_bond(w, sx, y, 1);
+            }
+            scen_put(w, sx + 4, sy + 2, 3, 0, 2, 0);
+            scen_put(w, px, py, 3, 0, 2, 0);
+            scen_put(w, px, py + 1, 3, 2, 2, 0);
+        } else {
+            /* Four C vertical seed (N donor / S acceptor), one aligned free
+               C above the chain and two facing C (3|3, affinity-incompatible
+               in selective mode, geometrically compatible without affinity). */
+            for (int k = 0; k < 4; ++k)
+                scen_put(w, sx, sy + k, 3, 0, 2, 0);
+            scen_put(w, sx, sy - 1, 3, 0, 2, 0);
+            if (scenario != 7) {
+                for (int k = 0; k + 1 < 4; ++k)
+                    (void)alt_try_bond(w, sx, sy + k, 2);
+            }
+            scen_put(w, px, py, 3, 0, 2, 0);
+            scen_put(w, px, py + 1, 3, 2, 2, 0);
+        }
+        /* A/B pair directly below the seed (A faces the seed, B is sideways)
+           and a second misoriented pair far right, identical in controls. */
+        scen_put(w, sx, sy + 4, 1, 0, 2, 0);
+        scen_put(w, sx + 1, sy + 4, 2, 1, 2, 0);
+        scen_put(w, cx + 2, cy - 1, 1, 1, 2, 0);
+        scen_put(w, cx + 1, cy - 1, 2, 1, 2, 0);
+        memset(&w->counters, 0, sizeof w->counters);
+        alt_rebase(w);
+        return true;
+    }
+    if (scenario == 12) {
+        /* Independent local formation from dispersed A/B matter only: no
+           designed seed or structure, alignment and selective affinities on.
+           This is a mechanism control, not a claim of emergence. */
+        scen_ensure_size(&c, 24);
+        c.arms = true;
+        c.selective = true;
+        c.affinity = true;
+        c.arm_valence = true;
+        c.potential = true;
+        c.chemistry = true; c.transport = true; c.thermal = true;
+        c.group_move = true; c.structural_dynamics = true;
+        c.alignment = true; c.catalysis = true;
+        c.supply = true; c.supply_excite = false; c.supply_free_only = true;
+        c.sink = true;
+        if (!c.reservoir) c.reservoir = 300;
+        c.supply_rate = 2; c.supply_period = 1;
+        c.sink_rate = 1; c.sink_period = 3;
+        c.barrier_form = 0; c.barrier_break = 3;
+        c.break_rate = 1;
+        if (c.form_rate < 25) c.form_rate = 25;
+        if (c.chem_rate < 30) c.chem_rate = 30;
+        c.move_rate = 20;
+        if (!alt_world_init(w, &c)) return false;
+        int n = w->width * w->height;
+        for (int k = 0; k < n; ++k) {
+            AltSite *s = &w->sites[k];
+            if ((int)alt_rand(w, 1000) >= 350) continue;
+            s->type = (uint8_t)(1 + alt_rand(w, 2)); /* A or B only */
+            s->heat = alt_rand(w, 6);
+            s->orient = (uint8_t)alt_rand(w, 4);
         }
         memset(&w->counters, 0, sizeof w->counters);
         alt_rebase(w);
@@ -385,7 +507,11 @@ uint64_t alt_hash(const AltWorld *w) {
         w->counters.chem_orient, w->counters.chem_excite_charge,
         w->counters.chem_rej_incompat, w->counters.chem_rej_energy,
         w->counters.chem_rej_bonds, w->counters.bond_heat_released,
-        w->counters.bond_heat_absorbed, w->counters.events_total};
+        w->counters.bond_heat_absorbed, w->counters.chem_relax_free,
+        w->counters.chem_relax_bonded, w->counters.chem_transfer_from_free,
+        w->counters.chem_transfer_to_bonded,
+        w->counters.charge_free_to_group, w->counters.chem_align,
+        w->counters.supply_rejected_limit, w->counters.events_total};
     for (size_t k = 0; k < sizeof counters / sizeof counters[0]; ++k)
         h = mix_u64(h, counters[k]);
     for (size_t i = 0; i < w->count; ++i) h = hash_site(h, &w->sites[i]);

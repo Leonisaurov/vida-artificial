@@ -19,6 +19,8 @@ typedef struct {
     LifeCamera cam;
     AltWorld world;
     AltConfig initial;
+    AltObserver *obs;
+    AltObserverSummary obs_sum;
     uint64_t seed;
     bool paused, should_quit, loaded;
     int speed;
@@ -51,6 +53,21 @@ static const SDL_Color MATTER[5] = {
 };
 static const char *TYPE_NAME[5] = {"--", "A", "B", "C", "D"};
 static const char *DIR_NAME[4] = {"N", "E", "S", "W"};
+static const char *scenario_kind(int sc) {
+    if (sc >= 5 && sc <= 11) return "control disenado (no espontaneo)";
+    if (sc == 12) return "formacion independiente sin semilla";
+    if (sc == 0 || sc == 3) return "universo disperso espontaneo";
+    return "escenario de mecanismo (fixture)";
+}
+static void refresh_observer(AltUi *ui, bool fresh) {
+    if (fresh) {
+        if (ui->obs) alt_observer_free(ui->obs);
+        ui->obs = alt_observer_create();
+    }
+    if (ui->obs && ui->world.sites) alt_observer_update(ui->obs, &ui->world);
+    memset(&ui->obs_sum, 0, sizeof ui->obs_sum);
+    if (ui->obs) alt_observer_summary(ui->obs, &ui->obs_sum);
+}
 
 static void draw_text(AltUi *ui, const char *text, float x, float y, bool bold,
                       SDL_Color col) {
@@ -314,12 +331,19 @@ static void draw_panel(AltUi *ui, int win_w) {
           c->arms ? " dir" : "", c->potential ? " pot" : "",
           (unsigned long long)w->tick, ui->paused ? "PAUSA" : "activo",
           ui->speed); y += 17;
+    textf(ui, px + 14, y, false, MUTED,
+          "Afinidad %s | selectiva %s | alineacion %s | catalisis %s",
+          c->affinity ? "si" : "no", c->selective ? "si" : "no",
+          c->alignment ? "si" : "no", c->catalysis ? "si" : "no");
+    y += 17;
     textf(ui, px + 14, y, false,
           audit ? (SDL_Color){52, 211, 153, 255}
                 : (SDL_Color){248, 113, 113, 255},
           "Auditoria %s | escenario %d: %s",
           audit ? "OK" : "FALLO", ui->scenario,
           alt_scenario_name(ui->scenario)); y += 17;
+    textf(ui, px + 14, y, false, MUTED, "Tipo de mundo: %s",
+          scenario_kind(ui->scenario)); y += 17;
     textf(ui, px + 14, y, false, TEXT,
           "Ocup. %llu | libres %llu | enlaz. %d | grupos %d (mayor %d)",
           (unsigned long long)m.occupied, (unsigned long long)m.free_sites,
@@ -388,7 +412,32 @@ static void draw_panel(AltUi *ui, int win_w) {
           "Disipacion: sumidero %llu | perturb. %lld (%llu sitios)",
           (unsigned long long)k->heat_sink_units,
           (long long)w->disturbance_out,
-          (unsigned long long)w->disturbance_sites); y += 21;
+          (unsigned long long)w->disturbance_sites); y += 17;
+    const AltObserverSummary *os = &ui->obs_sum;
+    textf(ui, px + 14, y, false, ACCENT,
+          "Observador: %llu->%llu estructuras | clases %llu | comp. %llu",
+          (unsigned long long)os->initial_structures,
+          (unsigned long long)os->final_structures,
+          (unsigned long long)os->sig_classes,
+          (unsigned long long)os->composition_classes); y += 17;
+    textf(ui, px + 14, y, false, TEXT,
+          "  equiv. %llu rel. %llu | nuevas %llu (rel. %llu indep. %llu)",
+          (unsigned long long)os->equivalent_pairs,
+          (unsigned long long)os->related_pairs,
+          (unsigned long long)os->new_structures,
+          (unsigned long long)os->new_related,
+          (unsigned long long)os->new_independent); y += 17;
+    textf(ui, px + 14, y, false, TEXT,
+          "  frag. %llu modif. %llu orig. %llu | recambio %llu | parcial %llu%%",
+          (unsigned long long)os->fragments,
+          (unsigned long long)os->modified,
+          (unsigned long long)os->original_survivors,
+          (unsigned long long)os->turnover_persist,
+          (unsigned long long)os->max_partial_x100); y += 17;
+    textf(ui, px + 14, y, false, MUTED,
+          "  transfer. libre->grupo %llu | alineaciones %llu",
+          (unsigned long long)k->charge_free_to_group,
+          (unsigned long long)k->chem_align); y += 21;
     set_color(ui->renderer, BORDER);
     SDL_RenderLine(ui->renderer, px + 12, y, px + 368, y); y += 8;
     if (ui->selected >= 0 && (size_t)ui->selected < w->count) {
@@ -493,10 +542,10 @@ static void draw_panel(AltUi *ui, int win_w) {
           ui->view == 2 ? "calor" : "energia");
     fy += 17;
     textf(ui, px + 14, fy, false, MUTED,
-          "1-6 escenario | M modo | C quimica | H estructura");
+          "1-9 escenario | N/P siguiente/anterior | M modo | C quimica");
     fy += 17;
     textf(ui, px + 14, fy, false, MUTED,
-          "E excitacion | B suministro | D perturbar | R reiniciar");
+          "H estructura | E excitacion | B suministro | D perturbar | R reiniciar");
     fy += 17;
     textf(ui, px + 14, fy, false, MUTED,
           "S guardar | L cargar (ALT18) | clic inspeccionar | rueda zoom");
@@ -520,6 +569,7 @@ static void reset_world(AltUi *ui) {
     if (alt_scenario_init(&ui->world, &base, ui->scenario)) {
         alt_world_free(&old);
         alt_sample(&ui->world);
+        refresh_observer(ui, true);
     } else {
         ui->world = old;
     }
@@ -534,7 +584,7 @@ static void draw_header(AltUi *ui, int win_w) {
     textf(ui, 14, 13, true, ACCENT, "ALT · segundo universo fisico-quimico experimental");
     const AltConfig *c = &ui->world.config;
     textf(ui, 430, 15, false, MUTED,
-          "A=tabla B=potencial C=direccional D=combinacion | actual %c | Fase 19 | %s",
+          "A=tabla B=potencial C=direccional D=combinacion | actual %c | Fase 20 | %s",
           c->potential ? (c->arms ? 'D' : 'B') : (c->arms ? 'C' : 'A'),
           alt_scenario_name(ui->scenario));
 }
@@ -586,6 +636,7 @@ int main(int argc, char **argv) {
     ui.hist_sel = -1; ui.scenario = scenario_arg;
     if (!alt_scenario_init(&ui.world, &cfg, ui.scenario)) return 1;
     alt_sample(&ui.world);
+    refresh_observer(&ui, true);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init fallo: %s\n", SDL_GetError());
         alt_world_free(&ui.world); return 1;
@@ -656,8 +707,17 @@ int main(int argc, char **argv) {
                     if (ui.speed < 8) ui.speed++;
                 } else if (k == SDLK_MINUS) { if (ui.speed > 1) ui.speed--; }
                 else if (k == SDLK_V) ui.view = (ui.view + 1) & 3;
-                else if (k >= SDLK_1 && k <= SDLK_6) {
+                else if (k >= SDLK_1 && k <= SDLK_9) {
                     ui.scenario = (int)(k - SDLK_1);
+                    reset_world(&ui);
+                    layout(&ui, win_w, win_h);
+                } else if (k == SDLK_N) {
+                    ui.scenario = (ui.scenario + 1) % ALT_SCENARIO_COUNT;
+                    reset_world(&ui);
+                    layout(&ui, win_w, win_h);
+                } else if (k == SDLK_P) {
+                    ui.scenario = (ui.scenario + ALT_SCENARIO_COUNT - 1) %
+                                  ALT_SCENARIO_COUNT;
                     reset_world(&ui);
                     layout(&ui, win_w, win_h);
                 } else if (k == SDLK_M) {
@@ -690,6 +750,8 @@ int main(int argc, char **argv) {
                     memset(&loaded, 0, sizeof loaded);
                     if (alt_load(&loaded, "alt-ui-save.alt")) {
                         alt_world_free(&ui.world); ui.world = loaded;
+                        alt_sample(&ui.world);
+                        refresh_observer(&ui, true);
                         ui.selected = -1; ui.hist_n = 0; ui.hist_sel = -1;
                         ui.have_prev = false;
                         layout(&ui, win_w, win_h);
@@ -706,6 +768,7 @@ int main(int argc, char **argv) {
             while (acc >= 1.0 && budget < 16) {
                 if (!alt_step(&ui.world)) { ui.paused = true; break; }
                 alt_sample(&ui.world);
+                refresh_observer(&ui, false);
                 acc -= 1.0; budget++;
             }
             if (acc > 4) acc = 0;
@@ -730,6 +793,7 @@ int main(int argc, char **argv) {
     SDL_DestroyRenderer(ui.renderer);
     SDL_DestroyWindow(ui.window);
     SDL_Quit();
+    if (ui.obs) alt_observer_free(ui.obs);
     alt_world_free(&ui.world);
     return 0;
 }

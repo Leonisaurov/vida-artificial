@@ -18,6 +18,41 @@ typedef struct {
     int32_t disturb_bonded_before, disturb_bonded_immediate,
             disturb_groups_before, disturb_groups_immediate;
 } AltSaveState;
+/* Exact phase-19 (ALT18 v2) layouts, kept only for backwards loading. */
+typedef struct {
+    int width, height;
+    bool arms, affinity, arm_valence, potential, chemistry, transport, thermal,
+         group_move, structural_dynamics, supply, sink;
+    uint32_t barrier_form, barrier_break;
+    uint64_t reservoir;
+    uint32_t supply_rate, supply_period, sink_rate, sink_period;
+    uint32_t form_rate, break_rate, rotate_rate, move_rate, group_rate;
+    uint32_t chem_rate, share_rate, diffuse_rate, supply_tries;
+    uint32_t exchange_zone;
+    bool supply_free_only, supply_excite, step_audit;
+    uint32_t active_cost;
+    uint64_t seed;
+} AltConfigV2;
+typedef struct {
+    uint64_t bond_form, bond_break, form_rej_incompat, form_rej_barrier,
+             form_rej_heat, break_rej_barrier, break_rej_heat;
+    uint64_t rotations, moves, group_moves, group_move_rejected;
+    uint64_t chem_incorporate, chem_release, chem_exchange;
+    uint64_t chem_rej, chem_heat_rejected;
+    uint64_t charge_shared_units, heat_diffused_units;
+    uint64_t charge_supplied, supply_rejected_zone, supply_rejected_ineligible,
+             supply_rejected_bonded, supply_rejected_full,
+             supply_rejected_empty_reservoir, supply_attempts;
+    uint64_t charge_spent_bonds, charge_spent_chem, charge_spent_move;
+    uint64_t charge_to_heat, heat_sink_units;
+    uint64_t charge_from_chem, charge_to_chem;
+    uint64_t excitation_supplied, excitation_energy;
+    uint64_t chem_relax, chem_transfer, chem_free_reaction, chem_catalyzed;
+    uint64_t chem_reorient, chem_pivot, chem_orient, chem_excite_charge;
+    uint64_t chem_rej_incompat, chem_rej_energy, chem_rej_bonds;
+    uint64_t bond_heat_released, bond_heat_absorbed;
+    uint64_t events_total;
+} AltCountersV2;
 /* Exact phase-18 (ALT18 v1) layouts, kept only for backwards loading. */
 typedef struct {
     int width, height;
@@ -114,7 +149,7 @@ bool alt_save(const AltWorld *w, const char *path) {
     }
     if (!f) { free(tmp); return false; }
     AltIO io = {f, UINT64_C(14695981039346656037), true};
-    uint32_t version = 2;
+    uint32_t version = 3;
     uint32_t sc = (uint32_t)sizeof(AltConfig);
     uint32_t cc = (uint32_t)sizeof(AltCounters);
     uint32_t site_size = (uint32_t)sizeof(AltSite);
@@ -136,6 +171,84 @@ bool alt_save(const AltWorld *w, const char *path) {
     if (!io.ok) (void)remove(tmp);
     free(tmp);
     return io.ok;
+}
+static void config_from_v2(const AltConfigV2 *o, AltConfig *n) {
+    memset(n, 0, sizeof *n);
+    n->width = o->width; n->height = o->height;
+    n->arms = o->arms; n->affinity = o->affinity;
+    n->arm_valence = o->arm_valence; n->potential = o->potential;
+    n->chemistry = o->chemistry; n->transport = o->transport;
+    n->thermal = o->thermal; n->group_move = o->group_move;
+    n->structural_dynamics = o->structural_dynamics;
+    n->supply = o->supply; n->sink = o->sink;
+    n->barrier_form = o->barrier_form; n->barrier_break = o->barrier_break;
+    n->reservoir = o->reservoir;
+    n->supply_rate = o->supply_rate; n->supply_period = o->supply_period;
+    n->sink_rate = o->sink_rate; n->sink_period = o->sink_period;
+    n->form_rate = o->form_rate; n->break_rate = o->break_rate;
+    n->rotate_rate = o->rotate_rate; n->move_rate = o->move_rate;
+    n->group_rate = o->group_rate; n->chem_rate = o->chem_rate;
+    n->share_rate = o->share_rate; n->diffuse_rate = o->diffuse_rate;
+    n->supply_tries = o->supply_tries; n->exchange_zone = o->exchange_zone;
+    n->supply_free_only = o->supply_free_only;
+    n->supply_excite = o->supply_excite;
+    n->step_audit = o->step_audit;
+    n->active_cost = o->active_cost;
+    n->seed = o->seed;
+    /* Phase-20 extensions absent from v2 keep phase-19 behaviour. */
+    n->selective = false;
+    n->alignment = false;
+    n->catalysis = true; /* catalysis was unconditional in phase 19 */
+    n->supply_limit = 0;
+}
+static void counters_from_v2(const AltCountersV2 *o, AltCounters *n) {
+    memset(n, 0, sizeof *n);
+    n->bond_form = o->bond_form; n->bond_break = o->bond_break;
+    n->form_rej_incompat = o->form_rej_incompat;
+    n->form_rej_barrier = o->form_rej_barrier;
+    n->form_rej_heat = o->form_rej_heat;
+    n->break_rej_barrier = o->break_rej_barrier;
+    n->break_rej_heat = o->break_rej_heat;
+    n->rotations = o->rotations; n->moves = o->moves;
+    n->group_moves = o->group_moves;
+    n->group_move_rejected = o->group_move_rejected;
+    n->chem_incorporate = o->chem_incorporate;
+    n->chem_release = o->chem_release;
+    n->chem_exchange = o->chem_exchange;
+    n->chem_rej = o->chem_rej;
+    n->chem_heat_rejected = o->chem_heat_rejected;
+    n->charge_shared_units = o->charge_shared_units;
+    n->heat_diffused_units = o->heat_diffused_units;
+    n->charge_supplied = o->charge_supplied;
+    n->supply_rejected_zone = o->supply_rejected_zone;
+    n->supply_rejected_ineligible = o->supply_rejected_ineligible;
+    n->supply_rejected_bonded = o->supply_rejected_bonded;
+    n->supply_rejected_full = o->supply_rejected_full;
+    n->supply_rejected_empty_reservoir = o->supply_rejected_empty_reservoir;
+    n->supply_attempts = o->supply_attempts;
+    n->charge_spent_bonds = o->charge_spent_bonds;
+    n->charge_spent_chem = o->charge_spent_chem;
+    n->charge_spent_move = o->charge_spent_move;
+    n->charge_to_heat = o->charge_to_heat;
+    n->heat_sink_units = o->heat_sink_units;
+    n->charge_from_chem = o->charge_from_chem;
+    n->charge_to_chem = o->charge_to_chem;
+    n->excitation_supplied = o->excitation_supplied;
+    n->excitation_energy = o->excitation_energy;
+    n->chem_relax = o->chem_relax;
+    n->chem_transfer = o->chem_transfer;
+    n->chem_free_reaction = o->chem_free_reaction;
+    n->chem_catalyzed = o->chem_catalyzed;
+    n->chem_reorient = o->chem_reorient;
+    n->chem_pivot = o->chem_pivot;
+    n->chem_orient = o->chem_orient;
+    n->chem_excite_charge = o->chem_excite_charge;
+    n->chem_rej_incompat = o->chem_rej_incompat;
+    n->chem_rej_energy = o->chem_rej_energy;
+    n->chem_rej_bonds = o->chem_rej_bonds;
+    n->bond_heat_released = o->bond_heat_released;
+    n->bond_heat_absorbed = o->bond_heat_absorbed;
+    n->events_total = o->events_total;
 }
 static void config_from_v1(const AltConfigV1 *o, AltConfig *n) {
     memset(n, 0, sizeof *n);
@@ -161,6 +274,11 @@ static void config_from_v1(const AltConfigV1 *o, AltConfig *n) {
     n->structural_dynamics = false;
     n->supply_excite = false;
     n->active_cost = 0;
+    /* Phase-20 extensions absent from v1 also keep prior behaviour. */
+    n->selective = false;
+    n->alignment = false;
+    n->catalysis = true;
+    n->supply_limit = 0;
 }
 static void counters_from_v1(const AltCountersV1 *o, AltCounters *n) {
     memset(n, 0, sizeof *n);
@@ -294,7 +412,76 @@ bool alt_load(AltWorld *out, const char *path) {
         *out = loaded;
         return true;
     }
-    if (version != 2 || sc != sizeof(AltConfig) ||
+    if (version == 2) {
+        if (sc != sizeof(AltConfigV2) || cc != sizeof(AltCountersV2) ||
+            site_size != sizeof(AltSite)) {
+            fclose(f); return false;
+        }
+        AltConfigV2 cv2;
+        AltCountersV2 kv2;
+        if (!io_read(&io, &cv2, sizeof cv2)) { fclose(f); return false; }
+        config_from_v2(&cv2, &cfg);
+        if (cfg.width < 4 || cfg.width > 512 ||
+            cfg.height < 4 || cfg.height > 512) {
+            fclose(f); return false;
+        }
+        AltWorld w;
+        if (!alt_world_init(&w, &cfg)) { fclose(f); return false; }
+        size_t count = w.count;
+        if (!io_read(&io, &kv2, sizeof kv2) ||
+            !io_read(&io, &state, sizeof state) ||
+            !io_read(&io, w.sites, count * sizeof(AltSite)) ||
+            !io_read(&io, w.prev_bonded, count) ||
+            !io_read(&io, w.first_bonded, count)) {
+            alt_world_free(&w); fclose(f); return false;
+        }
+        counters_from_v2(&kv2, &w.counters);
+        uint64_t expected = io.h;
+        uint64_t actual = 0;
+        if (!io_read(&io, &actual, 8) || actual != expected) {
+            alt_world_free(&w); fclose(f); return false;
+        }
+        unsigned char extra;
+        if (fread(&extra, 1, 1, f) != 0) {
+            alt_world_free(&w); fclose(f); return false;
+        }
+        fclose(f);
+        bool ok = true;
+        w.tick = state.tick; w.rng = state.rng;
+        w.reservoir_initial = state.reservoir_initial;
+        w.reservoir = state.reservoir; w.supplied = state.supplied;
+        w.sink_out = state.sink_out;
+        w.supply_done = state.supply_done; w.sink_done = state.sink_done;
+        w.initial_charge = state.initial_charge;
+        w.moves = state.moves; w.rotations = state.rotations;
+        w.group_moves = state.group_moves;
+        w.initial_total = state.initial_total;
+        w.groups_sum = state.groups_sum; w.samples = state.samples;
+        w.active_frames = state.active_frames;
+        w.turnover_sum = state.turnover_sum;
+        w.first_bonded_sites = state.first_bonded_sites;
+        w.first_still_bonded = state.first_still_bonded;
+        w.max_charge_in_groups = state.max_charge_in_groups;
+        w.sum_charge_in_groups = state.sum_charge_in_groups;
+        w.frames_group_charge = state.frames_group_charge;
+        w.initial_atom_a = state.initial_atom_a;
+        w.initial_atom_b = state.initial_atom_b;
+        w.atom_a_disturbed = state.atom_a_disturbed;
+        w.atom_b_disturbed = state.atom_b_disturbed;
+        w.disturbance_out = state.disturbance_out;
+        w.charge_disturbed = state.charge_disturbed;
+        w.disturbance_sites = state.disturbance_sites;
+        w.disturb_bonded_before = state.disturb_bonded_before;
+        w.disturb_bonded_immediate = state.disturb_bonded_immediate;
+        w.disturb_groups_before = state.disturb_groups_before;
+        w.disturb_groups_immediate = state.disturb_groups_immediate;
+        if (!alt_audit(&w, NULL)) ok = false;
+        if (!ok) { alt_world_free(&w); return false; }
+        if (w.sig_hashes) memset(w.sig_hashes, 0, w.sig_cap * sizeof(uint64_t));
+        *out = w;
+        return true;
+    }
+    if (version != 3 || sc != sizeof(AltConfig) ||
         cc != sizeof(AltCounters) || site_size != sizeof(AltSite) ||
         !io_read(&io, &cfg, sizeof cfg)) {
         fclose(f); return false;

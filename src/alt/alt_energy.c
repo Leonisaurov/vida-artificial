@@ -14,15 +14,29 @@ const uint8_t alt_base_arms[ALT_TYPE_COUNT][4] = {
     {0, 0, 0, 0}, {2, 0, 0, 0}, {1, 1, 0, 0},
     {2, 1, 1, 0}, {2, 2, 1, 1}
 };
+/* Phase-20 selective complementary arms (values 1/2/3):
+   1 (donor) faces 3 (acceptor) with weight 3; 2 faces only 2 with weight 1.
+   A has one donor arm, B one acceptor arm, C is a straight donor/acceptor
+   pair (N=1, S=3) and D is a bent donor/weak-acceptor pair (N=1, E=2).
+   Thus A+B can react when facing, C chains head-to-tail, D pairs weakly
+   with D when its 2 arm faces another 2 arm, and other pairs are rejected. */
+const uint8_t alt_select_arms[ALT_TYPE_COUNT][4] = {
+    {0, 0, 0, 0}, {1, 0, 0, 0}, {3, 0, 0, 0},
+    {1, 0, 3, 0}, {1, 2, 0, 0}
+};
+static const uint8_t (*arm_table(const AltConfig *c))[4] {
+    return c->selective ? alt_select_arms : alt_base_arms;
+}
 static const int8_t ADX[4] = {0, 1, 0, -1};
 static const int8_t ADY[4] = {-1, 0, 1, 0};
 
 uint8_t alt_arms(const AltConfig *c, uint8_t type, uint8_t orient) {
     if (!type || type >= ALT_TYPE_COUNT) return 0;
-    if (!c->arms) return 0;
+    if (!c->arms && !c->selective) return 0;
     uint8_t out = 0;
+    const uint8_t (*tab)[4] = arm_table(c);
     for (int d = 0; d < 4; ++d) {
-        uint8_t a = alt_base_arms[type][(d + orient) & 3];
+        uint8_t a = tab[type][(d + orient) & 3];
         out |= (uint8_t)(a << (2 * d));
     }
     return out;
@@ -34,9 +48,10 @@ uint8_t alt_arm_at(const AltConfig *c, const AltSite *s, int d) {
 }
 unsigned alt_valence(const AltConfig *c, uint8_t type) {
     if (!type || type >= ALT_TYPE_COUNT) return 0;
-    if (c->arm_valence && c->arms) {
+    if (c->arm_valence && (c->arms || c->selective)) {
         unsigned n = 0;
-        for (int d = 0; d < 4; ++d) if (alt_base_arms[type][(d + 0) & 3]) ++n;
+        const uint8_t (*tab)[4] = arm_table(c);
+        for (int d = 0; d < 4; ++d) if (tab[type][(d + 0) & 3]) ++n;
         return n;
     }
     return alt_legacy_valence[type];
@@ -52,10 +67,16 @@ static unsigned legacy_weight(uint8_t a, uint8_t b) {
 unsigned alt_bond_weight(const AltConfig *c, uint8_t ta, uint8_t oa, int dir,
                          uint8_t tb, uint8_t ob) {
     if (dir < 0 || dir > 3) return 0;
-    if (!c->arms) return legacy_weight(ta, tb);
+    if (!c->arms && !c->selective) return legacy_weight(ta, tb);
     uint8_t aa = alt_arm_at(c, &(AltSite){.type=ta, .orient=oa}, dir);
     uint8_t bb = alt_arm_at(c, &(AltSite){.type=tb, .orient=ob}, (dir + 2) & 3);
     if (!aa || !bb) return 0;
+    if (c->selective) {
+        if (!c->affinity) return 1; /* geometry only: affinities disabled */
+        if ((aa == 1 && bb == 3) || (aa == 3 && bb == 1)) return 3;
+        if (aa == 2 && bb == 2) return 1;
+        return 0;
+    }
     if (!c->affinity) return 1;
     unsigned diff = aa > bb ? (unsigned)(aa - bb) : (unsigned)(bb - aa);
     if (diff > 1) return 0;

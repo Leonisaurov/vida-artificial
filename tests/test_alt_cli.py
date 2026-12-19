@@ -47,6 +47,44 @@ def main():
         bad.write_bytes(b"LIFE17\r\n" + b"\0" * 64)
         cp = subprocess.run([str(binary), "--load", str(bad)], capture_output=True)
         assert cp.returncode != 0, "alt-sim acepto un archivo ajeno"
+        # Phase 20: scenario list has 13 entries and observer is read-only.
+        cp = subprocess.run([str(binary), "--list-scenarios"],
+                            check=True, capture_output=True, text=True)
+        lines = [l for l in cp.stdout.splitlines() if l.strip()]
+        assert len(lines) == 13, lines
+        args6 = ["--scenario", "6", "--steps", "120", "--seed", "3",
+                 "--check", "--observe"]
+        o1 = run(args6, root / "o1.csv")
+        o2 = run(args6, root / "o2.csv")
+        assert o1["audit_ok"] == "1" and o1["hash"] == o2["hash"]
+        assert o1["obs_initial"] == "1" and o1["selective"] == "1"
+        assert o1["alignment"] == "0" and o1["catalysis"] == "1"
+        # Phase 20 flags reach the config and stay deterministic.
+        p20 = base + ["--selective", "--alignment", "--catalysis",
+                      "--supply-limit", "30", "--observe"]
+        r1 = run(p20, root / "p1.csv")
+        r2 = run(p20, root / "p2.csv")
+        assert r1["hash"] == r2["hash"], "fase 20 no determinista"
+        assert r1["audit_ok"] == "1" and r1["selective"] == "1"
+        assert r1["alignment"] == "1" and r1["catalysis"] == "1"
+        assert r1["supply_limit"] == "30" and r1["obs_updates"] != "0"
+        # Supply limit stops external energy at the requested ceiling.
+        assert int(r1["supplied"]) + int(r1["excitation_energy"]) <= 30, r1
+        assert int(r1["supply_attempts"]) == (
+            int(r1["supplied"]) + int(r1["supply_rejected_zone"]) +
+            int(r1["supply_rejected_ineligible"]) +
+            int(r1["supply_rejected_bonded"]) + int(r1["supply_rejected_full"]) +
+            int(r1["supply_rejected_active"]) +
+            int(r1["supply_rejected_empty_reservoir"]) +
+            int(r1["supply_rejected_limit"])), r1
+        # v3 save/load preserves phase 20 flags and counters.
+        save3 = root / "state3.alt18"
+        run(p20 + ["--save", str(save3)], root / "p3.csv")
+        loaded = run(["--load", str(save3), "--steps", "0",
+                      "--observe", "--check"], root / "p4.csv")
+        assert loaded["hash"] == r1["hash"], "hash distinto tras v3"
+        assert loaded["selective"] == "1" and loaded["supply_limit"] == "30"
+        assert loaded["audit_ok"] == "1"
     print("alt-cli checks passed")
 
 
