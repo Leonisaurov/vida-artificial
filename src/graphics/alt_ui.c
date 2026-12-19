@@ -24,6 +24,12 @@ typedef struct {
     int speed;
     int view; /* 0 matter, 1 charge, 2 heat, 3 energy */
     int selected; /* linear index or -1 */
+    int scenario;
+    struct {
+        uint64_t tick, charge, active, chem, heat;
+        int size, edges;
+    } hist[8];
+    int hist_n, hist_sel;
     bool have_prev;
     int prev_w, prev_h;
     SDL_FRect map_rect;
@@ -125,6 +131,7 @@ static void color_for(const AltUi *ui, const AltSite *s, SDL_Color *out) {
                    incident_weight((AltUi *)ui,
                        (int)((s - ui->world.sites) % ui->world.width),
                        (int)((s - ui->world.sites) / ui->world.width), s);
+        if (s->bonds & ALT_ACTIVE_BIT) e += alt_active_energy[s->type];
         f = e / 60.0;
     }
     if (f < 0) f = 0;
@@ -181,6 +188,16 @@ static void draw_world(AltUi *ui) {
             SDL_Color col;
             color_for(ui, s, &col);
             fill(ui->renderer, cell, col);
+            if ((s->bonds & ALT_ACTIVE_BIT) && scale >= 4) {
+                SDL_FRect glow = {cell.x + 1, cell.y + 1,
+                                  cell.w > 2 ? cell.w - 2 : cell.w,
+                                  cell.h > 2 ? cell.h - 2 : cell.h};
+                frame(ui->renderer, glow, (SDL_Color){255, 241, 118, 255});
+                if (scale >= 10) fill(ui->renderer,
+                    (SDL_FRect){cell.x + cell.w * 0.35f, cell.y + cell.h * 0.35f,
+                                cell.w * 0.3f, cell.h * 0.3f},
+                    (SDL_Color){255, 247, 170, 255});
+            }
             /* Draw available arms as short ticks on the four sides. */
             if (w->config.arms && scale >= 6) {
                 double cx = ox + (x + 0.5) * scale, cy = oy + (y + 0.5) * scale;
@@ -225,90 +242,188 @@ static void textf(AltUi *ui, float x, float y, bool bold, SDL_Color c,
     va_end(ap);
     draw_text(ui, buf, x, y, bold, c);
 }
+static void update_history(AltUi *ui) {
+    AltWorld *w = &ui->world;
+    if (ui->selected < 0 || (size_t)ui->selected >= w->count) {
+        ui->hist_n = 0; return;
+    }
+    if (ui->hist_sel != ui->selected) {
+        ui->hist_sel = ui->selected; ui->hist_n = 0;
+    }
+    size_t pos = (size_t)ui->selected;
+    const AltSite *root = &w->sites[pos];
+    if (!root->type) { ui->hist_n = 0; return; }
+    if (ui->hist_n > 0 && ui->hist[ui->hist_n - 1].tick == w->tick) return;
+    uint32_t head = 0, tail = 0;
+    w->queue[tail++] = (uint32_t)pos;
+    w->seen[pos] = 1;
+    int size = 0, edges2 = 0;
+    uint64_t charge = 0, active = 0, chem = 0, heat = 0;
+    while (head < tail) {
+        uint32_t u = w->queue[head++];
+        const AltSite *s = &w->sites[u];
+        ++size;
+        charge += s->charge; heat += s->heat;
+        if (s->bonds & ALT_ACTIVE_BIT) {
+            ++active; chem += alt_active_energy[s->type];
+        }
+        int ux = (int)(u % (uint32_t)w->width);
+        int uy = (int)(u / (uint32_t)w->width);
+        for (int d = 0; d < 4; ++d) {
+            if (!(s->bonds & (1u << d))) continue;
+            int vx = ux + (d == 1 ? 1 : d == 3 ? -1 : 0);
+            int vy = uy + (d == 0 ? -1 : d == 2 ? 1 : 0);
+            if (vx < 0 || vy < 0 || vx >= w->width || vy >= w->height) continue;
+            uint32_t v = (uint32_t)((size_t)vy * (size_t)w->width + (size_t)vx);
+            if (!w->seen[v]) { w->seen[v] = 1; w->queue[tail++] = v; }
+        }
+        edges2 += (int)alt_site_degree(s->bonds);
+    }
+    for (uint32_t k = 0; k < tail; ++k) w->seen[w->queue[k]] = 0;
+    if (ui->hist_n == 8) {
+        memmove(&ui->hist[0], &ui->hist[1], 7 * sizeof ui->hist[0]);
+        ui->hist_n = 7;
+    }
+    ui->hist[ui->hist_n].tick = w->tick;
+    ui->hist[ui->hist_n].charge = charge;
+    ui->hist[ui->hist_n].active = active;
+    ui->hist[ui->hist_n].chem = chem;
+    ui->hist[ui->hist_n].heat = heat;
+    ui->hist[ui->hist_n].size = size;
+    ui->hist[ui->hist_n].edges = edges2 / 2;
+    ui->hist_n++;
+}
 static void draw_panel(AltUi *ui, int win_w) {
     AltWorld *w = &ui->world;
     const AltConfig *c = &w->config;
+    const AltCounters *k = &w->counters;
     AltSnapshot m;
     alt_measure(w, &m);
+    update_history(ui);
     bool audit = alt_audit(w, NULL);
-    float px = (float)win_w - 330.0f;
-    SDL_FRect panel = {px, 0, 330, 900};
+    float px = (float)win_w - 380.0f;
+    SDL_FRect panel = {px, 0, 380, (float)win_w > 0 ? 900 : 900};
     fill(ui->renderer, panel, PANEL);
     set_color(ui->renderer, BORDER);
     SDL_RenderLine(ui->renderer, px, 0, px, 900);
-    float y = 12;
-    textf(ui, px + 14, y, true, TEXT, "Universo ALT (experimental)"); y += 22;
+    float y = 10;
+    textf(ui, px + 14, y, true, TEXT, "Universo ALT (experimental)"); y += 21;
     textf(ui, px + 14, y, false, MUTED,
           "Modo %c%s%s | tick %llu | %s x%d",
           c->potential ? (c->arms ? 'D' : 'B') : (c->arms ? 'C' : 'A'),
           c->arms ? " dir" : "", c->potential ? " pot" : "",
-          (unsigned long long)w->tick, ui->paused ? "PAUSA" : "activo", ui->speed);
-    y += 20;
-    textf(ui, px + 14, y, false, audit ? (SDL_Color){52, 211, 153, 255}
-          : (SDL_Color){248, 113, 113, 255}, "Auditoria exacta: %s",
-          audit ? "OK" : "FALLO"); y += 22;
+          (unsigned long long)w->tick, ui->paused ? "PAUSA" : "activo",
+          ui->speed); y += 17;
+    textf(ui, px + 14, y, false,
+          audit ? (SDL_Color){52, 211, 153, 255}
+                : (SDL_Color){248, 113, 113, 255},
+          "Auditoria %s | escenario %d: %s",
+          audit ? "OK" : "FALLO", ui->scenario,
+          alt_scenario_name(ui->scenario)); y += 17;
     textf(ui, px + 14, y, false, TEXT,
-          "Ocupados %llu | libres %llu | enlaz. %d",
+          "Ocup. %llu | libres %llu | enlaz. %d | grupos %d (mayor %d)",
           (unsigned long long)m.occupied, (unsigned long long)m.free_sites,
-          m.bonded_sites); y += 18;
+          m.bonded_sites, m.groups, m.largest); y += 17;
     textf(ui, px + 14, y, false, TEXT,
-          "Grupos %d | mayor %d | aristas %d | ciclos %d",
-          m.groups, m.largest, m.edges, m.cycles); y += 18;
+          "Aristas %d | ciclos %d | ramif. %d | firmas %d",
+          m.edges, m.cycles, m.branched, m.distinct_sigs); y += 17;
     textf(ui, px + 14, y, false, TEXT,
-          "Firmas canonicas %d | ramif. %d", m.distinct_sigs, m.branched); y += 18;
-    textf(ui, px + 14, y, false, TEXT,
-          "Interna %llu | calor %llu | carga %llu",
+          "Interna %llu | calor %llu | carga %llu | pot. %llu",
           (unsigned long long)m.internal, (unsigned long long)m.heat,
-          (unsigned long long)m.charge); y += 18;
+          (unsigned long long)m.charge, (unsigned long long)m.potential);
+    y += 17;
     textf(ui, px + 14, y, false, TEXT,
-          "Potencial enl. %llu | carga en grupos %llu",
-          (unsigned long long)m.potential,
-          (unsigned long long)m.charge_in_groups); y += 18;
+          "Activas %llu | E. quimica %llu | masa %llu (A %llu B %llu)",
+          (unsigned long long)m.active_sites,
+          (unsigned long long)m.chem_energy, (unsigned long long)m.mass,
+          (unsigned long long)m.atom_a, (unsigned long long)m.atom_b);
+    y += 17;
     textf(ui, px + 14, y, false, TEXT,
           "Reservorio %llu/%llu | sumin. %llu | sumidero %llu",
           (unsigned long long)w->reservoir,
           (unsigned long long)w->reservoir_initial,
           (unsigned long long)w->supplied,
-          (unsigned long long)w->sink_out); y += 18;
-    textf(ui, px + 14, y, false, MUTED,
-          "Movim. %llu | grupos mov. %llu | quim. %llu/%llu/%llu",
-          (unsigned long long)w->moves, (unsigned long long)w->group_moves,
-          (unsigned long long)w->counters.chem_incorporate,
-          (unsigned long long)w->counters.chem_release,
-          (unsigned long long)w->counters.chem_exchange); y += 22;
+          (unsigned long long)w->sink_out); y += 17;
+    textf(ui, px + 14, y, false, TEXT,
+          "Excitacion %llu (E %llu) | rechazos suministro %llu",
+          (unsigned long long)k->excitation_supplied,
+          (unsigned long long)k->excitation_energy,
+          (unsigned long long)(k->supply_rejected_zone +
+              k->supply_rejected_ineligible + k->supply_rejected_bonded +
+              k->supply_rejected_full + k->supply_rejected_active +
+              k->supply_rejected_empty_reservoir)); y += 17;
+    textf(ui, px + 14, y, false, ACCENT,
+          "Quimica: relaj %llu transf. %llu libres %llu",
+          (unsigned long long)k->chem_relax,
+          (unsigned long long)k->chem_transfer,
+          (unsigned long long)k->chem_free_reaction); y += 17;
+    textf(ui, px + 14, y, false, ACCENT,
+          "  catalisis %llu orient. %llu | carga +%llu -%llu",
+          (unsigned long long)k->chem_catalyzed,
+          (unsigned long long)k->chem_orient,
+          (unsigned long long)k->charge_from_chem,
+          (unsigned long long)k->charge_to_chem); y += 17;
+    textf(ui, px + 14, y, false, ACCENT,
+          "  reorg. reorient %llu pivot %llu | excite %llu",
+          (unsigned long long)k->chem_reorient,
+          (unsigned long long)k->chem_pivot,
+          (unsigned long long)k->chem_excite_charge); y += 17;
+    textf(ui, px + 14, y, false, TEXT,
+          "Reacciones: incorp %llu liber. %llu interc. %llu",
+          (unsigned long long)k->chem_incorporate,
+          (unsigned long long)k->chem_release,
+          (unsigned long long)k->chem_exchange); y += 17;
+    textf(ui, px + 14, y, false, TEXT,
+          "Rechazos: incompat %llu energia %llu enlaces %llu",
+          (unsigned long long)k->chem_rej_incompat,
+          (unsigned long long)k->chem_rej_energy,
+          (unsigned long long)k->chem_rej_bonds); y += 17;
+    textf(ui, px + 14, y, false, TEXT,
+          "Consumo: enl. %llu quim. %llu mov. %llu | calor %llu",
+          (unsigned long long)k->charge_spent_bonds,
+          (unsigned long long)k->charge_spent_chem,
+          (unsigned long long)k->charge_spent_move,
+          (unsigned long long)k->charge_to_heat); y += 17;
+    textf(ui, px + 14, y, false, TEXT,
+          "Disipacion: sumidero %llu | perturb. %lld (%llu sitios)",
+          (unsigned long long)k->heat_sink_units,
+          (long long)w->disturbance_out,
+          (unsigned long long)w->disturbance_sites); y += 21;
     set_color(ui->renderer, BORDER);
-    SDL_RenderLine(ui->renderer, px + 12, y, px + 318, y); y += 10;
+    SDL_RenderLine(ui->renderer, px + 12, y, px + 368, y); y += 8;
     if (ui->selected >= 0 && (size_t)ui->selected < w->count) {
         size_t pos = (size_t)ui->selected;
-        int sx = (int)(pos % (size_t)w->width), sy = (int)(pos / (size_t)w->width);
+        int sx = (int)(pos % (size_t)w->width);
+        int sy = (int)(pos / (size_t)w->width);
         const AltSite *s = &w->sites[pos];
-        textf(ui, px + 14, y, true, SELECT, "Particula en (%d,%d)", sx, sy); y += 22;
+        textf(ui, px + 14, y, true, SELECT, "Particula en (%d,%d)", sx, sy);
+        y += 19;
         if (!s->type) {
-            textf(ui, px + 14, y, false, MUTED, "Espacio vacio: no interactua."); y += 18;
+            textf(ui, px + 14, y, false, MUTED,
+                  "Espacio vacio: no interactua."); y += 17;
         } else {
+            bool active = (s->bonds & ALT_ACTIVE_BIT) != 0;
             textf(ui, px + 14, y, true, MATTER[s->type],
-                  "Tipo %s  (masa %u, atomos %u/%u, interna %u)",
+                  "Tipo %s | masa %u | atoms %u/%u | int %u%s",
                   TYPE_NAME[s->type], alt_mass[s->type],
                   alt_atom_a[s->type], alt_atom_b[s->type],
-                  alt_internal[s->type]); y += 20;
-            unsigned deg = 0;
-            for (int d = 0; d < 4; ++d) if (s->bonds & (1u << d)) deg++;
+                  alt_internal[s->type], active ? " ACTIVA" : ""); y += 18;
             textf(ui, px + 14, y, false, TEXT,
-                  "Orientacion %u | brazos N:%u E:%u S:%u W:%u",
+                  "Orient. %u | brazos N:%u E:%u S:%u W:%u",
                   s->orient, alt_arm_at(c, s, 0), alt_arm_at(c, s, 1),
-                  alt_arm_at(c, s, 2), alt_arm_at(c, s, 3)); y += 18;
+                  alt_arm_at(c, s, 2), alt_arm_at(c, s, 3)); y += 17;
+            unsigned deg = alt_site_degree(s->bonds);
             textf(ui, px + 14, y, false, TEXT,
-                  "Enlaces %u/%u | grado %u | calor %u | carga %u",
-                  deg, alt_valence(c, s->type), deg, s->heat, s->charge); y += 18;
-            textf(ui, px + 14, y, false, TEXT,
-                  "Energia interna+calor+carga = %u",
-                  alt_internal[s->type] + s->heat + s->charge); y += 18;
+                  "Enlaces %u/%u | calor %u | carga %u | E.quim %u",
+                  deg, alt_valence(c, s->type), s->heat, s->charge,
+                  active ? alt_active_energy[s->type] : 0); y += 17;
             unsigned inc = incident_weight(ui, sx, sy, s);
             textf(ui, px + 14, y, false, TEXT,
-                  "Potencial de enlaces incidentes = %u", inc); y += 20;
-            /* Available interactions with facing neighbours. */
+                  "Potencial incidente %u | %s", inc,
+                  active ? "estado elevado transferible"
+                         : (s->charge ? "puede excitarse con carga" : "estado basal"));
+            y += 17;
             static const int dx[4] = {0,1,0,-1}, dy[4] = {-1,0,1,0};
-            textf(ui, px + 14, y, true, ACCENT, "Interacciones disponibles:"); y += 19;
             bool any = false;
             for (int d = 0; d < 4; ++d) {
                 AltSite *b = site_at(ui, sx + dx[d], sy + dy[d]);
@@ -316,84 +431,79 @@ static void draw_panel(AltUi *ui, int win_w) {
                 unsigned wgt = alt_bond_weight(c, s->type, s->orient, d,
                                                b->type, b->orient);
                 if (!wgt) continue;
-                any = true;
-                textf(ui, px + 14, y, false, TEXT,
-                      "  %s con %s: peso %u%s", DIR_NAME[d], TYPE_NAME[b->type],
-                      wgt, c->potential ? " (libera calor)" : " (cuesta calor/carga)");
-                y += 17;
-                if (y > 840) break;
+                if (!any) {
+                    textf(ui, px + 14, y, true, ACCENT,
+                          "Vecinos compatibles:"); y += 17;
+                    any = true;
+                }
+                if (y < 620) {
+                    textf(ui, px + 14, y, false, TEXT,
+                          "  %s %s peso %u%s", DIR_NAME[d], TYPE_NAME[b->type],
+                          wgt, c->potential ? " libera calor" : " cuesta energia");
+                    y += 16;
+                }
             }
             if (!any) {
                 textf(ui, px + 14, y, false, MUTED,
-                      "  Sin vecinos compatibles (brazos/afinidad/valencia).");
-                y += 17;
+                      "Sin vecinos compatibles directos."); y += 16;
             }
-            if (c->potential) {
+            if (!(s->bonds & ALT_BONDS_MASK)) {
                 textf(ui, px + 14, y, false, MUTED,
-                      "Ruptura: exige calor >= peso %u + barrera %u; consume peso.",
-                      inc ? inc : 1, c->barrier_break); y += 17;
+                      "Libre: se mueve/rota; suministro externo la activa o carga.");
+                y += 16;
             } else {
                 textf(ui, px + 14, y, false, MUTED,
-                      "Ruptura: exige calor >= barrera %u; devuelve el peso.",
-                      c->barrier_break); y += 17;
-            }
-            if (!s->bonds) {
-                textf(ui, px + 14, y, false, MUTED,
-                      "Libre: puede moverse a vacio (conserva orient./carga),");
-                y += 17;
-                textf(ui, px + 14, y, false, MUTED,
-                      "rotar si hay brazos, y recibir suministro si libre.");
-                y += 17;
-            } else {
-                textf(ui, px + 14, y, false, MUTED,
-                      "Enlazado: comparte carga por enlace; grupo movil cuesta");
-                y += 17;
-                textf(ui, px + 14, y, false, MUTED,
-                      "1 carga por sitio (se convierte en calor).");
-                y += 17;
-            }
-            if (s->type == 1 || s->type == 2) {
-                textf(ui, px + 14, y, false, MUTED,
-                      "Quimica: con vecino libre complementario forma C.");
-                y += 17;
-            } else if (s->type == 3) {
-                textf(ui, px + 14, y, false, MUTED,
-                      "Quimica: C enlazado + hueco -> A + B (consume energia);");
-                y += 17;
-                textf(ui, px + 14, y, false, MUTED,
-                      "con C libre vecino puede isomerizar a D.");
-                y += 17;
-            } else if (s->type == 4) {
-                textf(ui, px + 14, y, false, MUTED,
-                      "Quimica: D enlazado + C libre -> C (libera energia).");
-                y += 17;
+                      "Enlazada: comparte carga; reorienta o pivota si es compatible.");
+                y += 16;
             }
         }
     } else {
         textf(ui, px + 14, y, false, MUTED,
-              "Haz clic en una particula para ver su composicion,");
-        y += 17;
-        textf(ui, px + 14, y, false, MUTED,
-              "orientacion, brazos, enlaces y consecuencias.");
+              "Haz clic en una particula para inspeccionarla."); y += 17;
     }
-    /* Footer controls at bottom. */
-    float fy = 820;
+    /* Functional history of the currently selected structure. */
+    if (y < 640) y = 640;
     set_color(ui->renderer, BORDER);
-    SDL_RenderLine(ui->renderer, px + 12, fy - 8, px + 318, fy - 8);
+    SDL_RenderLine(ui->renderer, px + 12, y, px + 368, y); y += 8;
+    textf(ui, px + 14, y, true, ACCENT,
+          "Historial de estructura (tick: sitios/enl/carga/activa/Eq)");
+    y += 17;
+    if (ui->hist_n == 0) {
+        textf(ui, px + 14, y, false, MUTED, "  sin datos para la seleccion");
+    } else {
+        int start = ui->hist_n > 5 ? ui->hist_n - 5 : 0;
+        for (int r = start; r < ui->hist_n && y < 760; ++r) {
+            textf(ui, px + 14, y, false, TEXT,
+                  "  %llu: %d/%d/%llu/%llu/%llu (calor %llu)",
+                  (unsigned long long)ui->hist[r].tick,
+                  ui->hist[r].size, ui->hist[r].edges,
+                  (unsigned long long)ui->hist[r].charge,
+                  (unsigned long long)ui->hist[r].active,
+                  (unsigned long long)ui->hist[r].chem,
+                  (unsigned long long)ui->hist[r].heat);
+            y += 16;
+        }
+    }
+    float fy = 790;
+    set_color(ui->renderer, BORDER);
+    SDL_RenderLine(ui->renderer, px + 12, fy - 8, px + 368, fy - 8);
     textf(ui, px + 14, fy, false, MUTED,
-          "Espacio pausa | +/- velocidad | V vista (%s)",
+          "Espacio pausa | +/- vel | V vista (%s)",
           ui->view == 0 ? "materia" : ui->view == 1 ? "carga" :
           ui->view == 2 ? "calor" : "energia");
-    fy += 18;
+    fy += 17;
     textf(ui, px + 14, fy, false, MUTED,
-          "Rueda zoom | arrastrar pan | S guardar | L cargar | R reiniciar");
-    fy += 18;
+          "1-6 escenario | M modo | C quimica | H estructura");
+    fy += 17;
     textf(ui, px + 14, fy, false, MUTED,
-          "S=alt-ui-save.alt (formato ALT18, separado de v1-v5)");
+          "E excitacion | B suministro | D perturbar | R reiniciar");
+    fy += 17;
+    textf(ui, px + 14, fy, false, MUTED,
+          "S guardar | L cargar (ALT18) | clic inspeccionar | rueda zoom");
 }
 static void layout(AltUi *ui, int win_w, int win_h) {
     ui->map_rect.x = 0; ui->map_rect.y = 48;
-    ui->map_rect.w = (float)(win_w > 330 ? win_w - 330 : 100);
+    ui->map_rect.w = (float)(win_w > 380 ? win_w - 380 : 100);
     ui->map_rect.h = (float)(win_h > 48 ? win_h - 48 : 100);
     if (!ui->have_prev || ui->prev_w != win_w || ui->prev_h != win_h) {
         life_camera_resize(&ui->cam, ui->map_rect.x, ui->map_rect.y,
@@ -405,29 +515,16 @@ static void layout(AltUi *ui, int win_w, int win_h) {
 }
 static void reset_world(AltUi *ui) {
     AltWorld old = ui->world;
-    if (alt_world_init(&ui->world, &ui->initial)) {
+    AltConfig base = ui->initial;
+    base.seed = ui->seed;
+    if (alt_scenario_init(&ui->world, &base, ui->scenario)) {
         alt_world_free(&old);
-        ui->world.rng = ui->seed * UINT64_C(0x9e3779b97f4a7c15) + UINT64_C(0x1234567);
-        if (!ui->world.rng) ui->world.rng = 1;
-        int density = 300;
-        uint64_t q = 0;
-        for (int y = 0; y < ui->world.height; ++y)
-            for (int x = 0; x < ui->world.width; ++x) {
-                if ((int)alt_rand(&ui->world, 1000) >= density) continue;
-                AltSite *s = site_at(ui, x, y);
-                s->type = (uint8_t)(1 + alt_rand(&ui->world, 4));
-                s->heat = alt_rand(&ui->world, 5);
-                s->orient = ui->world.config.arms ?
-                    (uint8_t)alt_rand(&ui->world, 4) : 0;
-                q += s->charge;
-            }
-        ui->world.initial_charge = q;
-        ui->world.initial_total = alt_total_energy(&ui->world, NULL);
         alt_sample(&ui->world);
     } else {
         ui->world = old;
     }
-    ui->selected = -1;
+    ui->selected = -1; ui->hist_n = 0; ui->hist_sel = -1;
+    ui->have_prev = false;
 }
 static void draw_header(AltUi *ui, int win_w) {
     SDL_FRect bar = {0, 0, (float)win_w, 48};
@@ -436,9 +533,10 @@ static void draw_header(AltUi *ui, int win_w) {
     SDL_RenderLine(ui->renderer, 0, 48, (float)win_w, 48);
     textf(ui, 14, 13, true, ACCENT, "ALT · segundo universo fisico-quimico experimental");
     const AltConfig *c = &ui->world.config;
-    textf(ui, 470, 15, false, MUTED,
-          "A=tabla  B=potencial  C=direccional  D=combinacion | actual %c | Fase 18",
-          c->potential ? (c->arms ? 'D' : 'B') : (c->arms ? 'C' : 'A'));
+    textf(ui, 430, 15, false, MUTED,
+          "A=tabla B=potencial C=direccional D=combinacion | actual %c | Fase 19 | %s",
+          c->potential ? (c->arms ? 'D' : 'B') : (c->arms ? 'C' : 'A'),
+          alt_scenario_name(ui->scenario));
 }
 int main(int argc, char **argv) {
     AltUi ui;
@@ -454,6 +552,7 @@ int main(int argc, char **argv) {
     cfg.exchange_zone = 0;
     int frames = -1;
     const char *shot = NULL;
+    int scenario_arg = 0;
     int density_arg = -1;
     (void)density_arg;
     for (int i = 1; i < argc; ++i) {
@@ -470,6 +569,13 @@ int main(int argc, char **argv) {
             frames = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) {
             shot = argv[++i];
+        } else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) {
+            int n = atoi(argv[++i]);
+            if (n >= 0 && n < ALT_SCENARIO_COUNT) scenario_arg = n;
+        } else if (!strcmp(argv[i], "--excite")) {
+            cfg.supply_excite = true;
+        } else if (!strcmp(argv[i], "--struct")) {
+            cfg.structural_dynamics = true;
         } else if (!strcmp(argv[i], "--no-supply")) {
             cfg.supply = false; cfg.sink = false;
         }
@@ -477,19 +583,8 @@ int main(int argc, char **argv) {
     ui.initial = cfg;
     ui.seed = cfg.seed;
     ui.paused = false; ui.speed = 1; ui.view = 0; ui.selected = -1;
-    if (!alt_world_init(&ui.world, &cfg)) return 1;
-    ui.world.rng = cfg.seed * UINT64_C(0x9e3779b97f4a7c15) + UINT64_C(0x1234567);
-    if (!ui.world.rng) ui.world.rng = 1;
-    for (int y = 0; y < ui.world.height; ++y)
-        for (int x = 0; x < ui.world.width; ++x) {
-            if ((int)alt_rand(&ui.world, 1000) >= 300) continue;
-            AltSite *s = site_at(&ui, x, y);
-            s->type = (uint8_t)(1 + alt_rand(&ui.world, 4));
-            s->heat = alt_rand(&ui.world, 5);
-            s->orient = cfg.arms ? (uint8_t)alt_rand(&ui.world, 4) : 0;
-        }
-    ui.world.initial_charge = alt_charge_sum(&ui.world);
-    ui.world.initial_total = alt_total_energy(&ui.world, NULL);
+    ui.hist_sel = -1; ui.scenario = scenario_arg;
+    if (!alt_scenario_init(&ui.world, &cfg, ui.scenario)) return 1;
     alt_sample(&ui.world);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init fallo: %s\n", SDL_GetError());
@@ -531,8 +626,12 @@ int main(int argc, char **argv) {
                     if (life_camera_hit(&ui.cam, (uint32_t)ui.world.width,
                             (uint32_t)ui.world.height, ev.button.x, ev.button.y, &hit)) {
                         ui.selected = (int)hit;
-                    } else if (ev.button.x < ui.map_rect.w)
-                        ui.selected = -1;
+                        if (ui.hist_sel != ui.selected) {
+                            ui.hist_n = 0; ui.hist_sel = ui.selected;
+                        }
+                    } else if (ev.button.x < ui.map_rect.w) {
+                        ui.selected = -1; ui.hist_n = 0; ui.hist_sel = -1;
+                    }
                     dragging = true; drag_x = ev.button.x; drag_y = ev.button.y;
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
@@ -557,14 +656,42 @@ int main(int argc, char **argv) {
                     if (ui.speed < 8) ui.speed++;
                 } else if (k == SDLK_MINUS) { if (ui.speed > 1) ui.speed--; }
                 else if (k == SDLK_V) ui.view = (ui.view + 1) & 3;
-                else if (k == SDLK_R) reset_world(&ui);
-                else if (k == SDLK_S) alt_save(&ui.world, "alt-ui-save.alt");
+                else if (k >= SDLK_1 && k <= SDLK_6) {
+                    ui.scenario = (int)(k - SDLK_1);
+                    reset_world(&ui);
+                    layout(&ui, win_w, win_h);
+                } else if (k == SDLK_M) {
+                    int mode = ui.initial.potential ?
+                        (ui.initial.arms ? 3 : 1) :
+                        (ui.initial.arms ? 2 : 0);
+                    alt_config_mode(&ui.initial, (mode + 1) & 3);
+                    reset_world(&ui); layout(&ui, win_w, win_h);
+                } else if (k == SDLK_C) {
+                    ui.initial.chemistry = !ui.initial.chemistry;
+                    reset_world(&ui); layout(&ui, win_w, win_h);
+                } else if (k == SDLK_H) {
+                    ui.initial.structural_dynamics = !ui.initial.structural_dynamics;
+                    reset_world(&ui); layout(&ui, win_w, win_h);
+                } else if (k == SDLK_E) {
+                    ui.initial.supply_excite = !ui.initial.supply_excite;
+                    reset_world(&ui); layout(&ui, win_w, win_h);
+                } else if (k == SDLK_B) {
+                    ui.initial.supply = !ui.initial.supply;
+                    ui.initial.sink = ui.initial.supply;
+                    reset_world(&ui); layout(&ui, win_w, win_h);
+                } else if (k == SDLK_D) {
+                    if (alt_disturb(&ui.world, 8)) alt_sample(&ui.world);
+                    ui.paused = true;
+                } else if (k == SDLK_R) {
+                    reset_world(&ui); layout(&ui, win_w, win_h);
+                } else if (k == SDLK_S) alt_save(&ui.world, "alt-ui-save.alt");
                 else if (k == SDLK_L) {
                     AltWorld loaded;
                     memset(&loaded, 0, sizeof loaded);
                     if (alt_load(&loaded, "alt-ui-save.alt")) {
                         alt_world_free(&ui.world); ui.world = loaded;
-                        ui.selected = -1; ui.have_prev = false;
+                        ui.selected = -1; ui.hist_n = 0; ui.hist_sel = -1;
+                        ui.have_prev = false;
                         layout(&ui, win_w, win_h);
                     }
                 }

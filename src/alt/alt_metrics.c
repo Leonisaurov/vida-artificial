@@ -4,11 +4,7 @@
 
 static const int8_t DX[4] = {0, 1, 0, -1};
 static const int8_t DY[4] = {-1, 0, 1, 0};
-static int degree8(uint8_t b) {
-    int n = 0;
-    for (int d = 0; d < 4; ++d) if (b & (1u << d)) ++n;
-    return n;
-}
+static int degree8(uint8_t b) { return (int)alt_site_degree(b); }
 static uint64_t fnv1a(uint64_t h, uint32_t v) {
     for (int k = 0; k < 4; ++k)
         h = (h ^ (unsigned char)(v >> (8 * k))) * UINT64_C(1099511628211);
@@ -71,13 +67,21 @@ void alt_measure(AltWorld *w, AltSnapshot *out) {
         out->internal += alt_internal[s->type];
         out->heat += s->heat;
         out->charge += s->charge;
+        out->mass += alt_mass[s->type];
+        out->atom_a += alt_atom_a[s->type];
+        out->atom_b += alt_atom_b[s->type];
+        if (s->bonds & ALT_ACTIVE_BIT) {
+            out->active_sites++;
+            out->chem_energy += alt_active_energy[s->type];
+        }
     }
     potential = alt_potential_energy(w);
     out->potential = (uint64_t)potential;
     size_t sig_count = 0;
     for (size_t start = 0; start < n; ++start) {
         const AltSite *s0 = &w->sites[start];
-        if (!s0->type || !s0->bonds || w->seen[start]) continue;
+        if (!s0->type || !(s0->bonds & ALT_BONDS_MASK) ||
+            w->seen[start]) continue;
         uint32_t head = 0, tail = 0;
         w->queue[tail++] = (uint32_t)start;
         w->seen[start] = 1;
@@ -136,14 +140,16 @@ void alt_sample(AltWorld *w) {
     if (m.charge_in_groups > 0) w->frames_group_charge++;
     if (w->samples == 0) {
         for (size_t i = 0; i < w->count; ++i) {
-            uint8_t now = w->sites[i].type && w->sites[i].bonds ? 1 : 0;
+            uint8_t now = w->sites[i].type &&
+                          (w->sites[i].bonds & ALT_BONDS_MASK) ? 1 : 0;
             w->first_bonded[i] = now;
             w->prev_bonded[i] = now;
             if (now) w->first_bonded_sites++;
         }
     } else {
         for (size_t i = 0; i < w->count; ++i) {
-            uint8_t now = w->sites[i].type && w->sites[i].bonds ? 1 : 0;
+            uint8_t now = w->sites[i].type &&
+                          (w->sites[i].bonds & ALT_BONDS_MASK) ? 1 : 0;
             if (now != w->prev_bonded[i]) {
                 w->turnover_sum++;
                 w->prev_bonded[i] = now;
@@ -156,7 +162,8 @@ uint64_t alt_persistence_permille(AltWorld *w) {
     if (!w || !w->first_bonded_sites) return 0;
     uint64_t still = 0;
     for (size_t i = 0; i < w->count; ++i)
-        if (w->sites[i].type && w->sites[i].bonds && w->first_bonded[i]) still++;
+        if (w->sites[i].type && (w->sites[i].bonds & ALT_BONDS_MASK) &&
+            w->first_bonded[i]) still++;
     w->first_still_bonded = still;
     return still * 1000u / w->first_bonded_sites;
 }
@@ -173,7 +180,7 @@ size_t alt_memory_bytes(const AltWorld *w, size_t *workspace_out) {
 bool alt_signature_validate(const AltConfig *c, uint8_t type, uint8_t orient,
                             uint8_t bonds) {
     if (!c || !type || type >= ALT_TYPE_COUNT || orient > 3) return false;
-    if (bonds & 0xF0u) return false;
+    if (bonds & 0x70u) return false;
     if (degree8(bonds) > (int)alt_valence(c, type)) return false;
     for (int d = 0; d < 4; ++d)
         if ((bonds & (1u << d)) && !alt_arm_at(c, &(AltSite){.type=type,

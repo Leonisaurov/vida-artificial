@@ -11,6 +11,8 @@
 #define ALT_CHARGE_MAX 15u
 #define ALT_MAX_HEAT 1000000000u
 #define ALT_TYPE_COUNT 5
+#define ALT_ACTIVE_BIT 0x80u   /* energetic (excited) chemical state in bonds */
+#define ALT_BONDS_MASK 0x0Fu   /* N,E,S,W bond bits */
 
 typedef struct {
     uint32_t heat;
@@ -37,6 +39,7 @@ typedef struct {
     bool transport;   /* free particle movement and free rotations */
     bool thermal;     /* local heat diffusion and bond charge sharing */
     bool group_move;  /* paid rigid translation of bonded groups */
+    bool structural_dynamics; /* graph-compatible reorientation and leaf pivot */
     bool supply;      /* finite reservoir delivers charge to free sites */
     bool sink;        /* accounted heat sink on the right half */
     uint32_t barrier_form, barrier_break;
@@ -46,8 +49,11 @@ typedef struct {
     uint32_t form_rate, break_rate, rotate_rate, move_rate, group_rate;
     uint32_t chem_rate, share_rate, diffuse_rate, supply_tries;
     uint32_t exchange_zone; /* 0 all, 1 left, 2 right */
-    bool supply_free_only; /* only free (unbonded) sites receive supply */
+    bool supply_free_only; /* only free (unbonded) sites receive charge */
+    bool supply_excite;    /* external supply activates free particles' chemical
+                              state (reservoir energy -> chemical energy) */
     bool step_audit;       /* per-step exact audit (instrumentation switch) */
+    uint32_t active_cost;  /* energy to externally excite a free particle */
     uint64_t seed;
 } AltConfig;
 
@@ -60,9 +66,15 @@ typedef struct {
     uint64_t charge_shared_units, heat_diffused_units;
     uint64_t charge_supplied, supply_rejected_zone, supply_rejected_ineligible,
              supply_rejected_bonded, supply_rejected_full,
-             supply_rejected_empty_reservoir, supply_attempts;
+             supply_rejected_active, supply_rejected_empty_reservoir,
+             supply_attempts;
     uint64_t charge_spent_bonds, charge_spent_chem, charge_spent_move;
     uint64_t charge_to_heat, heat_sink_units;
+    uint64_t charge_from_chem, charge_to_chem;
+    uint64_t excitation_supplied, excitation_energy;
+    uint64_t chem_relax, chem_transfer, chem_free_reaction, chem_catalyzed;
+    uint64_t chem_reorient, chem_pivot, chem_orient, chem_excite_charge;
+    uint64_t chem_rej_incompat, chem_rej_energy, chem_rej_bonds;
     uint64_t bond_heat_released, bond_heat_absorbed;
     uint64_t events_total;
 } AltCounters;
@@ -71,7 +83,8 @@ typedef struct {
     int groups, largest, bonded_sites, edges, cycles, branched, ring_groups,
         max_degree, distinct_sigs;
     uint64_t charge_in_groups, charge_in_free, potential, internal, heat,
-             charge, free_sites, occupied;
+             charge, free_sites, occupied, active_sites, chem_energy,
+             atom_a, atom_b, mass;
 } AltSnapshot;
 
 typedef struct {
@@ -83,7 +96,9 @@ typedef struct {
     uint64_t rng;
     uint64_t reservoir_initial, reservoir, supplied;
     uint64_t initial_charge;
-    uint64_t disturbance_out, charge_disturbed, disturbance_sites;
+    uint64_t initial_atom_a, initial_atom_b, atom_a_disturbed, atom_b_disturbed;
+    int64_t disturbance_out; /* signed net energy exported (negative = work in) */
+    uint64_t charge_disturbed, disturbance_sites;
     int disturb_bonded_before, disturb_bonded_immediate;
     int disturb_groups_before, disturb_groups_immediate;
     uint64_t supply_done, sink_done;
@@ -118,6 +133,10 @@ int64_t alt_total_energy(const AltWorld *w, int64_t *bond_energy_out);
 bool alt_audit(const AltWorld *w, int64_t *bond_energy_out);
 uint64_t alt_charge_sum(const AltWorld *w);
 int64_t alt_potential_energy(const AltWorld *w);
+int64_t alt_chemical_energy(const AltWorld *w);
+int alt_site_mass(uint8_t type);
+unsigned alt_site_degree(uint8_t bonds);
+bool alt_site_active(const AltSite *s);
 
 /* world lifecycle and stepping (alt.c) */
 bool alt_world_init(AltWorld *w, const AltConfig *c);
@@ -125,6 +144,10 @@ void alt_world_free(AltWorld *w);
 void alt_config_default(AltConfig *c);
 void alt_config_mode(AltConfig *c, int mode);
 bool alt_world_destroy_check(const AltWorld *w);
+#define ALT_SCENARIO_COUNT 6
+const char *alt_scenario_name(int scenario);
+bool alt_scenario_init(AltWorld *w, const AltConfig *base, int scenario);
+void alt_rebase(AltWorld *w);
 bool alt_disturb(AltWorld *w, uint32_t count);
 bool alt_step(AltWorld *w);
 uint32_t alt_rand(AltWorld *w, uint32_t n);
@@ -136,6 +159,11 @@ bool alt_try_bond(AltWorld *w, int x, int y, int d);
 bool alt_try_break(AltWorld *w, int x, int y, int d);
 bool alt_try_rotate(AltWorld *w, int x, int y);
 bool alt_try_exchange(AltWorld *w, int x, int y, int d);
+bool alt_try_relax(AltWorld *w, int x, int y);
+bool alt_try_transfer(AltWorld *w, int x, int y, int d);
+bool alt_try_excite(AltWorld *w, int x, int y);
+bool alt_try_reorient(AltWorld *w, int x, int y);
+bool alt_try_pivot(AltWorld *w, int x, int y, int d);
 void alt_rules_phase(AltWorld *w);
 void alt_chemistry_phase(AltWorld *w);
 
@@ -162,7 +190,9 @@ bool alt_load(AltWorld *w, const char *path);
 
 /* reference tables */
 extern const uint16_t alt_internal[ALT_TYPE_COUNT];
-extern const uint8_t alt_mass[ALT_TYPE_COUNT];
+extern const uint8_t alt_active_energy[ALT_TYPE_COUNT];
+extern const uint8_t alt_mass[ALT_TYPE_COUNT];      /* elemental mass/composition */
+extern const uint8_t alt_occupancy[ALT_TYPE_COUNT]; /* spatial occupancy 0/1 */
 extern const uint8_t alt_atom_a[ALT_TYPE_COUNT];
 extern const uint8_t alt_atom_b[ALT_TYPE_COUNT];
 extern const uint8_t alt_legacy_valence[ALT_TYPE_COUNT];

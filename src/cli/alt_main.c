@@ -13,9 +13,12 @@ static void usage(FILE *f) {
           "  [--move N] [--group N] [--chem N] [--share N] [--diffuse N]\n"
           "  [--no-arms] [--no-affinity] [--legacy-valence] [--no-chem]\n"
           "  [--no-transport] [--no-thermal] [--no-group-move]\n"
-          "  [--allow-bonded-supply] [--supply-zone all|left|right]\n"
+          "  [--allow-bonded-supply] [--supply-excite] [--no-struct]\n"
+          "  [--active-cost N]\n"
+          "  [--supply-zone all|left|right]\n"
           "  [--no-step-audit] [--no-sample]\n"
           "  [--disturb-at N --disturb-count K]\n"
+          "  [--scenario 0..4] [--list-scenarios]\n"
           "  [--load FILE] [--save FILE] [--csv FILE] [--check]\n", f);
 }
 static bool num(const char *s, long long min, long long max, long long *out) {
@@ -46,7 +49,12 @@ static void put_csv_header(FILE *f) {
           "sum_charge_in_groups,frames_group_charge,memory_bytes,"
           "workspace_bytes,disturbance_out,charge_disturbed,disturbance_sites,"
           "disturb_bonded_before,disturb_bonded_immediate,disturb_groups_before,"
-          "disturb_groups_immediate,hash\n", f);
+          "disturb_groups_immediate,active_sites,chem_energy,atom_a,atom_b,mass,"
+          "charge_from_chem,charge_to_chem,excitation_supplied,excitation_energy,"
+          "chem_relax,chem_transfer,chem_free_reaction,chem_catalyzed,"
+          "chem_reorient,chem_pivot,chem_orient,chem_excite_charge,"
+          "chem_rej_incompat,chem_rej_energy,chem_rej_bonds,"
+          "supply_rejected_active,hash\n", f);
 }
 static void print_row(FILE *f, AltWorld *w, uint64_t seed, int density,
                       bool audit, uint64_t hash, size_t mem, size_t ws) {
@@ -56,74 +64,62 @@ static void print_row(FILE *f, AltWorld *w, uint64_t seed, int density,
     const AltConfig *c = &w->config;
     const AltCounters *k = &w->counters;
     uint64_t persist = alt_persistence_permille(w);
-    fprintf(f, "%c,%d,%d,%d,%d,%d,%llu,%llu,%d,%llu,%d,%d,%d,%llu,%d,%d,%d,%d,%d,"
-               "%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%lld,%d,"
-               "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
-               "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
-               "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
-               "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%zu,%zu,"
-               "%llu,%llu,%llu,%d,%d,%d,%d,%llu\n",
-            'A' + (int)(c->potential ? (c->arms ? 3 : 1) : (c->arms ? 2 : 0)),
-            (int)c->arms, (int)c->affinity, (int)c->arm_valence,
-            (int)c->potential, w->width, (unsigned long long)w->tick,
-            (unsigned long long)seed, density,
-            (unsigned long long)m.occupied, m.groups, m.largest,
-            m.bonded_sites, (unsigned long long)m.free_sites, m.edges, m.cycles,
-            m.branched, m.ring_groups, m.max_degree, m.distinct_sigs,
-            (unsigned long long)m.charge_in_groups,
-            (unsigned long long)m.charge_in_free,
-            (unsigned long long)m.potential, (unsigned long long)m.internal,
-            (unsigned long long)m.heat, (unsigned long long)m.charge,
-            (unsigned long long)w->reservoir_initial,
-            (unsigned long long)w->reservoir, (unsigned long long)w->supplied,
-            (unsigned long long)w->sink_out, (long long)total, (int)audit,
-            (unsigned long long)k->bond_form,
-            (unsigned long long)k->bond_break,
-            (unsigned long long)k->form_rej_incompat,
-            (unsigned long long)k->form_rej_barrier,
-            (unsigned long long)k->form_rej_heat,
-            (unsigned long long)k->break_rej_barrier,
-            (unsigned long long)k->break_rej_heat,
-            (unsigned long long)k->rotations,
-            (unsigned long long)k->moves,
-            (unsigned long long)k->group_moves,
-            (unsigned long long)k->group_move_rejected,
-            (unsigned long long)k->chem_incorporate,
-            (unsigned long long)k->chem_release,
-            (unsigned long long)k->chem_exchange,
-            (unsigned long long)k->chem_rej,
-            (unsigned long long)k->charge_spent_bonds,
-            (unsigned long long)k->charge_spent_chem,
-            (unsigned long long)k->charge_spent_move,
-            (unsigned long long)k->charge_to_heat,
-            (unsigned long long)k->charge_shared_units,
-            (unsigned long long)k->heat_diffused_units,
-            (unsigned long long)k->supply_attempts,
-            (unsigned long long)k->supply_rejected_zone,
-            (unsigned long long)k->supply_rejected_ineligible,
-            (unsigned long long)k->supply_rejected_bonded,
-            (unsigned long long)k->supply_rejected_full,
-            (unsigned long long)k->supply_rejected_empty_reservoir,
-            (unsigned long long)k->bond_heat_released,
-            (unsigned long long)k->bond_heat_absorbed,
-            (unsigned long long)k->heat_sink_units,
-            (unsigned long long)w->samples,
-            (unsigned long long)w->active_frames,
-            (unsigned long long)(w->samples ?
-                (w->groups_sum * 100u) / w->samples : 0),
-            (unsigned long long)w->turnover_sum,
-            (unsigned long long)w->first_bonded_sites,
-            (unsigned long long)persist,
-            (unsigned long long)w->max_charge_in_groups,
-            (unsigned long long)w->sum_charge_in_groups,
-            (unsigned long long)w->frames_group_charge,
-            mem, ws, (unsigned long long)w->disturbance_out,
-            (unsigned long long)w->charge_disturbed,
-            (unsigned long long)w->disturbance_sites,
-            w->disturb_bonded_before, w->disturb_bonded_immediate,
-            w->disturb_groups_before, w->disturb_groups_immediate,
-            (unsigned long long)hash);
+    long long values[] = {
+        c->arms, c->affinity, c->arm_valence, c->potential,
+        w->width, (long long)w->tick, (long long)seed, density,
+        (long long)m.occupied, m.groups, m.largest, m.bonded_sites,
+        (long long)m.free_sites, m.edges, m.cycles, m.branched,
+        m.ring_groups, m.max_degree, m.distinct_sigs,
+        (long long)m.charge_in_groups, (long long)m.charge_in_free,
+        (long long)m.potential, (long long)m.internal, (long long)m.heat,
+        (long long)m.charge, (long long)w->reservoir_initial,
+        (long long)w->reservoir, (long long)w->supplied,
+        (long long)w->sink_out, (long long)total, audit,
+        (long long)k->bond_form, (long long)k->bond_break,
+        (long long)k->form_rej_incompat, (long long)k->form_rej_barrier,
+        (long long)k->form_rej_heat, (long long)k->break_rej_barrier,
+        (long long)k->break_rej_heat, (long long)k->rotations,
+        (long long)k->moves, (long long)k->group_moves,
+        (long long)k->group_move_rejected, (long long)k->chem_incorporate,
+        (long long)k->chem_release, (long long)k->chem_exchange,
+        (long long)k->chem_rej, (long long)k->charge_spent_bonds,
+        (long long)k->charge_spent_chem, (long long)k->charge_spent_move,
+        (long long)k->charge_to_heat, (long long)k->charge_shared_units,
+        (long long)k->heat_diffused_units, (long long)k->supply_attempts,
+        (long long)k->supply_rejected_zone,
+        (long long)k->supply_rejected_ineligible,
+        (long long)k->supply_rejected_bonded, (long long)k->supply_rejected_full,
+        (long long)k->supply_rejected_empty_reservoir,
+        (long long)k->bond_heat_released, (long long)k->bond_heat_absorbed,
+        (long long)k->heat_sink_units, (long long)w->samples,
+        (long long)w->active_frames,
+        (long long)(w->samples ? (w->groups_sum * 100u) / w->samples : 0),
+        (long long)w->turnover_sum, (long long)w->first_bonded_sites,
+        (long long)persist, (long long)w->max_charge_in_groups,
+        (long long)w->sum_charge_in_groups,
+        (long long)w->frames_group_charge, (long long)mem, (long long)ws,
+        (long long)w->disturbance_out, (long long)w->charge_disturbed,
+        (long long)w->disturbance_sites, w->disturb_bonded_before,
+        w->disturb_bonded_immediate, w->disturb_groups_before,
+        w->disturb_groups_immediate, (long long)m.active_sites,
+        (long long)m.chem_energy, (long long)m.atom_a,
+        (long long)m.atom_b, (long long)m.mass,
+        (long long)k->charge_from_chem, (long long)k->charge_to_chem,
+        (long long)k->excitation_supplied, (long long)k->excitation_energy,
+        (long long)k->chem_relax, (long long)k->chem_transfer,
+        (long long)k->chem_free_reaction, (long long)k->chem_catalyzed,
+        (long long)k->chem_reorient, (long long)k->chem_pivot,
+        (long long)k->chem_orient, (long long)k->chem_excite_charge,
+        (long long)k->chem_rej_incompat, (long long)k->chem_rej_energy,
+        (long long)k->chem_rej_bonds, (long long)k->supply_rejected_active,
+    };
+    fprintf(f, "%c", 'A' + (int)(c->potential ? (c->arms ? 3 : 1)
+                                             : (c->arms ? 2 : 0)));
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i)
+        fprintf(f, ",%lld", values[i]);
+    fprintf(f, ",%llu\n", (unsigned long long)hash);
 }
+
 int main(int argc, char **argv) {
     AltConfig c;
     alt_config_default(&c);
@@ -131,6 +127,7 @@ int main(int argc, char **argv) {
     int density = 300, heat = 4, charge = 0;
     const char *load = NULL, *save = NULL, *csv = NULL;
     bool check = false, sampling = true;
+    int scenario = -1;
     uint64_t disturb_at = 0, disturb_count = 0;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -144,10 +141,19 @@ int main(int argc, char **argv) {
         if (!strcmp(a, "--no-transport")) { c.transport = false; continue; }
         if (!strcmp(a, "--no-thermal")) { c.thermal = false; continue; }
         if (!strcmp(a, "--no-group-move")) { c.group_move = false; continue; }
+        if (!strcmp(a, "--no-struct")) { c.structural_dynamics = false; continue; }
+        if (!strcmp(a, "--struct")) { c.structural_dynamics = true; continue; }
         if (!strcmp(a, "--allow-bonded-supply")) { c.supply_free_only = false; continue; }
+        if (!strcmp(a, "--supply-excite")) { c.supply_excite = true; continue; }
+        if (!strcmp(a, "--no-supply-excite")) { c.supply_excite = false; continue; }
         if (!strcmp(a, "--check")) { check = true; continue; }
         if (!strcmp(a, "--no-step-audit")) { c.step_audit = false; continue; }
         if (!strcmp(a, "--no-sample")) { sampling = false; continue; }
+        if (!strcmp(a, "--list-scenarios")) {
+            for (int k = 0; k < ALT_SCENARIO_COUNT; ++k)
+                printf("%d %s\n", k, alt_scenario_name(k));
+            return 0;
+        }
         if (i + 1 >= argc) { fprintf(stderr, "Falta valor para %s\n", a); return 2; }
         const char *v = argv[++i];
         long long n = 0;
@@ -157,7 +163,11 @@ int main(int argc, char **argv) {
         } else if (!strcmp(a, "--load")) load = v;
         else if (!strcmp(a, "--save")) save = v;
         else if (!strcmp(a, "--csv")) csv = v;
-        else if (!strcmp(a, "--supply-zone")) {
+        else if (!strcmp(a, "--supply-mode")) {
+            if (!strcmp(v, "excite")) c.supply_excite = true;
+            else if (!strcmp(v, "charge")) c.supply_excite = false;
+            else return 2;
+        } else if (!strcmp(a, "--supply-zone")) {
             if (!strcmp(v, "all")) c.exchange_zone = 0;
             else if (!strcmp(v, "left")) c.exchange_zone = 1;
             else if (!strcmp(v, "right")) c.exchange_zone = 2;
@@ -186,6 +196,11 @@ int main(int argc, char **argv) {
             else if (!strcmp(a, "--chem")) c.chem_rate = (uint32_t)n;
             else if (!strcmp(a, "--share")) c.share_rate = (uint32_t)n;
             else if (!strcmp(a, "--diffuse")) c.diffuse_rate = (uint32_t)n;
+            else if (!strcmp(a, "--active-cost")) c.active_cost = (uint32_t)n;
+            else if (!strcmp(a, "--scenario")) {
+                if (n < 0 || n >= ALT_SCENARIO_COUNT) return 2;
+                scenario = (int)n;
+            }
             else if (!strcmp(a, "--disturb-at")) disturb_at = (uint64_t)n;
             else if (!strcmp(a, "--disturb-count")) disturb_count = (uint64_t)n;
             else if (!strcmp(a, "--supply-tries")) c.supply_tries = (uint32_t)(n ? n : 1);
@@ -199,10 +214,11 @@ int main(int argc, char **argv) {
     if (load) {
         if (!alt_load(&w, load)) { fprintf(stderr, "No se pudo cargar %s\n", load); return 1; }
         if (!alt_audit(&w, NULL)) { fprintf(stderr, "Auditoria fallida tras carga\n"); alt_world_free(&w); return 1; }
+    } else if (scenario >= 0) {
+        if (!alt_scenario_init(&w, &c, scenario)) return 1;
         alt_sample(&w);
     } else {
         if (!alt_world_init(&w, &c)) return 1;
-        uint64_t init_charge = 0;
         for (int y = 0; y < w.height; ++y) {
             for (int x = 0; x < w.width; ++x) {
                 if ((int)alt_rand(&w, 1000) >= density) continue;
@@ -211,11 +227,9 @@ int main(int argc, char **argv) {
                 s->heat = alt_rand(&w, (uint32_t)heat + 1);
                 s->charge = (uint8_t)(charge ? alt_rand(&w, (uint32_t)charge + 1) : 0);
                 s->orient = c.arms ? (uint8_t)alt_rand(&w, 4) : 0;
-                init_charge += s->charge;
             }
         }
-        w.initial_charge = init_charge;
-        w.initial_total = alt_total_energy(&w, NULL);
+        alt_rebase(&w);
         alt_sample(&w);
     }
     bool audit = true;

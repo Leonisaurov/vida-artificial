@@ -867,3 +867,47 @@ Hallazgos descriptivos:
 - La barrera de activación es una condición de disponibilidad de calor, no una energía consumida; el potencial se representa como energía negativa de enlace. El modo no-potencial devuelve el peso al romper, lo que explica buena parte de las diferencias de enlaces con A/C.
 - Los resultados usan 36×36, 500–900 pasos y 5 semillas (+5 de confirmación). La diversidad de firmas, la recuperación y la retención no demuestran metabolismo autónomo, compartimentación, replicación, evolución ni ventaja adaptativa. El flujo añade actividad, no crecimiento sostenido comprobado.
 - Las pruebas gráficas se ejecutan en Xvfb con `SDL_VIDEODRIVER=x11` y `WAYLAND_DISPLAY` eliminado; la primera versión de la prueba no forzaba el backend y SDL3 abrió una ventana Wayland en el escritorio del usuario. El fallo está corregido en `tests/test_alt_ui.sh` y documentado; no se abrieron más ventanas fuera del aislamiento.
+
+## Fase 19: auditoría, energía química, captación A/B/C y dinámica de estructuras
+
+`experiments/alt_phase19.py` ejecuta `alt-sim` con auditoría por paso (`--check`) y resume medianas de 5 semillas; todos los CSV están en `experiments/results/alt_phase19_*.csv`. Las pruebas controladas usan el escenario 5 (`captura controlada`, 20×20, 160 pasos, presupuesto 120) y las dispersas usan mundos D 36×36, 600 pasos, densidad 350, presupuesto 240.
+
+### Captación controlada y dispersa (medianas de 5 semillas; `audit_ok=1` en 30/30)
+
+| Condición | Ocup. | Grupos | Enlaz. | Activos | E. quím. | Carga | Carga en grupos | Reservorio final | Suministrado | Excitaciones | E. excitación | Carga desde quím. | Carga a quím. | Relax | Transf. | Rechazo enlaz. |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Controlado A (carga directa, incluye enlazados) | 41 | 4 | 9 | 4 | 11 | 82 | 18 | 0 | 120 | 0 | 0 | 19 | 57 | 15 | 3 | 0 |
+| Controlado B (carga solo a libres) | 40 | 4 | 8 | 5 | 12 | 81 | 17 | 7 | 113 | 0 | 0 | 13 | 46 | 11 | 2 | 36 |
+| Controlado C (excitación externa) | 42 | 4 | 8 | 3 | 7 | 40 | 9 | 0 | 0 | 51 | 120 | 55 | 16 | 38 | 16 | 17 |
+| Disperso A | 396 | 46 | 106 | 0 | 0 | 53 | 15 | 178 | 62 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Disperso B | 386 | 42 | 101 | 0 | 0 | 43 | 13 | 188 | 52 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
+| Disperso C | 390 | 46 | 118 | 4 | 11 | 44 | 9 | 116 | 0 | 48 | 124 | 45 | 0 | 32 | 16 | 13 |
+
+Hallazgos: en el escenario controlado C no hay carga directa (`suministrado=0`), el reservorio se gasta en excitar 51 partículas (120 unidades de energía) y se rechazan 17 intentos sobre enlazados y 20 sobre activos y el estado activo se aprovecha después en 38 relajaciones y 16 transferencias, produciendo 55 unidades de carga desde química; B rechaza 36 intentos sobre sitios enlazados y A no rechaza ninguno, como corresponde a cada modo. En mundos dispersos el efecto de C es pequeño (4 sitios activos, 11 de energía química) y consume el reservorio más rápido (116 restantes frente a 178–188); no hay ventaja de captación ni metabolismo. La excitación externa gasta `excitation_energy` (unidades) y `excitation_supplied` cuenta eventos aceptados; el exceso sobre la energía almacenada se disipa como calor y nunca se registra como carga.
+
+### Escenarios e historial (medianas de 5 semillas; `audit_ok=1` en todas)
+
+- Escenarios 0–5 a 400 pasos: 0 `disperso` (631 ocupados, 154 enlazados, actividad de reorientación/pivot), 1 `energia quimica` (5 activos, E. quím. 14, 62 excitaciones, 76 carga desde química, 67 relax, 6 transferencias), 2 `renovacion` (29 ocupados, 8 carga, 36 reorientaciones, 11 pivots), 3 `flujo disperso` (717 ocupados, 176 enlazados, 189 carga, 213 suministrados, 572 reorientaciones), 4 `recuperacion` (16 ocupados, 2 enlazados, 4 carga) y 5 `captura controlada` (37 ocupados, 2 grupos, 21 carga, 24 suministrados). Todos con `audit_ok=1` y rechazos contabilizados.
+- Historial en escenarios 2 y 4 con horizontes 0/100/200/300/400 y perturbación en tick 150 (30 intentos): la ocupación y los enlaces se renuevan con el suministro; la perturbación retira 1 sitio efectivo y una energía neta de 15 en escenario 2; tras ella los enlaces vuelven al nivel previo (4→6→5/4 en escenario 2, 2 en escenario 4) sin superar la línea base ni mostrar memoria de forma. La auditoría es correcta en las 100 corridas del bloque de historial.
+- `disturbance_out` usa signo (`int64_t`): positivo si exporta energía y negativo si importa trabajo; el balance de átomos A/B retirados se comprueba en la auditoría y en las pruebas unitarias.
+
+### Perfil fase 19 (64×64, 350 ‰, 500 pasos, 2 repeticiones; `experiments/results/alt_phase19_profile.csv`)
+
+| Caso | µs/paso | Memoria total | Workspace | `audit_ok` |
+|---|---:|---:|---:|---:|
+| `full_audit` | 650.9 | 189 344 | 155 712 | 1 |
+| `no_step_audit` | 430.5 | 189 344 | 155 712 | 1 |
+| `no_chem` | 423.6 | 189 344 | 155 712 | 1 |
+| `no_struct` | 478.9 | 189 344 | 155 712 | 1 |
+| `no_thermal` | 301.2 | 189 344 | 155 712 | 1 |
+| `no_transport` | 292.4 | 189 344 | 155 712 | 1 |
+| `minimal` | 144.3 | 189 344 | 155 712 | 1 |
+
+El perfil se generó tras sustituir el balance global de la química por balances locales (`settle_energy`/`rest_contrib`), que redujeron la química de ~625 a ~52 µs/fase en la medición anterior. Las cifras varían con la carga de la máquina y no son un benchmark exhaustivo.
+
+### Límites de la fase 19
+
+- Demostración controlada ≠ emergencia: en mundos dispersos la captación C apenas produce estado activo y química; los resultados son exploratorios con 5 semillas y horizontes de 160–600 pasos.
+- El estado químico elevado, la catálisis abstracta, la reorientación/pivot y la transferencia parcial son abstracciones locales; no modelan células, ADN, membranas, metabolismo ni supervivencia.
+- El perfil y los experimentos se ejecutaron en una máquina y un caso; los contadores de química y excitación son instrumentación de tiempo de ejecución (no entran en el guardado salvo en hash de runtime según diseño).
+- La lectura de guardados ALT18 v1 se limita a la fase 18 y exige tamaños exactos; los guardados v2 actuales no son leídos por versiones antiguas.

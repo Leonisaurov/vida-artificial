@@ -18,7 +18,7 @@ bool alt_try_move(AltWorld *w, int x, int y, int d) {
     if (!inside(w, nx, ny)) return false;
     AltSite *a = &w->sites[idx(w, x, y)];
     AltSite *b = &w->sites[idx(w, nx, ny)];
-    if (!a->type || a->bonds || b->type) return false;
+    if (!a->type || (a->bonds & ALT_BONDS_MASK) || b->type) return false;
     /* Free particle moves as a whole: type, orientation and charge are
        preserved; its internal heat travels with it. */
     *b = *a;
@@ -33,7 +33,7 @@ bool alt_try_group_move(AltWorld *w, int x, int y, int d) {
     if (!inside(w, x, y) || d < 0 || d > 3) return false;
     uint32_t start = (uint32_t)idx(w, x, y);
     AltSite *root = &w->sites[start];
-    if (!root->type || !root->bonds) return false;
+    if (!root->type || !(root->bonds & ALT_BONDS_MASK)) return false;
     /* Bounded flood fill inside the local component using preallocated
        workspace.  A group is translated rigidly only when every destination
        is in bounds and is either empty or vacated by the group itself. */
@@ -78,7 +78,9 @@ bool alt_try_group_move(AltWorld *w, int x, int y, int d) {
         return false;
     }
     uint32_t anchor = w->queue[0];
-    if (w->sites[anchor].heat + cost > ALT_MAX_HEAT) {
+    int ax = (int)(anchor % (uint32_t)w->width);
+    int ay = (int)(anchor / (uint32_t)w->width);
+    if (w->sites[idx(w, ax + DX[d], ay + DY[d])].heat + cost > ALT_MAX_HEAT) {
         ++w->counters.group_move_rejected;
         for (uint32_t k = 0; k < size; ++k) w->seen[w->queue[k]] = 0;
         return false;
@@ -99,7 +101,7 @@ bool alt_try_group_move(AltWorld *w, int x, int y, int d) {
         const AltSite *s = &w->sites[u];
         int32_t *b = &w->canon_buf[(size_t)k * 5];
         b[0] = (int32_t)u; b[1] = s->heat; b[2] = s->type;
-        b[3] = (int32_t)(s->bonds | (s->orient << 4) | (s->charge << 6));
+        b[3] = (int32_t)(s->bonds | (s->orient << 8) | (s->charge << 10));
     }
     for (uint32_t k = 0; k < size; ++k) clear_site(&w->sites[w->queue[k]]);
     /* Spend charge across sites to pay mechanical work; the spent units are
@@ -109,10 +111,10 @@ bool alt_try_group_move(AltWorld *w, int x, int y, int d) {
         /* site content currently saved; spend from snapshot charge word */
         int32_t *b = &w->canon_buf[(size_t)k * 5];
         uint32_t packed = (uint32_t)b[3];
-        unsigned ch = (packed >> 6) & 0xFFu;
+        unsigned ch = (packed >> 10) & 0xFFu;
         unsigned take = ch < remaining ? ch : (unsigned)remaining;
         ch -= take; remaining -= take;
-        b[3] = (int32_t)((packed & ~(0xFFu << 6)) | (ch << 6));
+        b[3] = (int32_t)((packed & ~(0xFFu << 10)) | (ch << 10));
     }
     for (uint32_t k = 0; k < size; ++k) {
         int32_t *b = &w->canon_buf[(size_t)k * 5];
@@ -122,9 +124,9 @@ bool alt_try_group_move(AltWorld *w, int x, int y, int d) {
         AltSite s;
         s.heat = (uint32_t)b[1]; s.type = (uint8_t)b[2];
         uint32_t packed = (uint32_t)b[3];
-        s.bonds = (uint8_t)(packed & 0x0Fu);
-        s.orient = (uint8_t)((packed >> 4) & 0x03u);
-        s.charge = (uint8_t)((packed >> 6) & 0xFFu);
+        s.bonds = (uint8_t)(packed & 0xFFu);
+        s.orient = (uint8_t)((packed >> 8) & 0x03u);
+        s.charge = (uint8_t)((packed >> 10) & 0xFFu);
         w->sites[v] = s;
     }
     w->sites[idx(w, (int)(anchor % (uint32_t)w->width) + DX[d],
@@ -144,10 +146,11 @@ void alt_transport_phase(AltWorld *w) {
         int x = (int)(p % (uint32_t)w->width), y = (int)(p / (uint32_t)w->width);
         AltSite *s = &w->sites[p];
         if (!s->type) continue;
-        if (!s->bonds && alt_chance(w, c->move_rate)) {
+        if (!(s->bonds & ALT_BONDS_MASK) && alt_chance(w, c->move_rate)) {
             int d = (int)alt_rand(w, 4);
             alt_try_move(w, x, y, d);
-        } else if (s->bonds && c->group_move && alt_chance(w, c->group_rate)) {
+        } else if ((s->bonds & ALT_BONDS_MASK) && c->group_move &&
+                   alt_chance(w, c->group_rate)) {
             int d = (int)alt_rand(w, 4);
             alt_try_group_move(w, x, y, d);
         }
@@ -183,7 +186,7 @@ void alt_thermal_phase(AltWorld *w) {
             if (!alt_chance(w, c->share_rate)) continue;
             uint32_t p = alt_rand(w, (uint32_t)n);
             AltSite *a = &w->sites[p];
-            if (!a->type || !a->bonds) continue;
+            if (!a->type || !(a->bonds & ALT_BONDS_MASK)) continue;
             int x = (int)(p % (uint32_t)w->width), y = (int)(p / (uint32_t)w->width);
             int dirs[4], nd = 0;
             for (int d = 0; d < 4; ++d) if (a->bonds & (1u << d)) dirs[nd++] = d;
@@ -193,13 +196,7 @@ void alt_thermal_phase(AltWorld *w) {
             if (!inside(w, nx, ny)) continue;
             AltSite *b = &w->sites[idx(w, nx, ny)];
             if (!b->type) continue;
-            if (a->charge > b->charge + 0 && b->charge < ALT_CHARGE_MAX) {
-                a->charge--; b->charge++;
-                ++w->counters.charge_shared_units;
-            } else if (b->charge > a->charge + 0 && a->charge < ALT_CHARGE_MAX) {
-                b->charge--; a->charge++;
-                ++w->counters.charge_shared_units;
-            }
+            (void)alt_try_exchange(w, x, y, d);
         }
     }
 }
@@ -229,7 +226,34 @@ void alt_supply_sink_phase(AltWorld *w) {
                 }
                 AltSite *s = &w->sites[idx(w, x, y)];
                 if (!s->type) { ++w->counters.supply_rejected_ineligible; continue; }
-                if (c->supply_free_only && s->bonds) {
+                if (c->supply_excite) {
+                    /* Mode C: external supply only activates the chemical
+                       state of free particles; reservoir energy becomes
+                       chemical energy, never usable charge directly. */
+                    if (s->bonds & ALT_BONDS_MASK) {
+                        ++w->counters.supply_rejected_bonded; continue;
+                    }
+                    if (s->bonds & ALT_ACTIVE_BIT) {
+                        ++w->counters.supply_rejected_active; continue;
+                    }
+                    unsigned act_e = alt_active_energy[s->type];
+                    unsigned cost = c->active_cost > act_e ? c->active_cost
+                                                           : act_e;
+                    unsigned extra = cost - act_e;
+                    if (w->reservoir < cost) {
+                        ++w->counters.supply_rejected_empty_reservoir; continue;
+                    }
+                    if (s->heat + extra > ALT_MAX_HEAT) {
+                        ++w->counters.supply_rejected_full; continue;
+                    }
+                    s->heat += extra;
+                    s->bonds |= ALT_ACTIVE_BIT;
+                    w->reservoir -= cost;
+                    w->counters.excitation_energy += cost;
+                    ++w->counters.excitation_supplied;
+                    continue;
+                }
+                if (c->supply_free_only && (s->bonds & ALT_BONDS_MASK)) {
                     ++w->counters.supply_rejected_bonded; continue;
                 }
                 if (s->charge >= ALT_CHARGE_MAX) {

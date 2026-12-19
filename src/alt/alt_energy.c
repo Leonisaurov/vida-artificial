@@ -2,7 +2,11 @@
 #include <string.h>
 
 const uint16_t alt_internal[ALT_TYPE_COUNT] = {0, 3, 1, 3, 4};
-const uint8_t alt_mass[ALT_TYPE_COUNT] = {0, 1, 1, 1, 1};
+const uint8_t alt_active_energy[ALT_TYPE_COUNT] = {0, 2, 2, 3, 3};
+/* Elemental mass/composition: C and D contain two abstract atoms (A+B). */
+const uint8_t alt_mass[ALT_TYPE_COUNT] = {0, 1, 1, 2, 2};
+/* Spatial occupancy: every non-empty site occupies exactly one cell. */
+const uint8_t alt_occupancy[ALT_TYPE_COUNT] = {0, 1, 1, 1, 1};
 const uint8_t alt_atom_a[ALT_TYPE_COUNT] = {0, 1, 0, 1, 1};
 const uint8_t alt_atom_b[ALT_TYPE_COUNT] = {0, 0, 1, 1, 1};
 const uint8_t alt_legacy_valence[ALT_TYPE_COUNT] = {0, 1, 1, 2, 3};
@@ -57,11 +61,27 @@ unsigned alt_bond_weight(const AltConfig *c, uint8_t ta, uint8_t oa, int dir,
     if (diff > 1) return 0;
     return aa < bb ? aa : bb;
 }
-static int degree8(uint8_t bonds) {
-    int n = 0;
-    for (int d = 0; d < 4; ++d) if (bonds & (1u << d)) ++n;
+int alt_site_mass(uint8_t type) {
+    return type < ALT_TYPE_COUNT ? alt_mass[type] : 0;
+}
+unsigned alt_site_degree(uint8_t bonds) {
+    unsigned n = 0;
+    for (int d = 0; d < 4; ++d) if ((bonds & ALT_BONDS_MASK) & (1u << d)) ++n;
     return n;
 }
+bool alt_site_active(const AltSite *s) {
+    return s && s->type && (s->bonds & ALT_ACTIVE_BIT);
+}
+int64_t alt_chemical_energy(const AltWorld *w) {
+    int64_t e = 0;
+    for (size_t i = 0; i < w->count; ++i) {
+        const AltSite *s = &w->sites[i];
+        if (s->type && (s->bonds & ALT_ACTIVE_BIT))
+            e += alt_active_energy[s->type];
+    }
+    return e;
+}
+static int degree8(uint8_t bonds) { return (int)alt_site_degree(bonds); }
 int64_t alt_potential_energy(const AltWorld *w) {
     int64_t p = 0;
     for (int y = 0; y < w->height; ++y) {
@@ -92,11 +112,12 @@ int64_t alt_total_energy(const AltWorld *w, int64_t *bond_energy_out) {
         charge += s->charge;
     }
     int64_t bond = alt_potential_energy(w);
+    int64_t chem = alt_chemical_energy(w);
     if (bond_energy_out) *bond_energy_out = bond;
     int64_t sign = w->config.potential ? -1 : 1;
-    return internal + heat + charge + sign * bond +
+    return internal + heat + charge + chem + sign * bond +
            (int64_t)w->reservoir + (int64_t)w->sink_out +
-           (int64_t)w->disturbance_out;
+           w->disturbance_out;
 }
 uint64_t alt_charge_sum(const AltWorld *w) {
     uint64_t c = 0;
@@ -119,7 +140,7 @@ bool alt_audit(const AltWorld *w, int64_t *bond_energy_out) {
             if (s->orient > 3) return false;
             if (s->charge > ALT_CHARGE_MAX) return false;
             if (s->heat > ALT_MAX_HEAT) return false;
-            if (s->bonds & 0xF0u) return false;
+            if (s->bonds & 0x70u) return false; /* only bits 0-3 and active */
             if (degree8(s->bonds) > (int)alt_valence(c, s->type)) return false;
             for (int d = 0; d < 4; ++d) {
                 if (!(s->bonds & (1u << d))) continue;
@@ -137,12 +158,24 @@ bool alt_audit(const AltWorld *w, int64_t *bond_energy_out) {
     if (alt_total_energy(w, &bond) != w->initial_total) return false;
     if (bond_energy_out) *bond_energy_out = bond;
     uint64_t current = alt_charge_sum(w);
-    if ((uint64_t)w->initial_charge + w->supplied !=
+    if ((uint64_t)w->initial_charge + w->supplied +
+        w->counters.charge_from_chem !=
         current + w->counters.charge_spent_bonds +
         w->counters.charge_spent_chem + w->counters.charge_spent_move +
-        w->counters.charge_to_heat + w->charge_disturbed)
+        w->counters.charge_to_heat + w->counters.charge_to_chem +
+        w->charge_disturbed)
         return false;
-    if (w->reservoir_initial < w->supplied) return false;
-    if ((uint64_t)w->reservoir_initial - w->supplied != w->reservoir) return false;
+    uint64_t drawn = w->supplied + w->counters.excitation_energy;
+    if (w->reservoir_initial < drawn) return false;
+    if (w->reservoir_initial - drawn != w->reservoir) return false;
+    uint64_t aa = 0, ab = 0;
+    for (size_t i = 0; i < w->count; ++i) {
+        const AltSite *s = &w->sites[i];
+        if (!s->type) continue;
+        aa += alt_atom_a[s->type];
+        ab += alt_atom_b[s->type];
+    }
+    if (aa + w->atom_a_disturbed != w->initial_atom_a) return false;
+    if (ab + w->atom_b_disturbed != w->initial_atom_b) return false;
     return true;
 }

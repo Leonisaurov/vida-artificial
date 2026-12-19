@@ -29,6 +29,7 @@ def main():
             int(a["supplied"]) + int(a["supply_rejected_zone"]) +
             int(a["supply_rejected_ineligible"]) +
             int(a["supply_rejected_bonded"]) + int(a["supply_rejected_full"]) +
+            int(a["supply_rejected_active"]) +
             int(a["supply_rejected_empty_reservoir"])), a
         # Save and reload must preserve hash and state exactly.
         save = root / "state.alt18"

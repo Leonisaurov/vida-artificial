@@ -14,7 +14,9 @@ void alt_config_default(AltConfig *c) {
     c->move_rate = 15; c->group_rate = 2; c->chem_rate = 10;
     c->share_rate = 20; c->diffuse_rate = 20; c->supply_tries = 1;
     c->chemistry = true; c->transport = true; c->thermal = true;
-    c->group_move = true; c->supply_free_only = true;
+    c->group_move = true; c->structural_dynamics = true;
+    c->supply_free_only = true;
+    c->supply_excite = false; c->active_cost = 0;
     c->exchange_zone = 0;
     c->step_audit = true;
     c->seed = 1;
@@ -85,21 +87,206 @@ bool alt_world_destroy_check(const AltWorld *w) {
     int64_t bond = 0;
     return alt_audit(w, &bond);
 }
+static const char *const ALT_SCENARIO_NAMES[ALT_SCENARIO_COUNT] = {
+    "disperso", "energia quimica", "renovacion", "flujo disperso",
+    "recuperacion", "captura controlada"
+};
+const char *alt_scenario_name(int scenario) {
+    if (scenario < 0 || scenario >= ALT_SCENARIO_COUNT) return "desconocido";
+    return ALT_SCENARIO_NAMES[scenario];
+}
+static void scen_put(AltWorld *w, int x, int y, uint8_t type, uint8_t orient,
+                     uint32_t heat, uint8_t charge) {
+    if (x < 0 || y < 0 || x >= w->width || y >= w->height) return;
+    AltSite *s = &w->sites[(size_t)y * (size_t)w->width + (size_t)x];
+    *s = (AltSite){.heat = heat, .type = type, .orient = orient,
+                   .charge = charge};
+}
+static void scen_chain(AltWorld *w, int x, int y0, int len) {
+    for (int k = 0; k < len; ++k)
+        scen_put(w, x, y0 + k, 3, 0, 16, 0);
+    for (int k = 0; k + 1 < len; ++k)
+        (void)alt_try_bond(w, x, y0 + k, 2);
+}
+static void scen_ensure_size(AltConfig *c, int need) {
+    if (c->width < need) c->width = need;
+    if (c->height < need) c->height = need;
+}
+bool alt_scenario_init(AltWorld *w, const AltConfig *base, int scenario) {
+    if (!w || !base || scenario < 0 || scenario >= ALT_SCENARIO_COUNT)
+        return false;
+    AltConfig c = *base;
+    if (scenario == 0) {
+        if (!alt_world_init(w, &c)) return false;
+        int n = w->width * w->height;
+        for (int k = 0; k < n; ++k) {
+            AltSite *s = &w->sites[k];
+            if ((int)alt_rand(w, 1000) >= 300) continue;
+            s->type = (uint8_t)(1 + alt_rand(w, 4));
+            s->heat = alt_rand(w, 5);
+            s->orient = c.arms ? (uint8_t)alt_rand(w, 4) : 0;
+        }
+        alt_rebase(w);
+        return true;
+    }
+    if (scenario == 1) {
+        scen_ensure_size(&c, 16);
+        c.chemistry = true;
+        if (c.chem_rate < 20) c.chem_rate = 20;
+        c.supply = true;
+        c.supply_excite = true;
+        c.supply_free_only = true;
+        if (!c.reservoir) c.reservoir = 600;
+        c.supply_rate = 8; c.supply_period = 1;
+        if (c.supply_tries < 4) c.supply_tries = 4;
+        c.sink = false;
+        c.structural_dynamics = false;
+        c.transport = false; c.group_move = false;
+        c.barrier_form = 0; c.barrier_break = 0;
+        if (!alt_world_init(w, &c)) return false;
+        int cx = w->width / 2, cy = w->height / 2;
+        for (int gx = 0; gx < 4; ++gx) {
+            for (int gy = 0; gy < 3; ++gy) {
+                int x = cx - 7 + gx * 4;
+                int y = cy - 4 + gy * 3;
+                /* Facing arms A(E) - B(W) in arms mode; harmless otherwise. */
+                scen_put(w, x, y, 1, 3, 3, 0);
+                scen_put(w, x + 1, y, 2, 1, 3, 0);
+            }
+        }
+        alt_rebase(w);
+        return true;
+    }
+    if (scenario == 2 || scenario == 4) {
+        scen_ensure_size(&c, 24);
+        c.chemistry = true;
+        if (c.chem_rate < 20) c.chem_rate = 20;
+        c.structural_dynamics = true;
+        c.supply = true;
+        c.supply_excite = false;
+        c.supply_free_only = true;
+        if (!c.reservoir) c.reservoir = 240;
+        c.supply_rate = 2; c.supply_period = 1;
+        c.sink = true;
+        c.sink_rate = 1; c.sink_period = 2;
+        c.barrier_form = 0; c.barrier_break = 0;
+        c.transport = false; c.group_move = false;
+        if (!alt_world_init(w, &c)) return false;
+        int cx = w->width / 2, cy = w->height / 2;
+        if (scenario == 2) {
+            int cols[4] = {cx - 7, cx - 3, cx + 3, cx + 7};
+            for (int k = 0; k < 4; ++k)
+                scen_chain(w, cols[k], cy - 4, 4);
+            for (int k = 0; k < 4; ++k) {
+                scen_put(w, cols[k] - 1, cy - 2, 1, 3, 4, 0);
+                scen_put(w, cols[k] + 1, cy, 2, 1, 4, 0);
+                scen_put(w, cols[k], cy + 2, 2, 1, 4, 0);
+            }
+        } else {
+            int cols[3] = {cx - 6, cx, cx + 6};
+            for (int k = 0; k < 3; ++k)
+                scen_chain(w, cols[k], cy - 3, 3);
+            for (int k = 0; k < 3; ++k) {
+                scen_put(w, cols[k] - 1, cy - 1, 1, 3, 4, 0);
+                scen_put(w, cols[k] + 1, cy + 1, 2, 1, 4, 0);
+            }
+        }
+        memset(&w->counters, 0, sizeof w->counters);
+        alt_rebase(w);
+        return true;
+    }
+    if (scenario == 5) {
+        /* Controlled capture fixture: isolated free A/B pairs and preformed
+           C chains.  Supply mode, free-only restriction and excitation are
+           left to the caller's configuration so A/B/C capture can be compared
+           on the same state; no transport/group motion/structural dynamics so
+           only local chemistry later acts on what the supply produces. */
+        scen_ensure_size(&c, 20);
+        c.chemistry = true;
+        if (c.chem_rate < 20) c.chem_rate = 20;
+        c.supply = true;
+        c.sink = false;
+        c.transport = false; c.group_move = false;
+        c.structural_dynamics = false;
+        c.barrier_form = 0; c.barrier_break = 0;
+        if (!c.reservoir) c.reservoir = 240;
+        if (!c.supply_rate) c.supply_rate = 4;
+        if (!c.supply_period) c.supply_period = 1;
+        if (!c.supply_tries) c.supply_tries = 2;
+        if (!alt_world_init(w, &c)) return false;
+        int cx = w->width / 2, cy = w->height / 2;
+        int slot = 0;
+        for (int gy = 0; gy < 3; ++gy) {
+            for (int gx = 0; gx < 5; ++gx) {
+                int x = cx - 8 + gx * 4;
+                int y = cy - 5 + gy * 4;
+                if ((slot++ & 1) == 0) {
+                    /* Free complementary pair that can react when oriented. */
+                    scen_put(w, x, y, 1, 3, 3, 0);
+                    scen_put(w, x + 1, y, 2, 1, 3, 0);
+                } else {
+                    /* Bonded chain of three C plus one free B next to it. */
+                    scen_chain(w, x, y, 3);
+                    scen_put(w, x + 1, y + 1, 2, 1, 3, 0);
+                }
+            }
+        }
+        memset(&w->counters, 0, sizeof w->counters);
+        alt_rebase(w);
+        return true;
+    }
+    /* scenario 3: dispersed flow, no designed structures */
+    scen_ensure_size(&c, 24);
+    c.chemistry = true; c.transport = true; c.thermal = true;
+    c.group_move = true; c.structural_dynamics = true;
+    c.supply = true; c.supply_excite = false; c.supply_free_only = true;
+    if (!c.reservoir) c.reservoir = 400;
+    c.supply_rate = 2; c.supply_period = 1;
+    c.sink = true; c.sink_rate = 1; c.sink_period = 2;
+    if (!alt_world_init(w, &c)) return false;
+    int n = w->width * w->height;
+    for (int k = 0; k < n; ++k) {
+        AltSite *s = &w->sites[k];
+        if ((int)alt_rand(w, 1000) >= 350) continue;
+        s->type = (uint8_t)(1 + alt_rand(w, 4));
+        s->heat = alt_rand(w, 6);
+        s->orient = c.arms ? (uint8_t)alt_rand(w, 4) : 0;
+    }
+    alt_rebase(w);
+    return true;
+}
+void alt_rebase(AltWorld *w) {
+    if (!w || !w->sites) return;
+    w->initial_charge = alt_charge_sum(w);
+    uint64_t aa = 0, ab = 0;
+    for (size_t i = 0; i < w->count; ++i) {
+        const AltSite *s = &w->sites[i];
+        if (!s->type) continue;
+        aa += alt_atom_a[s->type];
+        ab += alt_atom_b[s->type];
+    }
+    w->initial_atom_a = aa + w->atom_a_disturbed;
+    w->initial_atom_b = ab + w->atom_b_disturbed;
+    w->initial_total = alt_total_energy(w, NULL);
+}
 bool alt_disturb(AltWorld *w, uint32_t count) {
     if (!w || !w->sites || !count) return true;
     AltSnapshot before, after;
     alt_measure(w, &before);
     w->disturb_bonded_before = before.bonded_sites;
     w->disturb_groups_before = before.groups;
-    int64_t energy_before = alt_total_energy(w, NULL);
     int n = w->width * w->height;
+    static const int dx[4] = {0, 1, 0, -1}, dy[4] = {-1, 0, 1, 0};
     for (uint32_t k = 0; k < count; ++k) {
         uint32_t p = alt_rand(w, (uint32_t)n);
         AltSite *s = &w->sites[p];
         if (!s->type) continue;
+        int64_t energy_before = alt_total_energy(w, NULL);
+        uint8_t type = s->type;
+        w->atom_a_disturbed += alt_atom_a[type];
+        w->atom_b_disturbed += alt_atom_b[type];
         w->charge_disturbed += s->charge;
         int x = (int)(p % (uint32_t)w->width), y = (int)(p / (uint32_t)w->width);
-        static const int dx[4] = {0, 1, 0, -1}, dy[4] = {-1, 0, 1, 0};
         for (int d = 0; d < 4; ++d) {
             if (!(s->bonds & (1u << d))) continue;
             int nx = x + dx[d], ny = y + dy[d];
@@ -109,10 +296,14 @@ bool alt_disturb(AltWorld *w, uint32_t count) {
         }
         memset(s, 0, sizeof *s);
         ++w->disturbance_sites;
+        /* Signed net energy exported by the perturbation.  Removing a site
+           can raise the remaining world's energy (e.g. negative bond
+           potential disappears faster than internal/chemical energy leaves);
+           the negative delta records the external work that supplied it, so
+           the global ledger stays exact in both directions. */
+        int64_t energy_after = alt_total_energy(w, NULL);
+        w->disturbance_out += energy_before - energy_after;
     }
-    int64_t energy_after = alt_total_energy(w, NULL);
-    if (energy_before > energy_after)
-        w->disturbance_out += (uint64_t)(energy_before - energy_after);
     alt_measure(w, &after);
     w->disturb_bonded_immediate = after.bonded_sites;
     w->disturb_groups_immediate = after.groups;
@@ -128,29 +319,79 @@ bool alt_step(AltWorld *w) {
     if (w->config.transport) alt_transport_phase(w);
     return w->config.step_audit ? alt_audit(w, NULL) : true;
 }
-static uint64_t hash_site(uint64_t h, const AltSite *s) {
-    uint8_t buf[8] = {s->type, s->bonds, s->orient, s->charge,
-        (uint8_t)s->heat, (uint8_t)(s->heat >> 8), (uint8_t)(s->heat >> 16),
-        (uint8_t)(s->heat >> 24)};
-    for (int i = 0; i < 8; ++i) h = mix_byte(h, buf[i]);
+static uint64_t mix_u32(uint64_t h, uint32_t v) {
+    for (int b = 0; b < 4; ++b) h = mix_byte(h, (unsigned char)(v >> (8 * b)));
     return h;
+}
+static uint64_t mix_u64(uint64_t h, uint64_t v) {
+    for (int b = 0; b < 8; ++b) h = mix_byte(h, (unsigned char)(v >> (8 * b)));
+    return h;
+}
+static uint64_t hash_site(uint64_t h, const AltSite *s) {
+    h = mix_u32(h, s->heat);
+    h = mix_byte(h, s->type);
+    h = mix_byte(h, s->bonds);
+    h = mix_byte(h, s->orient);
+    return mix_byte(h, s->charge);
 }
 uint64_t alt_hash(const AltWorld *w) {
     uint64_t h = UINT64_C(14695981039346656037);
-    const AltConfig *c = &w->config;
-    const uint32_t cfg[] = {(uint32_t)c->width, (uint32_t)c->height,
-        c->arms, c->affinity, c->arm_valence, c->potential, c->chemistry,
-        c->transport, c->thermal, c->group_move, c->supply, c->sink,
-        c->supply_free_only, c->barrier_form, c->barrier_break,
-        c->supply_rate, c->supply_period, c->sink_rate, c->sink_period};
-    for (size_t k = 0; k < sizeof cfg / sizeof cfg[0]; ++k) {
-        uint32_t v = cfg[k];
-        for (int b = 0; b < 4; ++b) h = mix_byte(h, (unsigned char)(v >> (8 * b)));
-    }
-    uint64_t nums[] = {w->tick, w->rng, w->reservoir_initial, w->reservoir,
-                       w->supplied, w->sink_out, (uint64_t)w->initial_total};
+    /* Complete configuration (all interaction rates, barriers, supply mode,
+       exchange zone and audit switch) so two worlds with different futures
+       cannot share a hash. */
+    const unsigned char *cb = (const unsigned char *)&w->config;
+    for (size_t i = 0; i < sizeof w->config; ++i) h = mix_byte(h, cb[i]);
+    const uint64_t nums[] = {
+        w->tick, w->rng, w->reservoir_initial, w->reservoir, w->supplied,
+        w->supply_done, w->sink_done, w->sink_out, w->initial_charge,
+        w->initial_atom_a, w->initial_atom_b, w->atom_a_disturbed,
+        w->atom_b_disturbed, w->charge_disturbed, w->disturbance_sites,
+        (uint64_t)w->initial_total, (uint64_t)w->disturbance_out,
+        w->moves, w->rotations, w->group_moves,
+        w->samples, w->active_frames, w->turnover_sum, w->groups_sum,
+        w->first_bonded_sites, w->first_still_bonded,
+        w->max_charge_in_groups, w->sum_charge_in_groups,
+        w->frames_group_charge};
     for (size_t k = 0; k < sizeof nums / sizeof nums[0]; ++k)
-        for (int b = 0; b < 8; ++b) h = mix_byte(h, (unsigned char)(nums[k] >> (8 * b)));
+        h = mix_u64(h, nums[k]);
+    h = mix_u64(h, (uint64_t)w->disturb_bonded_before);
+    h = mix_u64(h, (uint64_t)w->disturb_bonded_immediate);
+    h = mix_u64(h, (uint64_t)w->disturb_groups_before);
+    h = mix_u64(h, (uint64_t)w->disturb_groups_immediate);
+    const uint64_t counters[] = {
+        w->counters.bond_form, w->counters.bond_break,
+        w->counters.form_rej_incompat, w->counters.form_rej_barrier,
+        w->counters.form_rej_heat, w->counters.break_rej_barrier,
+        w->counters.break_rej_heat, w->counters.rotations, w->counters.moves,
+        w->counters.group_moves, w->counters.group_move_rejected,
+        w->counters.chem_incorporate, w->counters.chem_release,
+        w->counters.chem_exchange, w->counters.chem_rej,
+        w->counters.chem_heat_rejected, w->counters.charge_shared_units,
+        w->counters.heat_diffused_units, w->counters.charge_supplied,
+        w->counters.supply_rejected_zone,
+        w->counters.supply_rejected_ineligible,
+        w->counters.supply_rejected_bonded,
+        w->counters.supply_rejected_full,
+        w->counters.supply_rejected_empty_reservoir,
+        w->counters.supply_attempts, w->counters.charge_spent_bonds,
+        w->counters.charge_spent_chem, w->counters.charge_spent_move,
+        w->counters.charge_to_heat, w->counters.heat_sink_units,
+        w->counters.charge_from_chem, w->counters.charge_to_chem,
+        w->counters.excitation_supplied, w->counters.excitation_energy,
+        w->counters.chem_relax, w->counters.chem_transfer,
+        w->counters.chem_free_reaction, w->counters.chem_catalyzed,
+        w->counters.supply_rejected_active,
+        w->counters.chem_reorient, w->counters.chem_pivot,
+        w->counters.chem_orient, w->counters.chem_excite_charge,
+        w->counters.chem_rej_incompat, w->counters.chem_rej_energy,
+        w->counters.chem_rej_bonds, w->counters.bond_heat_released,
+        w->counters.bond_heat_absorbed, w->counters.events_total};
+    for (size_t k = 0; k < sizeof counters / sizeof counters[0]; ++k)
+        h = mix_u64(h, counters[k]);
     for (size_t i = 0; i < w->count; ++i) h = hash_site(h, &w->sites[i]);
+    for (size_t i = 0; i < w->count; ++i) {
+        h = mix_byte(h, w->prev_bonded ? w->prev_bonded[i] : 0);
+        h = mix_byte(h, w->first_bonded ? w->first_bonded[i] : 0);
+    }
     return h;
 }

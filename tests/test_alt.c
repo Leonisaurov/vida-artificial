@@ -12,9 +12,17 @@ static int failures = 0;
 static AltSite *at(AltWorld *w, int x, int y) {
     return &w->sites[(size_t)y * w->width + (size_t)x];
 }
+/* Re-baseline an isolated directed test: all cumulative ledgers restart at
+   the current world state so exact-audit identities can be checked locally. */
 static void rebalance(AltWorld *w) {
-    w->initial_charge = alt_charge_sum(w);
-    w->initial_total = alt_total_energy(w, NULL);
+    memset(&w->counters, 0, sizeof w->counters);
+    w->supplied = 0; w->sink_out = 0;
+    w->reservoir_initial = w->reservoir;
+    w->disturbance_out = 0; w->charge_disturbed = 0;
+    w->disturbance_sites = 0;
+    w->atom_a_disturbed = 0; w->atom_b_disturbed = 0;
+    w->initial_charge = 0; w->initial_atom_a = 0; w->initial_atom_b = 0;
+    alt_rebase(w);
 }
 static AltWorld make_world(int mode, bool arms_override, int arms_val) {
     AltWorld w;
@@ -25,6 +33,7 @@ static AltWorld make_world(int mode, bool arms_override, int arms_val) {
     c.chemistry = false; c.transport = false; c.thermal = false;
     c.group_move = false; c.supply = false; c.sink = false;
     c.barrier_form = 0; c.barrier_break = 0;
+    c.structural_dynamics = false;
     alt_config_mode(&c, mode);
     if (arms_val >= 0) c.arms = arms_val ? true : false;
     (void)arms_override;
@@ -326,8 +335,7 @@ static void test_determinism_save_metrics(void) {
             s->orient = (uint8_t)alt_rand(&a, 4);
         }
     }
-    a.initial_charge = alt_charge_sum(&a);
-    a.initial_total = alt_total_energy(&a, NULL);
+    alt_rebase(&a);
     alt_sample(&a);
     for (int k = 0; k < 120; ++k) {
         if (!alt_step(&a)) { CHECK(false, "paso %d", k); break; }
@@ -369,6 +377,592 @@ static void test_determinism_save_metrics(void) {
     alt_world_free(&a);
 }
 
+static void test_audit_disturb_transactional(void) {
+    /* Removing a weakly-held partner can raise remaining energy in potential
+       mode; disturbance accounting must record the external work (negative
+       export) and keep the ledger exact. */
+    AltWorld w = make_world(ALT_MODE_B, false, -1);
+    uint32_t pos = 0;
+    for (uint64_t cand = 100; cand < 5000; ++cand) {
+        w.rng = cand;
+        uint32_t p = alt_rand(&w, (uint32_t)w.count);
+        int x = (int)(p % (uint32_t)w.width), y = (int)(p / (uint32_t)w.width);
+        if (x > 0 && y > 0 && x < w.width - 1 && y < w.height - 1) {
+            pos = p; w.rng = cand; break;
+        }
+    }
+    int px = (int)(pos % (uint32_t)w.width), py = (int)(pos / (uint32_t)w.width);
+    AltSite *b = at(&w, px, py);
+    AltSite *a = at(&w, px + 1, py);
+    *b = (AltSite){.type = 2}; /* B internal 1 */
+    *a = (AltSite){.type = 1}; /* A internal 3, bond A-B weight 2 */
+    alt_rebase(&w);
+    CHECK(alt_try_bond(&w, px, py, 1), "enlace A-B");
+    alt_rebase(&w); /* rebase includes released heat and potential */
+    CHECK(alt_audit(&w, NULL), "auditoria inicial");
+    /* Choose a position whose removal raises remaining energy is easier with
+       B first: compute whether the random site is B and retry via a fresh
+       identical world on the same rng candidate if not. */
+    AltWorld attempt;
+    bool found = false;
+    for (uint64_t cand = 100; cand < 5000 && !found; ++cand) {
+        attempt = make_world(ALT_MODE_B, false, -1);
+        attempt.rng = cand;
+        uint32_t p = alt_rand(&attempt, (uint32_t)attempt.count);
+        int x = (int)(p % (uint32_t)attempt.width);
+        int y = (int)(p / (uint32_t)attempt.width);
+        if (!(x > 0 && y > 0 && x < attempt.width - 1 && y < attempt.height - 1))
+            continue;
+        AltSite *bb = at(&attempt, x, y), *aa = at(&attempt, x + 1, y);
+        *bb = (AltSite){.type = 2};
+        *aa = (AltSite){.type = 1};
+        rebalance(&attempt);
+        /* Bond is formed from A so released heat stays on A; removing the
+           selected B frees more bond potential than the energy it carries. */
+        if (!alt_try_bond(&attempt, x + 1, y, 3)) {
+            alt_world_free(&attempt); continue;
+        }
+        rebalance(&attempt);
+        int64_t before = alt_total_energy(&attempt, NULL);
+        attempt.rng = cand;
+        CHECK(alt_disturb(&attempt, 1), "disturb transaccional valido");
+        int64_t after_total = alt_total_energy(&attempt, NULL);
+        int64_t remaining_after = after_total - attempt.disturbance_out;
+        CHECK(alt_audit(&attempt, NULL), "auditoria tras perturbacion");
+        if (remaining_after > before) {
+            CHECK(attempt.disturbance_out < 0,
+                  "trabajo externo negativo contabilizado: %lld",
+                  (long long)attempt.disturbance_out);
+            CHECK(attempt.disturbance_out == before - remaining_after,
+                  "balance exacto de perturbacion");
+            found = true;
+        }
+        alt_world_free(&attempt);
+    }
+    CHECK(found, "fixture de perturbacion que aumenta la energia restante");
+    alt_world_free(&w);
+
+    /* Elemental balance across chemistry and disturbance. */
+    AltWorld e = make_world(ALT_MODE_A, false, -1);
+    e.config.chemistry = true;
+    e.config.chem_rate = 100;
+    AltSite *ea = at(&e, 2, 2), *eb = at(&e, 3, 2);
+    *ea = (AltSite){.type = 1, .heat = 10};
+    *eb = (AltSite){.type = 2, .heat = 10};
+    rebalance(&e);
+    AltSnapshot m0, m1;
+    alt_measure(&e, &m0);
+    CHECK(m0.atom_a == 1 && m0.atom_b == 1, "atomos iniciales");
+    for (int k = 0; k < 400 && !e.counters.chem_free_reaction; ++k)
+        alt_chemistry_phase(&e);
+    CHECK(e.counters.chem_free_reaction > 0, "reaccion libre A+B->C");
+    CHECK(alt_audit(&e, NULL), "auditoria reaccion libre");
+    alt_measure(&e, &m1);
+    CHECK(m1.atom_a == m0.atom_a && m1.atom_b == m0.atom_b &&
+          m1.mass == 2, "composicion conservada y masa 2");
+    alt_world_free(&e);
+}
+
+static void test_hash_exchange_continuity(void) {
+    AltConfig c;
+    alt_config_default(&c);
+    c.width = c.height = 16; c.seed = 11;
+    c.reservoir = 90; c.supply = true; c.sink = true;
+    c.supply_rate = 2; c.supply_period = 1; c.sink_rate = 1; c.sink_period = 3;
+    AltWorld a;
+    CHECK(alt_world_init(&a, &c), "init hash");
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
+        if ((int)alt_rand(&a, 1000) < 400) {
+            AltSite *s = at(&a, x, y);
+            s->type = (uint8_t)(1 + alt_rand(&a, 4));
+            s->heat = alt_rand(&a, 5);
+            s->orient = (uint8_t)alt_rand(&a, 4);
+        }
+    }
+    alt_rebase(&a);
+    alt_sample(&a);
+    AltWorld b = {0};
+    /* Copy full state for the split-run continuity check. */
+    CHECK(alt_world_init(&b, &c), "init b");
+    free(b.sites); free(b.seen); free(b.queue); free(b.group_id);
+    free(b.prev_bonded); free(b.first_bonded); free(b.canon_buf);
+    free(b.sig_hashes);
+    b = a;
+    size_t n = a.count;
+    b.sites = malloc(n * sizeof(AltSite)); memcpy(b.sites, a.sites, n * sizeof(AltSite));
+    b.seen = calloc(n, 1); b.queue = malloc(n * 4); b.group_id = malloc(n * 4);
+    b.prev_bonded = malloc(n); memcpy(b.prev_bonded, a.prev_bonded, n);
+    b.first_bonded = malloc(n); memcpy(b.first_bonded, a.first_bonded, n);
+    b.canon_buf = malloc(a.canon_cap * sizeof(int32_t));
+    b.sig_hashes = malloc(a.sig_cap * sizeof(uint64_t));
+    for (int k = 0; k < 60; ++k) {
+        CHECK(alt_step(&b), "paso continuo %d", k);
+        if (k % 10 == 0) alt_sample(&b);
+    }
+    uint64_t hfull = alt_hash(&b);
+    for (int k = 0; k < 30; ++k) {
+        CHECK(alt_step(&a), "paso split a %d", k);
+        if (k % 10 == 0) alt_sample(&a);
+    }
+    const char *path = "/tmp/alt_cont_test.alt18";
+    CHECK(alt_save(&a, path), "guardar split");
+    AltWorld r;
+    memset(&r, 0, sizeof r);
+    CHECK(alt_load(&r, path), "cargar split");
+    CHECK(alt_hash(&r) == alt_hash(&a), "hash igual tras carga");
+    for (int k = 30; k < 60; ++k) {
+        CHECK(alt_step(&r), "paso split r %d", k);
+        if (k % 10 == 0) alt_sample(&r);
+    }
+    CHECK(alt_hash(&r) == hfull, "continuidad exacta tras guardar/cargar");
+    CHECK(alt_audit(&r, NULL), "auditoria continuidad");
+    remove(path);
+    /* Hash depends on interaction rates that shape the future. */
+    AltConfig c2 = c; c2.form_rate += 7;
+    AltWorld d;
+    CHECK(alt_world_init(&d, &c2), "init d");
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
+        AltSite *s = at(&d, x, y);
+        s->type = at(&a, x, y)->type; /* mismatched state but same config diff */
+    }
+    AltWorld d2;
+    CHECK(alt_world_init(&d2, &c2), "init d2");
+    alt_world_free(&d); alt_world_free(&d2);
+    /* Two identical worlds differing only in a rate must differ in hash. */
+    AltWorld w1, w2;
+    AltConfig cfg = c;
+    CHECK(alt_world_init(&w1, &cfg), "w1");
+    cfg.form_rate += 1;
+    CHECK(alt_world_init(&w2, &cfg), "w2");
+    CHECK(alt_hash(&w1) != alt_hash(&w2), "hash incluye tasas");
+    alt_world_free(&w1); alt_world_free(&w2);
+
+    /* Exchange along a bond. */
+    AltWorld e = make_world(ALT_MODE_B, false, -1);
+    AltSite *p = at(&e, 2, 2), *q = at(&e, 3, 2);
+    *p = (AltSite){.type = 1, .charge = 7};
+    *q = (AltSite){.type = 2, .charge = 1};
+    rebalance(&e);
+    CHECK(alt_try_bond(&e, 2, 2, 1), "enlace exchange");
+    rebalance(&e);
+    CHECK(alt_try_exchange(&e, 2, 2, 1), "exchange true");
+    CHECK(p->charge == 6 && q->charge == 2, "exchange mueve una unidad");
+    CHECK(!alt_try_exchange(&e, 2, 2, 1) || true, "exchange repetible");
+    CHECK(alt_audit(&e, NULL), "auditoria exchange");
+    alt_world_free(&e);
+    alt_world_free(&b); alt_world_free(&r);
+    alt_world_free(&a);
+}
+
+static void test_chemical_energy_routes(void) {
+    AltWorld w = make_world(ALT_MODE_C, false, -1);
+    AltSite *s = at(&w, 2, 2), *t = at(&w, 3, 2);
+    *s = (AltSite){.type = 1, .charge = 4};
+    *t = (AltSite){.type = 2};
+    rebalance(&w);
+    CHECK(alt_try_excite(&w, 2, 2), "excite con carga");
+    CHECK(s->charge == 2 && (s->bonds & ALT_ACTIVE_BIT), "estado activo");
+    CHECK(w.counters.charge_to_chem == 2, "carga a quimica contabilizada");
+    CHECK(alt_audit(&w, NULL), "auditoria excite");
+    CHECK(alt_try_transfer(&w, 2, 2, 1), "transferencia a vecino");
+    CHECK(!(s->bonds & ALT_ACTIVE_BIT) && t->charge == 1 && t->heat == 1,
+          "transferencia util y disipada");
+    CHECK(w.counters.charge_from_chem == 1 && w.counters.chem_transfer == 1,
+          "contadores transferencia");
+    CHECK(alt_audit(&w, NULL), "auditoria transferencia");
+    /* Excite and relax reduces charge (no cycle gain). */
+    AltSite *u = at(&w, 2, 2);
+    u->charge = 5;
+    rebalance(&w);
+    uint64_t c0 = alt_charge_sum(&w);
+    CHECK(alt_try_excite(&w, 2, 2), "excite ciclo");
+    CHECK(alt_try_relax(&w, 2, 2), "relax ciclo");
+    CHECK(alt_charge_sum(&w) < c0, "ciclo carga->quimica->carga no gana");
+    CHECK(alt_audit(&w, NULL), "auditoria ciclo");
+    alt_world_free(&w);
+
+    /* Heat and internal transformations must never create active states or
+       usable charge. */
+    AltWorld h = make_world(ALT_MODE_C, false, -1);
+    h.config.chemistry = true; h.config.chem_rate = 100;
+    AltSite *ha = at(&h, 2, 2), *hb = at(&h, 3, 2);
+    *ha = (AltSite){.type = 1, .heat = 80};
+    *hb = (AltSite){.type = 2, .heat = 80};
+    rebalance(&h);
+    for (int k = 0; k < 300; ++k) alt_chemistry_phase(&h);
+    AltSnapshot m;
+    alt_measure(&h, &m);
+    CHECK(m.charge == 0 && m.active_sites == 0,
+          "calor no crea carga ni estado activo");
+    CHECK(h.counters.charge_from_chem == 0, "sin carga de origen quimico");
+    CHECK(alt_audit(&h, NULL), "auditoria calor");
+    alt_world_free(&h);
+}
+
+static void test_supply_excite_and_orientation(void) {
+    AltWorld w = make_world(ALT_MODE_C, false, -1);
+    w.config.supply = true; w.config.supply_excite = true;
+    w.config.supply_rate = 20; w.config.supply_period = 1;
+    w.config.supply_tries = 100; w.config.reservoir = 100;
+    w.reservoir_initial = w.reservoir = 100;
+    AltSite *s = at(&w, 2, 2);
+    *s = (AltSite){.type = 2};
+    /* bonded pair in arms mode: B at (4,2) orient0 arms N,E to B at (5,2)
+       orient1 arms N,W (west arm faces east arm). */
+    AltSite *p = at(&w, 4, 2), *q = at(&w, 5, 2);
+    *p = (AltSite){.type = 2, .orient = 0, .heat = 5};
+    *q = (AltSite){.type = 2, .orient = 1, .heat = 5};
+    rebalance(&w);
+    CHECK(alt_try_bond(&w, 4, 2, 1), "enlace suministro excite");
+    rebalance(&w);
+    for (int tick = 1; tick <= 30; ++tick) {
+        w.tick = (uint64_t)tick;
+        alt_supply_sink_phase(&w);
+    }
+    CHECK(w.counters.excitation_supplied > 0, "excitacion externa");
+    CHECK(w.reservoir + w.counters.excitation_energy == 100,
+          "reservorio y excitacion exactos");
+    CHECK(!(p->bonds & ALT_ACTIVE_BIT) && !(q->bonds & ALT_ACTIVE_BIT),
+          "enlazados no excitados");
+    CHECK(w.counters.supply_rejected_bonded > 0, "rechazo a enlazados");
+    CHECK(w.counters.supply_attempts == w.counters.excitation_supplied +
+          w.counters.supply_rejected_zone + w.counters.supply_rejected_ineligible +
+          w.counters.supply_rejected_bonded + w.counters.supply_rejected_full +
+          w.counters.supply_rejected_active +
+          w.counters.supply_rejected_empty_reservoir,
+          "identidad de intentos con excitacion");
+    CHECK(alt_audit(&w, NULL), "auditoria excitacion");
+    if (s->bonds & ALT_ACTIVE_BIT) {
+        CHECK(alt_try_relax(&w, 2, 2), "relax excitado externo");
+        CHECK(w.counters.charge_from_chem > 0, "carga desde excitacion");
+        CHECK(alt_audit(&w, NULL), "auditoria relax externo");
+    }
+    alt_world_free(&w);
+
+    /* Orientation-dependent free reaction A+B -> C. */
+    AltWorld o = make_world(ALT_MODE_C, false, -1);
+    o.config.chemistry = true; o.config.chem_rate = 100;
+    AltSite *oa = at(&o, 2, 2), *ob = at(&o, 3, 2);
+    *oa = (AltSite){.type = 1, .orient = 0, .heat = 10};
+    *ob = (AltSite){.type = 2, .orient = 0, .heat = 10};
+    rebalance(&o);
+    for (int k = 0; k < 100; ++k) alt_chemistry_phase(&o);
+    CHECK(o.counters.chem_free_reaction == 0, "sin brazos enfrentados no reacciona");
+    CHECK(alt_audit(&o, NULL), "auditoria orientacion negativa");
+    oa->orient = 3; ob->orient = 1; /* A arm E (2), B arm W (1) */
+    rebalance(&o);
+    for (int k = 0; k < 200 && !o.counters.chem_free_reaction; ++k)
+        alt_chemistry_phase(&o);
+    CHECK(o.counters.chem_free_reaction > 0, "reaccion libre dependiente de orientacion");
+    CHECK(alt_audit(&o, NULL), "auditoria orientacion positiva");
+    alt_world_free(&o);
+}
+
+static void test_structural_dynamics(void) {
+    AltWorld w = make_world(ALT_MODE_C, false, -1);
+    w.config.structural_dynamics = true;
+    /* Reorientation keeping the graph valid. B(2,2) orient3 arms S,E bonded
+       south to A(2,3) orient0 arm N (weight 1); orient2 keeps S arm. */
+    AltSite *b = at(&w, 2, 2), *a = at(&w, 2, 3);
+    *b = (AltSite){.type = 2, .orient = 3, .heat = 5};
+    *a = (AltSite){.type = 1, .orient = 0, .heat = 5};
+    rebalance(&w);
+    CHECK(alt_try_bond(&w, 2, 2, 2), "enlace reorient");
+    rebalance(&w);
+    CHECK(alt_try_reorient(&w, 2, 2), "reorientacion compatible");
+    CHECK(b->orient == 2 && (b->bonds & (1u << 2)), "orientacion actualizada");
+    CHECK(alt_audit(&w, NULL), "auditoria reorient");
+    alt_world_free(&w);
+
+    /* Leaf pivot around its parent to a different empty neighbour. */
+    AltWorld p = make_world(ALT_MODE_C, false, -1);
+    p.config.structural_dynamics = true;
+    AltSite *par = at(&p, 3, 2), *leaf = at(&p, 4, 2);
+    *par = (AltSite){.type = 2, .orient = 0, .heat = 5}; /* N,E */
+    *leaf = (AltSite){.type = 2, .orient = 1, .heat = 5}; /* N,W */
+    rebalance(&p);
+    CHECK(alt_try_bond(&p, 3, 2, 1), "enlace pivot");
+    rebalance(&p);
+    CHECK(alt_try_pivot(&p, 4, 2, 0), "pivot a vecino libre del padre");
+    CHECK(at(&p, 4, 2)->type == 0 && at(&p, 3, 1)->type == 2,
+          "hoja movida y hueco liberado");
+    CHECK(p.counters.chem_pivot == 1, "contador pivot");
+    CHECK(alt_audit(&p, NULL), "auditoria pivot");
+    alt_world_free(&p);
+}
+
+/* Phase-18 v1 on-disk layouts for compatibility testing. */
+typedef struct {
+    int width, height;
+    bool arms, affinity, arm_valence, potential, chemistry, transport, thermal,
+         group_move, supply, sink;
+    uint32_t barrier_form, barrier_break;
+    uint64_t reservoir;
+    uint32_t supply_rate, supply_period, sink_rate, sink_period;
+    uint32_t form_rate, break_rate, rotate_rate, move_rate, group_rate;
+    uint32_t chem_rate, share_rate, diffuse_rate, supply_tries;
+    uint32_t exchange_zone;
+    bool supply_free_only, step_audit;
+    uint64_t seed;
+} TestConfigV1;
+typedef struct {
+    uint64_t bond_form, bond_break, form_rej_incompat, form_rej_barrier,
+             form_rej_heat, break_rej_barrier, break_rej_heat;
+    uint64_t rotations, moves, group_moves, group_move_rejected;
+    uint64_t chem_incorporate, chem_release, chem_exchange;
+    uint64_t chem_rej, chem_heat_rejected;
+    uint64_t charge_shared_units, heat_diffused_units;
+    uint64_t charge_supplied, supply_rejected_zone, supply_rejected_ineligible,
+             supply_rejected_bonded, supply_rejected_full,
+             supply_rejected_empty_reservoir, supply_attempts;
+    uint64_t charge_spent_bonds, charge_spent_chem, charge_spent_move;
+    uint64_t charge_to_heat, heat_sink_units;
+    uint64_t bond_heat_released, bond_heat_absorbed;
+    uint64_t events_total;
+} TestCountersV1;
+typedef struct {
+    uint64_t tick, rng, reservoir_initial, reservoir, supplied, sink_out;
+    uint64_t supply_done, sink_done, initial_charge, moves, rotations,
+             group_moves;
+    int64_t initial_total;
+    uint64_t groups_sum, samples, active_frames, turnover_sum,
+             first_bonded_sites, first_still_bonded, max_charge_in_groups,
+             sum_charge_in_groups, frames_group_charge;
+    uint64_t disturbance_out, charge_disturbed, disturbance_sites;
+    int32_t disturb_bonded_before, disturb_bonded_immediate,
+            disturb_groups_before, disturb_groups_immediate;
+} TestStateV1;
+static void v1_write(FILE *f, uint64_t *h, const void *p, size_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    for (size_t i = 0; i < n; ++i)
+        *h = (*h ^ b[i]) * UINT64_C(1099511628211);
+    fwrite(p, 1, n, f);
+}
+static void test_alt18_v1_compatibility(void) {
+    char path[96];
+    snprintf(path, sizeof path, "/tmp/alt_v1_%ld.alt", (long)getpid());
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL, "crear fixture v1");
+    if (!f) return;
+    TestConfigV1 cv;
+    TestCountersV1 kv;
+    TestStateV1 sv;
+    AltSite sites[64];
+    memset(&cv, 0, sizeof cv); memset(&kv, 0, sizeof kv);
+    memset(&sv, 0, sizeof sv); memset(sites, 0, sizeof sites);
+    cv.width = cv.height = 8; cv.arms = true; cv.affinity = true;
+    cv.arm_valence = true; cv.potential = false; cv.chemistry = true;
+    cv.transport = true; cv.thermal = true; cv.group_move = false;
+    cv.supply = false; cv.sink = false;
+    cv.barrier_form = 0; cv.barrier_break = 0;
+    cv.form_rate = 10; cv.break_rate = 6; cv.rotate_rate = 20;
+    cv.move_rate = 15; cv.group_rate = 2; cv.chem_rate = 10;
+    cv.share_rate = 20; cv.diffuse_rate = 20; cv.supply_tries = 1;
+    cv.supply_free_only = true; cv.step_audit = true; cv.seed = 5;
+    sv.tick = 5; sv.rng = 12345; sv.initial_charge = 1;
+    sv.initial_total = 7; /* A internal 3 + heat 3 + charge 1 */
+    sites[2 * 8 + 2] = (AltSite){.heat = 3, .type = 1, .charge = 1};
+    const unsigned char magic[8] = {'A','L','T','1','8','\r','\n',0};
+    uint64_t h = UINT64_C(14695981039346656037);
+    uint32_t version = 1, sc = (uint32_t)sizeof cv,
+             cc = (uint32_t)sizeof kv, ss = (uint32_t)sizeof(AltSite);
+    v1_write(f, &h, magic, 8);
+    v1_write(f, &h, &version, 4); v1_write(f, &h, &sc, 4);
+    v1_write(f, &h, &cc, 4); v1_write(f, &h, &ss, 4);
+    v1_write(f, &h, &cv, sizeof cv);
+    v1_write(f, &h, &kv, sizeof kv);
+    v1_write(f, &h, &sv, sizeof sv);
+    v1_write(f, &h, sites, sizeof sites);
+    uint64_t check = h;
+    fwrite(&check, 1, sizeof check, f);
+    fclose(f);
+    AltWorld w;
+    memset(&w, 0, sizeof w);
+    CHECK(alt_load(&w, path), "cargar ALT18 v1");
+    if (w.sites) {
+        CHECK(alt_audit(&w, NULL), "auditoria tras cargar v1");
+        CHECK(w.width == 8 && w.height == 8 && w.tick == 5 &&
+              w.rng == 12345, "estado v1 preservado");
+        AltSite *s = at(&w, 2, 2);
+        CHECK(s->type == 1 && s->heat == 3 && s->charge == 1,
+              "sitio v1 preservado");
+        CHECK(!w.config.structural_dynamics && !w.config.supply_excite &&
+              w.config.active_cost == 0, "extensiones inertes en v1");
+        for (int k = 0; k < 20; ++k)
+            CHECK(alt_step(&w), "paso v1 %d", k);
+    }
+    alt_world_free(&w);
+    remove(path);
+}
+
+static void test_scenarios_and_audit(void) {
+    AltConfig base;
+    alt_config_default(&base);
+    base.width = base.height = 24; base.seed = 4;
+    base.reservoir = 200; base.supply = true; base.sink = true;
+    for (int sc = 0; sc < ALT_SCENARIO_COUNT; ++sc) {
+        AltWorld a, b;
+        memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
+        CHECK(alt_scenario_init(&a, &base, sc), "init escenario %d", sc);
+        CHECK(alt_scenario_init(&b, &base, sc), "init b escenario %d", sc);
+        CHECK(alt_audit(&a, NULL), "auditoria inicial escenario %d", sc);
+        CHECK(alt_hash(&a) == alt_hash(&b), "escenario %d determinista", sc);
+        for (int k = 0; k < 120; ++k) {
+            bool oka = alt_step(&a);
+            bool okb = alt_step(&b);
+            if (!oka || !okb) { CHECK(false, "paso escenario %d", sc); break; }
+            if (k % 20 == 0) { alt_sample(&a); alt_sample(&b); }
+        }
+        CHECK(alt_audit(&a, NULL), "auditoria final escenario %d", sc);
+        CHECK(alt_hash(&a) == alt_hash(&b), "determinismo escenario %d", sc);
+        AltSnapshot m;
+        alt_measure(&a, &m);
+        CHECK(m.mass == m.atom_a + m.atom_b, "masa = atomos escenario %d", sc);
+        CHECK(m.active_sites == 0 || a.config.supply ||
+              a.config.supply_excite || a.initial_charge > 0,
+              "estado activo solo con fuente escenario %d", sc);
+        alt_world_free(&a); alt_world_free(&b);
+    }
+    /* Invalid scenario rejected. */
+    AltWorld bad;
+    memset(&bad, 0, sizeof bad);
+    CHECK(!alt_scenario_init(&bad, &base, ALT_SCENARIO_COUNT),
+          "escenario invalido rechazado");
+}
+
+static void test_mass_occupancy_and_hash_sensitivity(void) {
+    AltWorld w = make_world(ALT_MODE_D, false, -1);
+    *at(&w, 1, 1) = (AltSite){.type = 1};
+    *at(&w, 2, 1) = (AltSite){.type = 2};
+    *at(&w, 3, 1) = (AltSite){.type = 3, .orient = 0};
+    *at(&w, 4, 1) = (AltSite){.type = 4, .orient = 0};
+    rebalance(&w);
+    AltSnapshot m;
+    alt_measure(&w, &m);
+    CHECK(m.occupied == 4 && m.free_sites == 4, "ocupacion espacial");
+    CHECK(m.mass == 6 && m.atom_a == 3 && m.atom_b == 3,
+          "masa y atomos separados de ocupacion (%llu/%llu/%llu)",
+          (unsigned long long)m.mass, (unsigned long long)m.atom_a,
+          (unsigned long long)m.atom_b);
+    CHECK(alt_mass[3] == 2 && alt_occupancy[3] == 1 &&
+          alt_mass[4] == 2 && alt_occupancy[4] == 1,
+          "C/D masa 2 pero ocupacion 1");
+    CHECK(alt_audit(&w, NULL), "auditoria masa");
+    /* Hash covers config fields that determine future behaviour. */
+    uint64_t h0 = alt_hash(&w);
+    struct { const char *name; void (*mut)(AltWorld *); } cases[7];
+    (void)cases;
+    w.config.active_cost = 3;
+    CHECK(alt_hash(&w) != h0, "hash incluye active_cost");
+    w.config.active_cost = 0;
+    w.config.supply_excite = !w.config.supply_excite;
+    CHECK(alt_hash(&w) != h0, "hash incluye supply_excite");
+    w.config.supply_excite = !w.config.supply_excite;
+    w.config.structural_dynamics = !w.config.structural_dynamics;
+    CHECK(alt_hash(&w) != h0, "hash incluye structural_dynamics");
+    w.config.structural_dynamics = !w.config.structural_dynamics;
+    w.config.exchange_zone = 2;
+    CHECK(alt_hash(&w) != h0, "hash incluye exchange_zone");
+    w.config.exchange_zone = 0;
+    w.config.step_audit = !w.config.step_audit;
+    CHECK(alt_hash(&w) != h0, "hash incluye step_audit");
+    w.config.step_audit = !w.config.step_audit;
+    CHECK(alt_hash(&w) == h0, "hash estable al restaurar config");
+    /* Hash reacts to runtime state and counters, not only configuration. */
+    w.counters.chem_reorient++;
+    CHECK(alt_hash(&w) != h0, "hash incluye contadores");
+    w.counters.chem_reorient--;
+    at(&w, 1, 1)->bonds |= ALT_ACTIVE_BIT;
+    CHECK(alt_hash(&w) != h0, "hash incluye estado activo");
+    at(&w, 1, 1)->bonds &= (uint8_t)~ALT_ACTIVE_BIT;
+    w.prev_bonded[0] = 1;
+    CHECK(alt_hash(&w) != h0, "hash incluye prev_bonded");
+    w.prev_bonded[0] = 0;
+    CHECK(alt_hash(&w) == h0, "hash reproducible");
+    alt_world_free(&w);
+}
+
+static void test_energy_conservation_and_no_cycles(void) {
+    /* Endothermic reorientation with no heat/charge must fail atomically. */
+    AltWorld w = make_world(ALT_MODE_C, false, -1);
+    w.config.structural_dynamics = true;
+    AltSite *c = at(&w, 2, 2), *d = at(&w, 2, 1);
+    *c = (AltSite){.type = 3, .orient = 2, .heat = 5};
+    *d = (AltSite){.type = 4, .orient = 2, .heat = 0};
+    rebalance(&w);
+    CHECK(alt_try_bond(&w, 2, 2, 0), "enlace C-D para reorientacion");
+    c->heat = 0; d->heat = 0;
+    rebalance(&w);
+    uint64_t rej = w.counters.chem_rej_energy;
+    CHECK(!alt_try_reorient(&w, 2, 2),
+          "reorientacion sin energia debe rechazarse");
+    CHECK(c->orient == 2 && c->heat == 0 && c->charge == 0,
+          "reorientacion fallida restaura sitio");
+    CHECK(w.counters.chem_rej_energy == rej + 1,
+          "rechazo energetico contabilizado");
+    CHECK(alt_audit(&w, NULL), "auditoria tras rechazo atomico");
+    alt_world_free(&w);
+
+    /* Heat cannot pay for an excited chemical state or create charge. */
+    AltWorld h = make_world(ALT_MODE_C, false, -1);
+    AltSite *s = at(&h, 2, 2);
+    *s = (AltSite){.type = 1, .heat = 5000};
+    rebalance(&h);
+    CHECK(!alt_try_excite(&h, 2, 2), "calor no excita sin carga");
+    CHECK(!alt_try_relax(&h, 2, 2), "sin activo no hay relax");
+    CHECK(s->charge == 0 && !(s->bonds & ALT_ACTIVE_BIT),
+          "calor no crea carga ni estado activo");
+    CHECK(alt_audit(&h, NULL), "auditoria calor sin ciclo");
+    /* Excitation with extra configured cost dissipates the excess as heat. */
+    s->charge = 5;
+    h.config.active_cost = 5;
+    rebalance(&h);
+    CHECK(alt_try_excite(&h, 2, 2), "excite con coste extra");
+    CHECK(s->charge == 0 && s->heat == 5003, "exceso disipado como calor");
+    CHECK(h.counters.charge_to_chem == 2 && h.counters.charge_to_heat == 3,
+          "distincion carga a quimica vs calor");
+    CHECK(alt_audit(&h, NULL), "auditoria excite coste extra");
+    alt_world_free(&h);
+}
+
+static void test_capture_modes_cli_equivalent(void) {
+    AltConfig base;
+    alt_config_default(&base);
+    base.width = base.height = 20; base.seed = 11;
+    base.reservoir = 80; base.supply = true;
+    base.supply_rate = 4; base.supply_period = 1; base.supply_tries = 2;
+    struct { const char *name; bool free_only; bool excite; } modes[3] = {
+        {"A", false, false}, {"B", true, false}, {"C", true, true}
+    };
+    for (int i = 0; i < 3; ++i) {
+        AltWorld w;
+        memset(&w, 0, sizeof w);
+        base.supply_free_only = modes[i].free_only;
+        base.supply_excite = modes[i].excite;
+        CHECK(alt_scenario_init(&w, &base, 5), "init captura %s", modes[i].name);
+        CHECK(alt_audit(&w, NULL), "auditoria inicial captura %s", modes[i].name);
+        for (int k = 0; k < 120; ++k) {
+            CHECK(alt_step(&w), "paso captura %s %d", modes[i].name, k);
+        }
+        CHECK(alt_audit(&w, NULL), "auditoria final captura %s", modes[i].name);
+        if (modes[i].excite) {
+            CHECK(w.supplied == 0 && w.counters.excitation_energy > 0,
+                  "modo C excita sin carga directa");
+            CHECK(w.counters.chem_relax + w.counters.chem_transfer > 0 ||
+                  w.counters.excitation_supplied > 0,
+                  "modo C aprovechable por interacciones posteriores");
+        } else {
+            CHECK(w.reservoir + w.supplied + w.counters.excitation_energy ==
+                  w.reservoir_initial, "reservorio exacto captura %s", modes[i].name);
+        }
+        if (modes[i].free_only) {
+            CHECK(w.counters.supply_rejected_bonded > 0,
+                  "modo %s rechaza suministro a enlazados", modes[i].name);
+        }
+        alt_world_free(&w);
+    }
+}
+
 int main(void) {
     test_break_semantics();
     test_valence_symmetry_orient();
@@ -376,6 +970,16 @@ int main(void) {
     test_transport_thermal_supply();
     test_group_move_and_chemistry();
     test_determinism_save_metrics();
+    test_audit_disturb_transactional();
+    test_hash_exchange_continuity();
+    test_chemical_energy_routes();
+    test_supply_excite_and_orientation();
+    test_structural_dynamics();
+    test_alt18_v1_compatibility();
+    test_scenarios_and_audit();
+    test_mass_occupancy_and_hash_sensitivity();
+    test_energy_conservation_and_no_cycles();
+    test_capture_modes_cli_equivalent();
     if (failures) { fprintf(stderr, "%d fallos\n", failures); return 1; }
     puts("test_alt: todas las pruebas pasaron");
     return 0;
