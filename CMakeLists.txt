@@ -16,7 +16,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_link_options(life PUBLIC -fsanitize=address,undefined)
   endif()
 endif()
-add_library(alt STATIC src/alt/alt_energy.c src/alt/alt.c src/alt/alt_rules.c src/alt/alt_transport.c src/alt/alt_metrics.c src/alt/alt_observe.c src/alt/alt_save.c)
+add_library(alt STATIC src/alt/alt_energy.c src/alt/alt.c src/alt/alt_rules.c src/alt/alt_transport.c src/alt/alt_metrics.c src/alt/alt_observe.c src/alt/alt_save.c src/alt/alt_trace.c)
 target_include_directories(alt PUBLIC include)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(alt PRIVATE -Wall -Wextra -Wpedantic)
@@ -27,6 +27,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_executable(alt-sim src/cli/alt_main.c)
 target_link_libraries(alt-sim PRIVATE alt)
+add_executable(alt-search src/cli/alt_search.c)
+target_link_libraries(alt-search PRIVATE alt)
 add_executable(life-sim src/cli/main.c)
 target_link_libraries(life-sim PRIVATE life)
 if(LIFE_REQUIRE_SDL AND NOT LIFE_GRAPHICS)
@@ -91,6 +93,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME alt-cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_alt_cli.py
     $<TARGET_FILE:alt-sim>)
+  add_test(NAME alt-search COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_alt_search.py
+    $<TARGET_FILE:alt-search> $<TARGET_FILE:alt-sim>)
   add_test(NAME accessibility COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_accessibility.py
     ${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/ui.c)

@@ -1,0 +1,6 @@
+case,hash_equal,trace_audit_ok,trace_events,trace_moves,trace_bond_formed,trace_bond_broken,trace_fusions,trace_cycles_formed,trace_fragmentations,trace_attachments,trace_incorporate,trace_release,trace_free_reaction,trace_catalyzed,trace_pivots,trace_removed_sites,trace_atom_a_total,trace_atom_b_total,trace_live_atom_a,trace_live_atom_b
+branched_random,1,1,3286,984,72,43,4,0,43,12,1,2,11,0,3,0,160,168,160,168
+recommended_random,1,1,3374,989,101,68,1,1,67,31,2,2,7,1,5,0,165,169,165,169
+selective_random,1,1,3768,1113,27,18,0,0,18,1,0,2,4,0,0,0,175,173,175,173
+scenario13_disturb,1,1,654,225,16,1,0,2,1,8,2,2,1,0,3,0,32,32,32,32
+scenario15,1,1,14,0,4,5,0,0,5,4,0,0,0,0,0,0,95,95,95,95

@@ -1746,6 +1746,150 @@ static void test_observer_enclosed_regions(void) {
     alt_world_free(&w);
 }
 
+
+static void test_trace_provenance_exact(void) {
+    /* Manual operations: ids follow matter and are never inferred from
+       position overlap. */
+    AltConfig c;
+    alt_config_default(&c);
+    c.width = c.height = 12;
+    c.seed = 11;
+    c.chemistry = false; c.transport = false; c.thermal = false;
+    c.group_move = false; c.supply = false; c.sink = false;
+    c.structural_dynamics = false;
+    c.arms = true; c.arm_valence = true; c.branched = true;
+    c.barrier_form = 0; c.barrier_break = 0;
+    c.potential = true;
+    AltWorld w;
+    CHECK(alt_world_init(&w, &c), "init trace");
+    at(&w, 2, 2)->type = 1; at(&w, 2, 2)->orient = 0; at(&w, 2, 2)->heat = 2;
+    at(&w, 3, 2)->type = 2; at(&w, 3, 2)->orient = 1; at(&w, 3, 2)->heat = 2;
+    at(&w, 5, 5)->type = 3; at(&w, 5, 5)->orient = 0; at(&w, 5, 5)->heat = 2;
+    at(&w, 7, 7)->type = 4; at(&w, 7, 7)->orient = 0; at(&w, 7, 7)->heat = 2;
+    AltTrace *tr = alt_trace_create(&w, 256);
+    CHECK(tr != NULL, "trace create");
+    CHECK(alt_trace_attach(&w, tr), "trace attach");
+    AltTraceSummary ts;
+    alt_trace_summary(tr, &w, &ts);
+    CHECK(ts.atom_a_total == 3 && ts.atom_b_total == 3,
+          "atomos iniciales A/B (%llu/%llu)",
+          (unsigned long long)ts.atom_a_total,
+          (unsigned long long)ts.atom_b_total);
+    uint32_t aid = alt_trace_atom_a(tr, 2 + 2 * 12);
+    uint32_t bid = alt_trace_atom_b(tr, 3 + 2 * 12);
+    uint32_t cid_a = alt_trace_atom_a(tr, 5 + 5 * 12);
+    uint32_t cid_b = alt_trace_atom_b(tr, 5 + 5 * 12);
+    CHECK(aid && bid && cid_a && cid_b && aid != cid_a && bid != cid_b,
+          "ids unicos por atomo");
+    CHECK(alt_try_bond(&w, 2, 2, 1), "enlace A-B");
+    CHECK(alt_try_move(&w, 5, 5, 1), "mover C");
+    alt_rebase(&w);
+    CHECK(alt_trace_atom_a(tr, 6 + 5 * 12) == cid_a &&
+          alt_trace_atom_b(tr, 6 + 5 * 12) == cid_b,
+          "los ids viajan con la particula movida");
+    CHECK(alt_trace_atom_a(tr, 5 + 5 * 12) == 0 &&
+          alt_trace_atom_b(tr, 5 + 5 * 12) == 0,
+          "celda origen vacia sin ids");
+    alt_trace_summary(tr, &w, &ts);
+    CHECK(ts.moves == 1 && ts.bond_formed == 1 && ts.logged_events >= 2,
+          "contadores de trazabilidad");
+    CHECK(alt_trace_audit(tr, &w), "auditoria exacta de materia");
+    /* perturbacion elimina materia y la auditoria sigue siendo exacta */
+    alt_trace_detach(&w);
+    alt_trace_free(tr);
+    alt_world_free(&w);
+}
+
+static void test_trace_noninterference_and_chemistry(void) {
+    /* Attaching the trace must not alter physics (hash) or RNG, and must
+       track real chemical events with exact elemental audit. */
+    AltConfig c;
+    alt_config_default(&c);
+    c.width = c.height = 20;
+    c.seed = 5;
+    alt_config_mode(&c, ALT_MODE_D);
+    c.arms = true; c.arm_valence = true; c.branched = true;
+    c.alignment = true; c.catalysis = true;
+    c.barrier_form = 0; c.barrier_break = 2;
+    c.chem_rate = 90; c.form_rate = 25; c.break_rate = 2;
+    c.move_rate = 20; c.rotate_rate = 10;
+    c.supply = true; c.sink = true; c.reservoir = 200;
+    c.supply_rate = 2; c.sink_rate = 1;
+    c.step_audit = true;
+    AltWorld a, b;
+    CHECK(alt_world_init(&a, &c) && alt_world_init(&b, &c), "init worlds");
+    /* deterministic identical matter: C chains and free A/B plus empty sites */
+    for (int y = 3; y < 17; y += 3) {
+        for (int x = 3; x < 16; x += 2) {
+            int k = (x * 7 + y * 13) % 5;
+            AltSite *s = at(&a, x, y);
+            s->type = (uint8_t)(1 + k % 4);
+            s->orient = (uint8_t)((x + y) & 3);
+            s->heat = 2;
+            *at(&b, x, y) = *s;
+        }
+    }
+    for (int y = 3; y < 16; y += 3)
+        (void)alt_try_bond(&a, 3, y, 1), (void)alt_try_bond(&b, 3, y, 1);
+    alt_rebase(&a); alt_rebase(&b);
+    AltTrace *tr = alt_trace_create(&b, 4096);
+    CHECK(tr && alt_trace_attach(&b, tr), "trace attach b");
+    bool ok = true;
+    for (int k = 0; k < 80 && ok; ++k) {
+        if (!alt_step(&a) || !alt_step(&b)) ok = false;
+        if (k == 40) {
+            if (!alt_disturb(&a, 3) || !alt_disturb(&b, 3)) ok = false;
+        }
+    }
+    CHECK(ok, "pasos trazados");
+    CHECK(alt_hash(&a) == alt_hash(&b),
+          "trace no altera el hash/trayectoria");
+    CHECK(alt_trace_audit(tr, &b), "auditoria exacta de materia tras quimica");
+    AltTraceSummary ts;
+    alt_trace_summary(tr, &b, &ts);
+    const AltCounters *k = &b.counters;
+    CHECK(ts.bond_formed == k->bond_form, "trace bond_form=%llu c=%llu",
+          (unsigned long long)ts.bond_formed,
+          (unsigned long long)k->bond_form);
+    CHECK(ts.bond_broken == k->bond_break, "trace bond_break");
+    CHECK(ts.moves == k->moves, "trace moves");
+    CHECK(ts.incorporate == k->chem_incorporate, "trace incorporacion");
+    CHECK(ts.release == k->chem_release, "trace liberacion");
+    CHECK(ts.isomerise == k->chem_exchange + k->chem_orient,
+          "trace isomerizacion");
+    CHECK(ts.free_reaction == k->chem_free_reaction, "trace reaccion libre");
+    CHECK(ts.catalyzed == k->chem_catalyzed, "trace catalisis");
+    CHECK(ts.pivots == k->chem_pivot, "trace pivot");
+    CHECK(ts.removed_sites == b.disturbance_sites, "trace disturbios");
+    CHECK(ts.events > 0, "eventos registrados");
+    alt_trace_detach(&b);
+    alt_trace_free(tr);
+    alt_world_free(&a); alt_world_free(&b);
+}
+
+static void test_observer_change_skipping(void) {
+    AltWorld w = make_world(ALT_MODE_A, false, 0);
+    at(&w, 2, 2)->type = 1;
+    alt_rebase(&w);
+    AltObserver *o = alt_observer_create();
+    AltObserverSummary s;
+    alt_observer_update(o, &w);
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.updates == 1 && s.skipped_updates == 1,
+          "observador omite actualizaciones sin cambio (%llu/%llu)",
+          (unsigned long long)s.updates,
+          (unsigned long long)s.skipped_updates);
+    at(&w, 3, 2)->type = 2;
+    alt_rebase(&w);
+    alt_observer_update(o, &w);
+    alt_observer_summary(o, &s);
+    CHECK(s.updates == 2 && s.skipped_updates == 1,
+          "observador detecta cambio de estructura");
+    alt_observer_free(o);
+    alt_world_free(&w);
+}
+
 int main(void) {
     test_break_semantics();
     test_valence_symmetry_orient();
@@ -1769,6 +1913,9 @@ int main(void) {
     test_observer_tracking_temporal();
     test_observer_later_relations_and_readonly();
     test_observer_enclosed_regions();
+    test_trace_provenance_exact();
+    test_trace_noninterference_and_chemistry();
+    test_observer_change_skipping();
     test_scenarios_and_audit();
     test_mass_occupancy_and_hash_sensitivity();
     test_energy_conservation_and_no_cycles();

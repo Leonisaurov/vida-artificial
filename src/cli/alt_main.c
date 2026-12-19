@@ -22,6 +22,7 @@ static void usage(FILE *f) {
           "  [--catalysis] [--no-catalysis] [--no-supply] [--no-sink]\n"
           "  [--supply-limit N] [--observe] [--observe-ids]\n"
           "  [--branched] [--no-branched] [--recommended]\n"
+          "  [--observe-every N] [--trace] [--trace-log FILE]\n"
           "  [--scenario 0..16] [--list-scenarios]\n"
           "  [--load FILE] [--save FILE] [--csv FILE] [--check]\n", f);
 }
@@ -76,11 +77,23 @@ static void put_csv_header(FILE *f) {
           "obs_geom_comparisons,obs_enclosed_regions,obs_mem_bytes,obs_pid_assigned,"
           "obs_pid_carried,obs_pid_moved,obs_prov_inherited,obs_prov_new,"
           "branched,selective,alignment,catalysis,supply_limit,"
+          "trace_events,trace_moves,trace_group_moves,trace_group_move_cells,"
+          "trace_bond_formed,trace_bond_broken,trace_fusions,"
+          "trace_cycles_formed,trace_fragmentations,trace_attachments,"
+          "trace_detachments,trace_incorporate,trace_release,"
+          "trace_isomerise,trace_free_reaction,trace_catalyzed,trace_pivots,"
+          "trace_orientations,trace_relax,trace_transfer,trace_excite,"
+          "trace_align,trace_removed_sites,trace_removed_atom_a,"
+          "trace_removed_atom_b,trace_atom_a_total,trace_atom_b_total,"
+          "trace_live_atom_a,trace_live_atom_b,trace_logged_events,"
+          "trace_events_truncated,trace_audit_ok,"
+          "obs_skipped_updates,"
           "hash\n", f);
 }
 static void print_row(FILE *f, AltWorld *w, uint64_t seed, int density,
                       bool audit, uint64_t hash, size_t mem, size_t ws,
-                      const AltObserverSummary *os, size_t obs_mem) {
+                      const AltObserverSummary *os, size_t obs_mem,
+                      const AltTraceSummary *ts) {
     AltSnapshot m;
     alt_measure((AltWorld *)w, &m);
     int64_t total = alt_total_energy(w, NULL);
@@ -169,6 +182,23 @@ static void print_row(FILE *f, AltWorld *w, uint64_t seed, int density,
         (long long)os->provenance_new_cells,
         c->branched, c->selective, c->alignment, c->catalysis,
         (long long)c->supply_limit,
+        (long long)ts->events, (long long)ts->moves,
+        (long long)ts->group_moves, (long long)ts->group_move_cells,
+        (long long)ts->bond_formed, (long long)ts->bond_broken,
+        (long long)ts->fusions, (long long)ts->cycles_formed,
+        (long long)ts->fragmentations, (long long)ts->attachments,
+        (long long)ts->detachments, (long long)ts->incorporate,
+        (long long)ts->release, (long long)ts->isomerise,
+        (long long)ts->free_reaction, (long long)ts->catalyzed,
+        (long long)ts->pivots, (long long)ts->orientations,
+        (long long)ts->relax, (long long)ts->transfer,
+        (long long)ts->excite, (long long)ts->align,
+        (long long)ts->removed_sites, (long long)ts->removed_atom_a,
+        (long long)ts->removed_atom_b, (long long)ts->atom_a_total,
+        (long long)ts->atom_b_total, (long long)ts->live_atom_a,
+        (long long)ts->live_atom_b, (long long)ts->logged_events,
+        (long long)ts->events_truncated, ts->audit_ok,
+        (long long)os->skipped_updates,
     };
     fprintf(f, "%c", 'A' + (int)(c->potential ? (c->arms ? 3 : 1)
                                              : (c->arms ? 2 : 0)));
@@ -184,6 +214,9 @@ int main(int argc, char **argv) {
     int density = 300, heat = 4, charge = 0;
     const char *load = NULL, *save = NULL, *csv = NULL;
     bool check = false, sampling = true, observe = false, observe_ids = false;
+    bool want_trace = false;
+    const char *trace_log = NULL;
+    uint64_t observe_every = 1;
     int scenario = -1;
     uint64_t disturb_at = 0, disturb_count = 0;
     for (int i = 1; i < argc; ++i) {
@@ -213,6 +246,7 @@ int main(int argc, char **argv) {
         if (!strcmp(a, "--no-sink")) { c.sink = false; continue; }
         if (!strcmp(a, "--observe")) { observe = true; continue; }
         if (!strcmp(a, "--observe-ids")) { observe = true; observe_ids = true; continue; }
+        if (!strcmp(a, "--trace")) { want_trace = true; continue; }
         if (!strcmp(a, "--branched")) { c.branched = true; c.arms = true; continue; }
         if (!strcmp(a, "--no-branched")) { c.branched = false; continue; }
         if (!strcmp(a, "--recommended")) {
@@ -238,6 +272,7 @@ int main(int argc, char **argv) {
         } else if (!strcmp(a, "--load")) load = v;
         else if (!strcmp(a, "--save")) save = v;
         else if (!strcmp(a, "--csv")) csv = v;
+        else if (!strcmp(a, "--trace-log")) { trace_log = v; want_trace = true; }
         else if (!strcmp(a, "--supply-mode")) {
             if (!strcmp(v, "excite")) c.supply_excite = true;
             else if (!strcmp(v, "charge")) c.supply_excite = false;
@@ -280,6 +315,8 @@ int main(int argc, char **argv) {
             else if (!strcmp(a, "--disturb-at")) disturb_at = (uint64_t)n;
             else if (!strcmp(a, "--disturb-count")) disturb_count = (uint64_t)n;
             else if (!strcmp(a, "--supply-tries")) c.supply_tries = (uint32_t)(n ? n : 1);
+            else if (!strcmp(a, "--observe-every"))
+                observe_every = (uint64_t)(n ? n : 1);
             else return 2;
         }
     }
@@ -312,6 +349,16 @@ int main(int argc, char **argv) {
     if (observe && !obs) { alt_world_free(&w); return 2; }
     if (obs && observe_ids) alt_observer_enable_particle_ids(obs, true);
     if (obs) alt_observer_update(obs, &w);
+    AltTrace *tr = NULL;
+    if (want_trace) {
+        tr = alt_trace_create(&w, trace_log ? 200000 : 0);
+        if (!tr || !alt_trace_attach(&w, tr)) {
+            alt_trace_free(tr);
+            alt_observer_free(obs);
+            alt_world_free(&w);
+            return 2;
+        }
+    }
     bool audit = true;
     for (uint64_t step = 0; step < steps; ++step) {
         if (disturb_at && disturb_count && w.tick + 1 == disturb_at) {
@@ -319,7 +366,8 @@ int main(int argc, char **argv) {
         }
         if (!alt_step(&w)) { audit = false; break; }
         if (sampling && (w.tick % every == 0 || step + 1 == steps)) alt_sample(&w);
-        if (obs) alt_observer_update(obs, &w);
+        if (obs && ((step + 1) % observe_every == 0 || step + 1 == steps))
+            alt_observer_update(obs, &w);
     }
     if (check && !alt_audit(&w, NULL)) audit = false;
     bool saved = true;
@@ -332,12 +380,38 @@ int main(int argc, char **argv) {
     AltObserverSummary os;
     memset(&os, 0, sizeof os);
     if (obs) alt_observer_summary(obs, &os);
+    AltTraceSummary ts;
+    memset(&ts, 0, sizeof ts);
+    bool trace_ok = true;
+    if (tr) {
+        alt_trace_summary(tr, &w, &ts);
+        ts.audit_ok = alt_trace_audit(tr, &w) ? 1 : 0;
+        trace_ok = ts.audit_ok != 0;
+        if (trace_log) {
+            FILE *lf = fopen(trace_log, "w");
+            if (!lf) trace_ok = false;
+            else {
+                fputs("kind,dir,flags,cell_a,cell_b,atom_a1,atom_b1,"
+                      "atom_a2,atom_b2\n", lf);
+                int ne = alt_trace_event_count(tr);
+                for (int k = 0; k < ne; ++k) {
+                    AltTraceEvent ev;
+                    if (!alt_trace_event(tr, k, &ev)) break;
+                    fprintf(lf, "%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+                            ev.kind, ev.dir, ev.flags, ev.cell_a, ev.cell_b,
+                            ev.atom_a1, ev.atom_b1, ev.atom_a2, ev.atom_b2);
+                }
+                fclose(lf);
+            }
+        }
+    }
     put_csv_header(f);
     print_row(f, &w, seed, density, audit, hash, mem, ws, &os,
-              obs ? alt_observer_memory_bytes(obs) : 0);
+              obs ? alt_observer_memory_bytes(obs) : 0, &ts);
     if (csv) fclose(f);
+    if (tr) { alt_trace_detach(&w); alt_trace_free(tr); }
     alt_observer_free(obs);
     alt_world_free(&w);
-    if (!audit || !saved) return 1;
+    if (!audit || !saved || !trace_ok) return 1;
     return 0;
 }

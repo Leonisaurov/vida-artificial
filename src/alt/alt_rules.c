@@ -58,6 +58,7 @@ bool alt_try_bond(AltWorld *w, int x, int y, int d) {
     b->bonds |= (uint8_t)(1u << ((d + 2) & 3));
     ++w->counters.bond_form;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_bond(w, idx(w, x, y), d, idx(w, nx, ny));
     return true;
 }
 bool alt_try_break(AltWorld *w, int x, int y, int d) {
@@ -97,6 +98,7 @@ bool alt_try_break(AltWorld *w, int x, int y, int d) {
     b->bonds &= (uint8_t)~(1u << ((d + 2) & 3));
     ++w->counters.bond_break;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_break(w, idx(w, x, y), d, idx(w, nx, ny));
     return true;
 }
 bool alt_try_rotate(AltWorld *w, int x, int y) {
@@ -107,6 +109,7 @@ bool alt_try_rotate(AltWorld *w, int x, int y) {
     s->orient = (uint8_t)((s->orient + 1u) & 3u);
     ++w->rotations;
     ++w->counters.rotations;
+    if (w->trace) alt_trace_on_orient(w, idx(w, x, y));
     return true;
 }
 /* Compatible exchange along an existing bond: transfer one unit of usable
@@ -314,6 +317,7 @@ bool alt_try_relax(AltWorld *w, int x, int y) {
     else ++w->counters.chem_relax_free;
     ++w->counters.chem_relax;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_transform(w, idx(w, x, y), ALT_TRACE_RELAX);
     return true;
 }
 bool alt_try_transfer(AltWorld *w, int x, int y, int d) {
@@ -354,6 +358,7 @@ bool alt_try_transfer(AltWorld *w, int x, int y, int d) {
         w->counters.charge_free_to_group += q;
     ++w->counters.chem_transfer;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_transform(w, idx(w, x, y), ALT_TRACE_TRANSFER);
     return true;
 }
 bool alt_try_excite(AltWorld *w, int x, int y) {
@@ -376,6 +381,7 @@ bool alt_try_excite(AltWorld *w, int x, int y) {
     w->counters.charge_to_heat += extra;
     ++w->counters.chem_excite_charge;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_transform(w, idx(w, x, y), ALT_TRACE_EXCITE);
     return true;
 }
 bool alt_try_align(AltWorld *w, int x, int y) {
@@ -402,6 +408,8 @@ bool alt_try_align(AltWorld *w, int x, int y) {
                 s->orient = no;
                 ++w->counters.chem_align;
                 ++w->counters.events_total;
+                if (w->trace) alt_trace_on_transform(w, idx(w, x, y),
+                                                     ALT_TRACE_ALIGN);
                 return true;
             }
         }
@@ -434,6 +442,7 @@ bool alt_try_reorient(AltWorld *w, int x, int y) {
     }
     ++w->counters.chem_reorient;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_orient(w, pos);
     return true;
 }
 bool alt_try_pivot(AltWorld *w, int x, int y, int d) {
@@ -485,6 +494,7 @@ bool alt_try_pivot(AltWorld *w, int x, int y, int d) {
     }
     ++w->counters.chem_pivot;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_pivot(w, lp, tp);
     return true;
 }
 void alt_chemistry_phase(AltWorld *w) {
@@ -554,6 +564,7 @@ void alt_chemistry_phase(AltWorld *w) {
                 ++w->counters.chem_rej; ++w->counters.chem_heat_rejected; continue;
             }
             ++w->counters.chem_incorporate; ++w->counters.events_total;
+            if (w->trace) alt_trace_on_merge(w, p, q, ALT_TRACE_INCORPORATE);
             continue;
         }
         /* 2. Release: bonded C -> bonded A + free B in adjacent empty cell. */
@@ -574,6 +585,7 @@ void alt_chemistry_phase(AltWorld *w) {
                 ++w->counters.chem_rej; ++w->counters.chem_heat_rejected; continue;
             }
             ++w->counters.chem_release; ++w->counters.events_total;
+            if (w->trace) alt_trace_on_split(w, p, q, ALT_TRACE_RELEASE);
             continue;
         }
         /* 3. Bonded isomerisation C <-> D with a free C neighbour. */
@@ -593,6 +605,7 @@ void alt_chemistry_phase(AltWorld *w) {
                 ++w->counters.chem_rej; ++w->counters.chem_heat_rejected; continue;
             }
             ++w->counters.chem_exchange; ++w->counters.events_total;
+            if (w->trace) alt_trace_on_transform(w, p, ALT_TRACE_ISOMERISE);
             continue;
         }
         /* 5. Free-free reaction A + B -> C, orientation-dependent when arms
@@ -620,6 +633,8 @@ void alt_chemistry_phase(AltWorld *w) {
                 ++w->counters.chem_rej; ++w->counters.chem_heat_rejected; continue;
             }
             ++w->counters.chem_free_reaction; ++w->counters.events_total;
+            if (w->trace)
+                alt_trace_on_merge(w, p, q, ALT_TRACE_FREE_REACTION);
             continue;
         }
         /* 6. Orientation-dependent free isomerisation C -> D (facing arms). */
@@ -637,6 +652,7 @@ void alt_chemistry_phase(AltWorld *w) {
                 ++w->counters.chem_rej; ++w->counters.chem_heat_rejected; continue;
             }
             ++w->counters.chem_orient; ++w->counters.events_total;
+            if (w->trace) alt_trace_on_transform(w, p, ALT_TRACE_ISOMERISE);
             continue;
         }
         /* 8. Abstract catalysis: a bonded ground C/D catalyst lets a free
@@ -682,6 +698,8 @@ void alt_chemistry_phase(AltWorld *w) {
                     }
                     ++w->counters.chem_catalyzed;
                     ++w->counters.events_total;
+                    if (w->trace)
+                        alt_trace_on_merge(w, ap, bp, ALT_TRACE_CATALYZED);
                     done = true;
                 }
             }

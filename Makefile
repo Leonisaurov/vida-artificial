@@ -3,7 +3,7 @@ CPPFLAGS += -Iinclude
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic
 CORE = src/core/rng.c src/core/world.c src/core/track.c src/core/scenario.c src/io/save.c src/graphics/view.c src/graphics/camera.c
-ALT = src/alt/alt_energy.c src/alt/alt.c src/alt/alt_rules.c src/alt/alt_transport.c src/alt/alt_metrics.c src/alt/alt_observe.c src/alt/alt_save.c
+ALT = src/alt/alt_energy.c src/alt/alt.c src/alt/alt_rules.c src/alt/alt_transport.c src/alt/alt_metrics.c src/alt/alt_observe.c src/alt/alt_save.c src/alt/alt_trace.c
 BUILD ?= build
 SDL3 := $(shell pkg-config --exists 'sdl3 >= 3.2' 2>/dev/null && echo yes)
 SDL3_TTF := $(shell pkg-config --exists 'sdl3-ttf' 2>/dev/null && echo yes)
@@ -18,13 +18,15 @@ endif
 endif
 .PHONY: all test sanitize clean
 ALT_UI = $(if $(filter yes,$(SDL3)),$(BUILD)/alt-ui)
-all: $(BUILD)/life-sim $(BUILD)/alt-sim $(BUILD)/alt-tests $(ALT_UI) $(BUILD)/life-tests $(BUILD)/view-tests $(BUILD)/camera-tests $(BUILD)/proto17
+all: $(BUILD)/life-sim $(BUILD)/alt-sim $(BUILD)/alt-search $(BUILD)/alt-tests $(ALT_UI) $(BUILD)/life-tests $(BUILD)/view-tests $(BUILD)/camera-tests $(BUILD)/proto17
 $(BUILD):
 	mkdir -p $@
 $(BUILD)/life-sim: $(CORE) src/cli/main.c $(UI) include/life.h include/life_track.h include/life_view.h include/life_scenario.h include/life_camera.h src/core/internal.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(UIFLAGS) $(CORE) src/cli/main.c $(UI) $(LDFLAGS) $(UILIBS) -lm -o $@
 $(BUILD)/alt-sim: $(ALT) src/cli/alt_main.c include/alt.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALT) src/cli/alt_main.c $(LDFLAGS) -lm -o $@
+$(BUILD)/alt-search: $(ALT) src/cli/alt_search.c include/alt.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ALT) src/cli/alt_search.c $(LDFLAGS) -lm -o $@
 $(BUILD)/alt-ui: $(ALT) src/graphics/alt_ui.c src/graphics/camera.c include/alt.h include/life_camera.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(UIFLAGS) $(ALT) src/graphics/alt_ui.c src/graphics/camera.c $(LDFLAGS) $(UILIBS) -lm -o $@
 $(BUILD)/proto17: experiments/proto17/proto17.c | $(BUILD)

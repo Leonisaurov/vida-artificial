@@ -1023,3 +1023,107 @@ Los hashes son idénticos con física sola, observador y observador con IDs en 9
 - Los escenarios 13–16 son fixtures diseñados con 5 semillas, 24×24 y 120 pasos; las diferencias observadas son exploratorias y la materia libre circundante domina parte de los agregados y de las regiones encerradas.
 - El observador usa solapamiento de células e identidades observacionales: un desplazamiento sin solapamiento solo se reconoce con firma idéntica y transformación rígida; una configuración que se deshace y reforma en celdas distintas puede parecer conservada o nueva según el caso, y nunca se cuenta como descendencia. El historial está acotado a 2048 clases y la similitud parcial a componentes de ≤48 sitios.
 - El seguimiento CLI actualiza en cada paso con `--observe`, por lo que el coste en 256×256 es ~5× la física sola; con observador desactivado no hay sobrecoste. `ALT18` v4 conserva v1/v2/v3; los guardados antiguos no llevan el flag ramificado y se cargan con `branched=false`.
+
+## Fase 22: configuraciones realizables, trazabilidad exacta, buscador y decisión arquitectónica
+
+`experiments/alt_phase22.py` ejecuta el bloque completo en ~15 s con presupuesto fijo y reproducible (`alt-sim` y `alt-search`); los resultados están en `experiments/results/alt_phase22_{graphs,census,evaluate,evaluate_summary,assemble,assemble_summary,observer,trace}.csv`. Todas las corridas tienen `audit_ok=1`. La evaluación se realiza solo desde el instrumento externo: el motor no contiene aptitud, recompensa ni leyes nuevas.
+
+### Grafos abstractos vs configuraciones realizables
+
+La enumeración exhaustiva de grafos simples etiquetados conexos (`alt_phase22_graphs.csv`) separa por primera vez el total conexo de los que satisfacen cada límite de valencia, corrigiendo la tabla de fase 21:
+
+| n | Grafos etiquetados | Conexos totales | Conexos con valencia ≤2 | Conexos con valencia ≤3 | Conexos con valencia ≤4 | Conexos con grado ≥3 (sin límite 4) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 2 | 1 | 1 | 1 | 1 | 0 |
+| 3 | 8 | 4 | 4 | 4 | 4 | 0 |
+| 4 | 64 | 38 | 15 | 38 | 38 | 23 |
+| 5 | 1 024 | 728 | 72 | 472 | 728 | 656 |
+
+Por tanto, con valencia máxima 2 se rechazan 23 de los 38 grafos conexos de 4 vértices y 656 de los 728 de 5 vértices; la fase 21 reportaba 38/728 como si fueran válidos bajo valencia 2. Con la tabla ramificada real (valencia máxima 4) todos los grafos abstractos de hasta 5 vértices son admisibles, pero no todos son realizables en la cuadrícula con orientaciones y afinidades concretas.
+
+El censo realizable (`alt-search census`, `alt_phase22_census.csv`) enumera configuraciones conectadas sobre cuadrícula 2D (vecindad ortogonal, una partícula por celda, orientación discreta, subconjuntos de enlaces con peso no nulo y valencia real), reducidas por traslación y las 4 rotaciones (no por reflexión):
+
+| n | Selectiva (fase 20) | Ramificada | Ramificada grado máx. 2 | Grado máx. 3 | Grado máx. 4 |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 7 | 26 | 0 | 0 | 0 |
+| 3 | 8 | 206 | 206 | 0 | 0 |
+| 4 | 11 | 2 162 | 1 822 | 340 | 0 |
+| 5 | 12 | 23 745 | 13 996 | 9 569 | 180 |
+
+La tabla selectiva solo produce caminos y ciclos (12 configuraciones en 5 sitios, todas de grado 2); la ramificada multiplica el espacio realizable por ~2 000 en 5 sitios y hace posibles 9 569 configuraciones de grado 3 y 180 de grado 4. Esto mide expresividad estructural, no función.
+
+### Evaluación funcional con controles equivalentes
+
+`alt-search evaluate` fija 8 candidatos del censo ramificado por condición (estratificados por clase geometría: grado máximo, aristas y ciclos) en mundos 24×24 con la misma composición, tamaño, energía total por semilla y el mismo anillo de materia libre (`alt_phase22_evaluate_summary.csv`; 104 corridas, 120 pasos):
+
+| Condición | Semillas | Candidatos | Presencia final del candidato | Ventaja de grado ≥3 frente a grado ≤2 (medianas de medianas) |
+|---|---:|---:|---:|---|
+| D, flujo+excitación, 500‰ | 3 | 8 | 0/24 corridas | Mayor 7,0 vs 6,0; enlazados 62 vs 54; carga en grupos 5 vs 4; incorporación 4 vs 4; relaciones tardías 18 vs 18 |
+| D, flujo+excitación, 250‰ | 3 | 8 | 2/24 corridas | Mayor 5,0 vs 5,0; enlazados 20 vs 19; carga en grupos 2 vs 4; incorporación 1 vs 1; relaciones tardías 3 vs 6 |
+| D, flujo+excitación, 500‰, perturbación (t=60, 3 sitios) | 3 | 8 | 1/24 corridas | Mayor 7,0 vs 6,0; enlazados 62 vs 52; carga en grupos 5 vs 4; incorporación 4 vs 4; relaciones tardías 18 vs 18 |
+| D, sin flujo, 500‰ | 2 | 8 | 1/16 corridas | Mayor 6,5 vs 6,0; enlazados 47 vs 49,5; carga en grupos 0 vs 0; incorporación 4,5 vs 2,5; relaciones tardías 9,5 vs 16,5 |
+| CDDDD, flujo+excitación, 500‰ | 2 | 8 | 3/16 corridas | Mayor 6,0 vs 6,5; enlazados 54 vs 51,5; carga en grupos 8 vs 8; incorporación 4,5 vs 3,0; liberación 9,5 vs 7,5; relaciones tardías 15,5 vs 16,0 |
+
+No emerge un candidato con superioridad funcional sólida: las diferencias entre configuraciones ramificadas y cadenas son pequeñas, se solapan entre condiciones y no se reproducen de forma consistente; la presencia final del candidato exacto es aislada (7/104 corridas) y no se concentra en una geometría. La perturbación y la ausencia de flujo no revelan recuperación ni captación ventajosa atribuible a la geometría. En todas las condiciones la energía total final es idéntica entre candidatos para cada semilla y la auditoría es exacta.
+
+### Autoensamblaje desde materia dispersa
+
+`alt-search assemble` (24×24, 120 pasos; `alt_phase22_assemble_summary.csv`; todas `audit_ok=1`) compara materia mixta o A/B sin semilla, con una configuración D preformada como semilla local (con y sin enlaces previos) y a dos densidades:
+
+| Condición | Semillas | Grupos | Mayor | Enlazados | Sitios ramificados | Presencia final del candidato | Estructuras observadas inicio → final | Relaciones tardías |
+|---|---:|---:|---:|---:|---:|---:|---|---:|
+| Mixta 350‰ sin semilla | 3 | 42 | 8 | 135 | 30 | 0/3 | 0 → 42 | 68 |
+| Mixta 350‰ con semilla | 3 | 48 | 9 | 152 | 24 | 0/3 | 1 → 48 | 55 |
+| Mixta 350‰ con semilla sin enlaces previos | 3 | 46 | 7 | 148 | 26 | 0/3 | 0 → 46 | 71 |
+| A/B 350‰ sin semilla | 2 | 38,5 | 6,5 | 106 | 12 | 0/2 | 0 → 38,5 | 54 |
+| Mixta 500‰ con semilla | 3 | 69 | 10 | 234 | 69 | 0/3 | 1 → 69 | 131 |
+
+La semilla local aumenta ligeramente el tamaño máximo y los enlazados a 350‰, pero la materia circundante domina los agregados, el candidato objetivo no reaparece al final en ninguna corrida y no hay favorecimiento local de estructuras relacionadas que se distinga del ensamblaje espontáneo de agregados pequeños. Con reglas actuales no hay evidencia de autoensamblaje dirigido.
+
+### Observador: segmentación temporal y coste
+
+`alt_phase22_observer.csv` (40 pasos, semilla 9, densidad 350‰, modo D ramificado, `audit_ok=1`):
+
+| Tamaño | Física sola | Observador cada paso | Observador cada 5 pasos | Memoria observador | Hash idéntico |
+|---|---:|---:|---:|---:|---|
+| 64×64 | 0,015 s | 0,028 s | 0,018 s | 298 612 B | sí (4/4) |
+| 128×128 | 0,055 s | 0,158 s | 0,078 s | 502 606 B | sí (4/4) |
+| 256×256 | 0,229 s | 1,395 s | 0,504 s | 1 312 732 B | sí (4/4) |
+
+El observador cada paso cuesta ~6× la física sola en 256×256; muestrear cada 5 pasos lo reduce a ~2,2× con el mismo hash. En este mundo activo `obs_skipped_updates` es 0 porque la estructura cambia cada paso; la omisión por hash estructural (probada en `test_observer_change_skipping`) solo ahorra extracciones en mundos sin cambio. `--save`/`--load` permiten correr sin observador y analizar después la instantánea de forma reproducible; la traza y el observador no afectan al estado guardado.
+
+### Trazabilidad exacta y no interferencia
+
+`alt_phase22_trace.csv` compara cada caso con/sin `--trace`:
+
+| Caso | Hash igual | Auditoría elemental | Eventos | Fusiones / fragmentaciones | Catálisis | Átomos A/B (vivos/totales) |
+|---|---|---:|---:|---:|---:|---|
+| Aleatorio ramificado 24×24 | sí | 1 | 3 286 | 4 / 43 | 0 | 160/160 |
+| Preset recomendado | sí | 1 | 3 374 | 1 / 67 | 1 | 165/165 |
+| Aleatorio selectivo | sí | 1 | 3 768 | 0 / 18 | 0 | 175/175 |
+| Escenario 13 con perturbación | sí | 1 | 654 | 0 / 1 | 0 | 32/32 |
+| Escenario 15 | sí | 1 | 14 | 0 / 5 | 0 | 95/95 |
+
+La auditoría exacta verifica en cada corrida que cada átomo inicial está vivo en una única celda o fue eliminado por perturbación, que C/D contienen exactamente un A y un B y que los contadores de eventos coinciden con los del motor (`test_trace_provenance_exact`, `test_trace_noninterference_and_chemistry`). El hash idéntico confirma que la instrumentación no altera RNG, reglas ni trayectorias.
+
+### Decisión arquitectónica (fase 22.7)
+
+AltWorld tiene expresividad suficiente para estudiar **autoensamblaje local, química y contabilidad energética**, pero no para investigar organización funcional sostenida: (1) la afinidad local solo favorece enlaces entre brazos compatibles; no existe un mecanismo que reconozca o estabilice una configuración objetivo frente al recambio de materia; (2) no hay compartimentación selectiva ni acoplamiento entre una membrana y el metabolismo interno; (3) no existe variación heredable de la función catalítica (solo hay un marcador de control en el motor original, no en AltWorld); (4) el observador es de solo lectura y no puede realimentar las leyes, y añadir realimentación sería introducir una aptitud externa. Los resultados de esta fase confirman esos límites: el censo muestra un espacio realizable amplio, pero ni la evaluación con controles ni el ensamblaje encuentran ventaja o persistencia dirigida.
+
+Alternativas pequeñas comparadas:
+
+| Alternativa | Cambio | Ventaja | Coste/riesgo | Valoración |
+|---|---|---|---|---|
+| A. Mantener AltWorld intacto como referencia | Ninguno | Conserva hashes, guardados, reglas y reproducibilidad; el instrumento externo sigue disponible | No responde por sí solo a organización funcional | Recomendada como base permanente |
+| B. Frontera semipermeable + marcador heredable de 2 bits en AltWorld | Regla local de permeabilidad en ciclos enlazados y catálisis dependiente de un marcador copiado en reacciones | Cambios locales y auditables dentro del modelo actual; permitiría compartimentos y herencia débil | Añade opciones al motor y riesgo de diseñar una aptitud implícita; más interruptores que mantener | Posponer; solo tras criterio preregistrado |
+| C. Prototipo separado de protocélula mínima | Mundo pequeño con membrana enlazada, metabolismo energético contable y plantilla catalítica heredable con mutación | Separa membrana, metabolismo y herencia; comparable contra AltWorld sin tocar el original; acota el alcance | No reutiliza directamente el motor AltWorld ni su UI | Recomendada si se continúa la investigación funcional |
+
+Dirección: no añadir más opciones a AltWorld; conservarlo como sustrato y referencia reproducible (A), y si se retoma la pregunta de organización funcional, construir un único prototipo acotado (C) con hipótesis y criterio de éxito fijados antes de ejecutar. No se sustituye el motor original ni se descartan sus capacidades.
+
+### Límites de la fase 22
+
+- El censo cubre hasta 5 sitios y no identifica reflexiones; las configuraciones realizables dependen de la tabla de brazos/afinidad y del subconjunto de enlaces, no de la dinámica.
+- La evaluación usa 8 candidatos por condición, 2–3 semillas, 24×24 y 120 pasos; es exploratoria y no permite afirmar ausencia general de ventaja, solo ausencia de evidencia sólida en este régimen. El fixture con semilla en `assemble` solo cubre la configuración D de 5 sitios y un horizonte corto.
+- La traza registra eventos reales, pero no guarda el historial de cada átomo entre eventos (solo mapas actuales e IDs en eventos); el registro de eventos es opcional y acotado. No se serializa en `ALT18`, por lo que tras `--load` una traza nueva empieza con los átomos presentes en la instantánea (no conoce la historia anterior).
+- La omisión de actualizaciones del observador solo detecta cambios de ocupación/tipo/enlace/orientación; es correcta porque sus métricas no usan calor ni carga, pero no acelera mundos con estructura cambiante. El observador cada paso sigue costando ~6× la física en 256×256.
+- **No se declara vida, replicación, herencia, metabolismo ni evolución**; los resultados negativos y la ausencia de candidato funcional sólido se registran como tales.

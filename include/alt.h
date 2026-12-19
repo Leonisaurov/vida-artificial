@@ -98,6 +98,8 @@ typedef struct {
              atom_a, atom_b, mass;
 } AltSnapshot;
 
+typedef struct AltTrace AltTrace;
+
 typedef struct {
     int width, height;
     size_t count;
@@ -132,6 +134,9 @@ typedef struct {
     uint64_t first_bonded_sites, first_still_bonded;
     uint64_t max_charge_in_groups, sum_charge_in_groups, frames_group_charge;
     uint64_t canonical_cmp_ops;
+    /* Optional phase-22 exact instrumentation.  Never saved, hashed or part
+       of the physical state; NULL disables all hooks. */
+    AltTrace *trace;
 } AltWorld;
 
 /* energy accounting (alt_energy.c) */
@@ -246,6 +251,8 @@ typedef struct {
     uint64_t particle_ids_assigned, particle_ids_carried,
              particle_ids_moved;
     uint64_t provenance_inherited_cells, provenance_new_cells;
+    /* Phase-22 observer change tracking. */
+    uint64_t skipped_updates;
 } AltObserverSummary;
 AltObserver *alt_observer_create(void);
 void alt_observer_free(AltObserver *obs);
@@ -257,6 +264,80 @@ void alt_observer_enable_particle_ids(AltObserver *obs, bool enabled);
 bool alt_observer_particle_id(const AltObserver *obs, uint32_t cell,
                               uint32_t *pid_out);
 size_t alt_observer_memory_bytes(const AltObserver *obs);
+
+/* ---- Phase-22 exact matter trace (alt_trace.c) ----
+   Optional instrumentation driven by the operations actually performed by
+   the engine.  Every initial A and B atom receives a unique id; a cell of
+   type C/D carries one A atom and one B atom.  Operations move, merge or
+   split those atom ids and record classified events.  The trace lives
+   outside AltWorld state: it is not serialized, hashed, does not consume
+   RNG and never writes to the world, so enabling it cannot alter
+   trajectories. */
+enum {
+    ALT_TRACE_MOVE = 1,
+    ALT_TRACE_GROUP_MOVE,
+    ALT_TRACE_BOND_FORM,
+    ALT_TRACE_BOND_BREAK,
+    ALT_TRACE_FUSION,
+    ALT_TRACE_FRAGMENTATION,
+    ALT_TRACE_ATTACH,
+    ALT_TRACE_DETACH,
+    ALT_TRACE_INCORPORATE,
+    ALT_TRACE_RELEASE,
+    ALT_TRACE_ISOMERISE,
+    ALT_TRACE_FREE_REACTION,
+    ALT_TRACE_CATALYZED,
+    ALT_TRACE_PIVOT,
+    ALT_TRACE_ORIENT,
+    ALT_TRACE_REMOVE,
+    ALT_TRACE_RELAX,
+    ALT_TRACE_TRANSFER,
+    ALT_TRACE_EXCITE,
+    ALT_TRACE_ALIGN
+};
+typedef struct {
+    uint8_t kind;
+    uint8_t dir;
+    uint16_t flags;
+    uint32_t cell_a, cell_b;
+    uint32_t atom_a1, atom_b1, atom_a2, atom_b2;
+} AltTraceEvent;
+typedef struct {
+    uint64_t events;
+    uint64_t moves, group_moves, group_move_cells;
+    uint64_t bond_formed, bond_broken, fusions, cycles_formed,
+             fragmentations, attachments, detachments;
+    uint64_t incorporate, release, isomerise, free_reaction, catalyzed,
+             pivots, orientations;
+    uint64_t relax, transfer, excite, align;
+    uint64_t removed_sites, removed_atom_a, removed_atom_b;
+    uint64_t atom_a_total, atom_b_total, live_atom_a, live_atom_b;
+    uint64_t logged_events, events_truncated;
+    int audit_ok;
+} AltTraceSummary;
+AltTrace *alt_trace_create(const AltWorld *w, size_t max_events);
+void alt_trace_free(AltTrace *t);
+bool alt_trace_attach(AltWorld *w, AltTrace *t);
+void alt_trace_detach(AltWorld *w);
+void alt_trace_summary(const AltTrace *t, const AltWorld *w,
+                       AltTraceSummary *out);
+bool alt_trace_audit(const AltTrace *t, const AltWorld *w);
+uint32_t alt_trace_atom_a(const AltTrace *t, uint32_t cell);
+uint32_t alt_trace_atom_b(const AltTrace *t, uint32_t cell);
+int alt_trace_event_count(const AltTrace *t);
+bool alt_trace_event(const AltTrace *t, int idx, AltTraceEvent *out);
+/* Engine instrumentation hooks (called only when w->trace != NULL). */
+void alt_trace_on_move(AltWorld *w, size_t from, size_t to);
+void alt_trace_on_group_move(AltWorld *w, const uint32_t *origins,
+                             uint32_t n, int dir);
+void alt_trace_on_bond(AltWorld *w, size_t a, int dir, size_t b);
+void alt_trace_on_break(AltWorld *w, size_t a, int dir, size_t b);
+void alt_trace_on_merge(AltWorld *w, size_t keep, size_t gone, int kind);
+void alt_trace_on_split(AltWorld *w, size_t keep, size_t gone, int kind);
+void alt_trace_on_transform(AltWorld *w, size_t cell, int kind);
+void alt_trace_on_pivot(AltWorld *w, size_t from, size_t to);
+void alt_trace_on_orient(AltWorld *w, size_t cell);
+void alt_trace_on_remove(AltWorld *w, size_t cell);
 
 /* serialization (alt_save.c) */
 bool alt_save(const AltWorld *w, const char *path);

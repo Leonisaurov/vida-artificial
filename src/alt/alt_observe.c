@@ -64,6 +64,10 @@ struct AltObserver {
     uint64_t sig_comparisons, geom_comparisons;
     /* Per-update enclosed region count. */
     uint64_t enclosed_regions;
+    /* Phase-22 change tracking: skip extraction when structure is unchanged. */
+    uint64_t last_struct_hash;
+    bool has_last_struct;
+    uint64_t skipped_updates;
 };
 
 static void comp_free(ObsComp *c) {
@@ -639,8 +643,34 @@ static int distinct_compositions(CompList *l) {
     return n;
 }
 
+static uint64_t observer_struct_hash(const AltWorld *w) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (int i = 0; i < 8; ++i)
+        h = (h ^ (unsigned char)((unsigned)w->width >> (8 * i))) *
+            UINT64_C(1099511628211);
+    for (size_t i = 0; i < w->count; ++i) {
+        const AltSite *s = &w->sites[i];
+        if (!s->type) continue;
+        h = (h ^ s->type) * UINT64_C(1099511628211);
+        h = (h ^ (s->bonds & ALT_BONDS_MASK)) * UINT64_C(1099511628211);
+        h = (h ^ s->orient) * UINT64_C(1099511628211);
+        h = (h ^ (unsigned char)(i & 0xFFu)) * UINT64_C(1099511628211);
+    }
+    return h;
+}
 void alt_observer_update(AltObserver *o, const AltWorld *w) {
     if (!o || !w || !w->sites) return;
+    /* Phase-22: if neither occupied cells nor bond/orientation structure changed
+       since the last effective sample, reuse the previous result. */
+    uint64_t struct_hash = observer_struct_hash(w);
+    if (o->has_last_struct && o->updates > 0 &&
+        struct_hash == o->last_struct_hash) {
+        o->skipped_updates++;
+        o->sum.skipped_updates = o->skipped_updates;
+        return;
+    }
+    o->last_struct_hash = struct_hash;
+    o->has_last_struct = true;
     CompList cur;
     if (!extract_components(w, &cur)) return;
     size_t cells = w->count;
@@ -1043,6 +1073,7 @@ void alt_observer_update(AltObserver *o, const AltWorld *w) {
     s.sig_comparisons = o->sig_comparisons;
     s.geom_comparisons = o->geom_comparisons;
     s.enclosed_regions = o->enclosed_regions;
+    s.skipped_updates = o->skipped_updates;
     s.particle_ids_assigned = o->pid_assigned;
     s.particle_ids_carried = o->pid_carried;
     s.particle_ids_moved = o->pid_moved;

@@ -550,6 +550,7 @@ bool alt_disturb(AltWorld *w, uint32_t count) {
             AltSite *b = &w->sites[(size_t)ny * w->width + nx];
             b->bonds &= (uint8_t)~(1u << ((d + 2) & 3));
         }
+        if (w->trace) alt_trace_on_remove(w, p);
         memset(s, 0, sizeof *s);
         ++w->disturbance_sites;
         /* Signed net energy exported by the perturbation.  Removing a site

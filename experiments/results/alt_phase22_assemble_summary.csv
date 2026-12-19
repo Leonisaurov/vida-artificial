@@ -1,0 +1,6 @@
+condition,runs,groups_med,largest_med,bonded_sites_med,branched_sites_med,distinct_sigs_med,candidate_present_runs,obs_initial_med,obs_final_med,obs_track_created_med,obs_track_ended_med,obs_track_new_related_later_med,chem_incorporate_med,chem_transfer_from_free_med,charge_free_to_group_med,audit_all_ok
+AB_d350_unseeded,2,38.5,6.5,106.0,12.0,26.0,0,0.0,38.5,63.5,25.0,54.0,18.0,0.0,5.0,True
+mixed_d350_seeded,3,48,9,152,24,39,0,1,48,67,21,55,9,0,11,True
+mixed_d350_seeded_noprebond,3,46,7,148,26,37,0,0,46,84,41,71,16,0,9,True
+mixed_d350_unseeded,3,42,8,135,30,32,0,0,42,82,40,68,5,0,8,True
+mixed_d500_seeded,3,69,10,234,69,56,0,1,69,153,79,131,17,0,14,True

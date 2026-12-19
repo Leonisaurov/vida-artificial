@@ -26,6 +26,7 @@ bool alt_try_move(AltWorld *w, int x, int y, int d) {
     ++w->moves;
     ++w->counters.moves;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_move(w, idx(w, x, y), idx(w, nx, ny));
     return true;
 }
 
@@ -134,6 +135,7 @@ bool alt_try_group_move(AltWorld *w, int x, int y, int d) {
     w->counters.charge_spent_move += cost;
     ++w->group_moves; ++w->counters.group_moves;
     ++w->counters.events_total;
+    if (w->trace) alt_trace_on_group_move(w, w->queue, size, d);
     for (uint32_t k = 0; k < size; ++k) w->seen[w->queue[k]] = 0;
     return true;
 }
