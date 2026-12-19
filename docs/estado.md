@@ -151,3 +151,5 @@ Se añadió `LIFE_SUPPLY_FREE_ONLY = 65536` (`--supply-free-only`) con `supply_r
 2. Diseñar controles emparejados adicionales para captura/utilización de carga en B/D (comparar gasto de carga en enlaces frente a retención) y para organización estructural local sin recorrido global.
 3. Revisar si el indicador de crecimiento sostenido post-formación debe medir configuraciones relacionadas o recambio funcional en vez de solo número de enlaces, que se acumula monotónicamente.
 4. Mantener el motor actual como referencia; solo considerar un módulo experimental independiente si B/C/D muestran una capacidad relevante que el motor no cubra y que no provenga de la diferencia trivial de signo energético.
+
+CI remota verificada en GitHub Actions (run `50419579548`, commit `07feb04`): todos los pasos en verde — `Build and test` (10/10 con `prototype17-check`), Wayland smoke test, X11 smoke test, Sanitizers y X11 sanitizers con supresión LSan.
