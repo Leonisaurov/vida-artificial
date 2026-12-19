@@ -10,7 +10,7 @@ static void usage(FILE *f) {
           "Uso: cont-sim [--particles N] [--steps N] [--seed N] [--dt F]\n"
           "  [--width F] [--height F] [--brownian F] [--damping F]\n"
           "  [--reaction-rate F] [--no-bonds] [--no-reactions]\n"
-          "  [--scenario dispersed|seeded] [--load FILE] [--save FILE]\n"
+          "  [--scenario dispersed|seeded|recruit|recruit-ctrl] [--load FILE] [--save FILE]\n"
           "  [--csv FILE] [--check] [--audit-every N]\n", f);
 }
 static int num_ll(const char *s, long long lo, long long hi, long long *o) {
@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-bonds")) cfg.bonds_on = 0;
         else if (!strcmp(a, "--no-reactions")) cfg.reactions_on = 0;
         else if (!strcmp(a, "--check")) check = 1;
-        else if (!strcmp(a, "--scenario") && v && (!strcmp(v, "dispersed") || !strcmp(v, "seeded"))) { scenario = v; i++; }
+        else if (!strcmp(a, "--scenario") && v && (!strcmp(v, "dispersed") || !strcmp(v, "seeded") || !strcmp(v, "recruit") || !strcmp(v, "recruit-ctrl"))) { scenario = v; i++; }
         else if (!strcmp(a, "--load") && v) { load = v; i++; }
         else if (!strcmp(a, "--save") && v) { save = v; i++; }
         else if (!strcmp(a, "--csv") && v) { csv = v; i++; }
@@ -60,6 +60,9 @@ int main(int argc, char **argv) {
         if (cont_load(w, load) != 0) { fprintf(stderr, "cont-sim: no se pudo cargar %s\n", load); cont_destroy(w); return 1; }
     } else if (!strcmp(scenario, "seeded")) {
         if (cont_init_seeded_cluster(w, seed) != 0) { fprintf(stderr, "cont-sim: init sembrado fallo\n"); cont_destroy(w); return 1; }
+    } else if (!strcmp(scenario, "recruit") || !strcmp(scenario, "recruit-ctrl")) {
+        int ctrl = !strcmp(scenario, "recruit-ctrl");
+        if (cont_init_recruit(w, seed, particles, ctrl) != 0) { fprintf(stderr, "cont-sim: init recruit fallo\n"); cont_destroy(w); return 1; }
     } else {
         if (cont_init_dispersed(w, particles, seed) != 0) { fprintf(stderr, "cont-sim: init disperso fallo\n"); cont_destroy(w); return 1; }
     }

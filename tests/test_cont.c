@@ -112,6 +112,27 @@ static void test_reaction_mass_balance(void) {
     cont_destroy(w);
 }
 
+static void test_recruit_no_preplacement(void) {
+    /* Escenario recruit: cadena sin monomeros plantados. El criterio
+     * pre-registrado (ver experiments/cont_recruit.py) da 0/6: aqui solo se
+     * exige masa conservada y que el escenario existe; NO se afirma reclutamiento. */
+    ContWorld *w = mk(7);
+    CHECK(w != NULL, "create recruit");
+    CHECK(cont_init_recruit(w, 7, 200, 0) == 0, "init recruit");
+    ContAudit a0; cont_audit(w, &a0);
+    CHECK(a0.n_particles == 216, "recruit: cadena 16 + piscina 200");
+    for (int i = 0; i < 600; i++) cont_step(w);
+    ContAudit a; cont_audit(w, &a);
+    CHECK(a.mass_total == a0.mass_total, "recruit: masa conservada");
+    printf("recruit (sin precolocacion) bonds=%u largest=%u reactions=%u\n", a.n_bonds, a.largest_cluster, a.n_reactions);
+    cont_destroy(w);
+    ContWorld *wc = mk(7);
+    CHECK(cont_init_recruit(wc, 7, 200, 1) == 0, "init recruit-ctrl");
+    ContAudit c0; cont_audit(wc, &c0);
+    CHECK(c0.n_particles == 216, "recruit-ctrl: mismo conteo");
+    cont_destroy(wc);
+}
+
 static void test_save_load_and_no_bonds_control(void) {
     ContWorld *w = mk(31);
     CHECK(w != NULL, "create save");
@@ -151,6 +172,7 @@ int main(void) {
     test_dt_stability();
     test_bond_formation_reversible_and_valence();
     test_reaction_mass_balance();
+    test_recruit_no_preplacement();
     test_save_load_and_no_bonds_control();
     test_determinism();
     if (failures) { fprintf(stderr, "cont-tests: %d fallos\n", failures); return 1; }

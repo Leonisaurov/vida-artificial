@@ -112,6 +112,13 @@ float cont_rng_f(ContWorld *w); /* [0,1) */
 /* Escenarios */
 int cont_init_dispersed(ContWorld *w, uint32_t n, uint32_t seed);
 int cont_init_seeded_cluster(ContWorld *w, uint32_t seed); /* estructura inicial DISEÑADA, separada */
+/* Reclutamiento SIN precolocacion: misma cadena, pero N monomeros LIBRES
+ * uniformes en toda la caja (sin colocar junto a puertos). Prueba pre-registrada:
+ * si los puertos laterales reclutan complementarios desde el fondo comun,
+ * largest debe superar claramente al control con fondo de especies aleatorias
+ * (mismo n, mismas posiciones/semilla; solo cambia la identidad de especie).
+ * El control usa el mismo RNG: posiciones/theta/e_int identicos, especie = RNG%4. */
+int cont_init_recruit(ContWorld *w, uint32_t seed, uint32_t npool, int control_random_species);
 /* Particula manual (fixtures/tests/UI) */
 int32_t cont_add_particle(ContWorld *w, uint8_t species, float x, float y, float vx, float vy, float theta, float e_int);
 /* Fisica */

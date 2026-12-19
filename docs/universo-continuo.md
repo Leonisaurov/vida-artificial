@@ -85,3 +85,35 @@ copia, herencia ni mutación declaradas. La deriva energética por partícula
 es ~0,03 en disperso 600 pasos y ~0,28 en sembrado templado; se reporta,
 no se corrige, y es mayor donde hay más formación cooperativa (cautela
 numérica documentada, no éxito oculto).
+
+## 6. Prueba pre-registrada: reclutamiento sin precolocación (negativa)
+
+**Pregunta:** ¿reclutan los puertos laterales monómeros complementarios desde
+un fondo común, o el templado de la sección 5 solo funcionaba porque los
+monómeros llegaban precolocados a mano?
+
+**Criterio fijado antes del barrido** (registrado en
+`experiments/cont_recruit.py`): reclutamiento genuino si
+`recruit.largest ≥ recruit-ctrl.largest + 4` y `recruit.largest > 16` en ≥4/6
+semillas, con masa conservada. Escenarios: `recruit` (cadena + piscina A/B
+uniforme) frente a `recruit-ctrl` (misma cadena/semilla; piscina A/B/C/D
+aleatoria). Pools 200/600, 3000/12000 pasos.
+
+**Resultado: 0/6 en las tres condiciones** (`experiments/results/cont_recruit.csv`,
+36 comparaciones). Detalle que importa para no engañarse:
+
+- La cadena aislada tiene tamaño 16; en `recruit` el cluster mayor final es
+  14–20 según semilla/pool, es decir, **la plantilla ni siquiera se mantiene
+  íntegra** cuando compite con un fondo denso (fragmentación por reacciones y
+  agitación). El control aleatorio alcanza clusters equivalentes (7–21).
+- Sin reacciones, `recruit` tampoco supera al control (largest 9 vs 9 a
+  3000 pasos, pool 200): no es solo la reacción rompiendo la plantilla.
+- El templado posterior (`seeded`, largest 28–30) sigue siendo válido como
+  **crecimiento diseñado sobre plantilla precolocada**, no como reclutamiento.
+
+**Decisión:** no se añade ningún mecanismo nuevo tras este negativo. Añadir
+más leyes sin cambiar la hipótesis repetiría el patrón ya documentado. La
+siguiente hipótesis con sentido —si se retoma— es anterior al reclutamiento:
+estabilidad de la plantilla (que la cadena persista 16/16 sin fondo) antes
+que capacidad de recluta. **Sigue sin demostrarse autorreplicación con
+variación heredable, selección ni evolución.**

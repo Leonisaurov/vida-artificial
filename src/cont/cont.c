@@ -156,6 +156,29 @@ int cont_init_seeded_cluster(ContWorld *w, uint32_t seed) {
     return 0;
 }
 
+int cont_init_recruit(ContWorld *w, uint32_t seed, uint32_t npool, int control_random_species) {
+    if (!w) return -1;
+    w->rng = seed ? seed : 1; w->n = 0; w->n_bonds = 0; w->step = 0;
+    float cx = w->cfg.width * 0.5f, cy = w->cfg.height * 0.5f;
+    int nchain = 16;
+    float x0 = cx - 0.5f * (float)(nchain - 1) * w->cfg.bond_eq;
+    for (int i = 0; i < nchain; i++) {
+        uint8_t sp = (i % 2 == 0) ? 0 : 1;
+        if (cont_add_particle(w, sp, x0 + (float)i * w->cfg.bond_eq, cy, 0, 0, 0.0f, 1.5f) < 0) return -1;
+    }
+    /* Piscina libre SIN plantar junto a puertos: uniforme en toda la caja.
+     * Caso principal: solo A/B (complementarios posibles). Control: A/B/C/D. */
+    for (uint32_t i = 0; i < npool; i++) {
+        uint8_t sp = control_random_species ? (uint8_t)(cont_rng(w) % 4) : (uint8_t)(cont_rng(w) % 2);
+        float x = cont_rng_f(w) * w->cfg.width;
+        float y = cont_rng_f(w) * w->cfg.height;
+        float th = cont_rng_f(w) * (float)(2.0 * M_PI);
+        float e = 0.5f + cont_rng_f(w) * 1.5f;
+        if (cont_add_particle(w, sp, x, y, 0, 0, th, e) < 0) return -1;
+    }
+    return 0;
+}
+
 /* Compatibilidad de especies (tabla explicita compartida por afinidad y
  * potencial de par): A-B, B-C y B-D enlazan/at raen; A-A y B-B no. */
 static int species_compat(uint8_t sp_a, uint8_t sp_b) {
