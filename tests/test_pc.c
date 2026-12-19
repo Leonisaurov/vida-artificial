@@ -151,7 +151,7 @@ static void test_supply_sink_and_determinism(void) {
     CHECK(a.flow_in == a.supplied, "flow_in = suministrado");
     CHECK(pc_audit(&a), "auditoria tras pasos");
     /* save/load round trip preserves state and hash */
-    const char *path = "/tmp/opencode/pc_test_save.bin";
+    const char *path = "pc_test_save.tmp";
     CHECK(pc_save(&a, path), "guardado");
     PcWorld r;
     CHECK(pc_load(&r, path), "carga");
@@ -162,6 +162,7 @@ static void test_supply_sink_and_determinism(void) {
     pc_world_free(&r);
     pc_world_free(&a);
     pc_world_free(&b);
+    remove(path);
 }
 int main(void) {
     test_ring_fixture();
