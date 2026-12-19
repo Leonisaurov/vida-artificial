@@ -703,3 +703,87 @@ Lectura honesta: en mundos activos no se observa estabilidad pasiva (0/30), sino
 - El prototipo probabilístico conserva actividad basal y contabilidad exacta, pero no mejora la diversidad estructural observada (un único grupo/firma) y no se incorporó al motor; las reglas de la fase 15 siguen siendo la referencia.
 - El seguimiento observacional usa emparejamiento por solapamiento de sitios y una marca de línea sembrada por semilla; la familia del tracker y los grupos de la línea pueden fragmentarse, y ninguno de los dos se interpreta como organismo ni como replicación. Los compartimentos no mostraron regiones interiores en la mediana de 96×96 en la matriz integrada.
 - No se añadieron fases ni se modificó el formato de guardado; los 9 hashes de referencia deben permanecer idénticos.
+
+## Fase 17: correcciones de fase 16 y prototipo C A–D (energía de enlace, afinidades direccionales, reservorio lento)
+
+Esta fase primero corrige las limitaciones experimentales de la fase 16 y después compara en C headless las arquitecturas A (referencia tipo motor), B (energía de enlace como potencial con barrera de activación separada), C (afinidades direccionales con orientaciones discretas) y D (combinación de B y C). No se sustituyó el motor ni se añadió una fase nueva salvo el control opcional `LIFE_SUPPLY_FREE_ONLY = 65536` (`--supply-free-only`), que viaja en `phases` sin cambiar los formatos de guardado v1–v5 ni los 9 hashes de referencia.
+
+### Correcciones de la fase 16
+
+- **Suministro exclusivo a materia libre:** `LIFE_SUPPLY_FREE_ONLY` rechaza cualquier intento de entrega sobre un sitio con enlaces y lo cuenta en `supply_rejected_bonded` (nueva columna CSV al final; la identidad `supply_attempts = external_supply_units + supply_rejected_zone + supply_rejected_full + supply_rejected_ineligible + supply_rejected_bonded` se verifica en CLI y pruebas). `indirect_energy.py` añade `free_only_all` y `free_only_left` (7 condiciones × 5 semillas × 3 tamaños = 105 corridas) y mide por instantánea cuántos grupos enlazados contienen carga y el máximo/medio capturado, además de exigir que las condiciones free-only hayan rechazado al menos un sitio enlazado. La carga entregada solo a materia libre puede acabar dentro de estructuras únicamente si esa materia se enlaza después; la transferencia directa a estructuras queda como control separado. Resultados regenerados (105 corridas, `experiments/results/indirect_energy*.csv`; conservación, identidad de carga y energía útil no creciente 105/105, presupuesto 200 agotado 105/105): a 48×48 las condiciones free-only rechazan en mediana 92 (`free_only_all`) y 71 (`free_only_left`) intentos sobre sitios ya enlazados, y la carga en grupos enlazados tiene mediana final 2 y máximo medio por instantánea 10/15 (frente a 1 y 24 en `direct_all`, que sí puede suministrar a estructuras); la carga media en grupos a lo largo de las instantáneas es 4,29/5,14 en free-only frente a 7,00–9,57 en los controles directos, y el exceso frente al agrupamiento aleatorio equivalente sigue siendo negativo (−6,21 y −5,86), de modo que la captura posterior mediada por materia libre tampoco muestra ventaja robusta.
+- **Crecimiento tras formación:** `integrated_matrix.py` y `observational_followup.py` calculan `sustained_bonded_growth`/`transient_bonded_growth` tomando como línea base el máximo hasta el tick `steps // 4` (tick 30 en la matriz de 120 pasos y tick 60 en el seguimiento de 240; se guardan `growth_warmup_tick`, `growth_baseline_bonded` y `growth_baseline_largest`) y exigiendo superación sostenida y final por encima de esa base; `sustained_bonded_growth_from_initial` se conserva solo como referencia histórica. Resultado regenerado: sigue marcando sostenido en 220/220 (matriz) y 30/30 (seguimiento) con transitorio 0, porque los sitios enlazados se acumulan monotónicamente tras la ventana y nunca vuelven a la línea base; el indicador ya no parte de tick 0 con 0 enlaces, pero debe leerse como acumulación de enlaces, no como crecimiento sostenido funcional ni mantenimiento.
+- **Prototipo probabilístico con formación dinámica:** `prototype_probabilistic_kinetics.py` añade formación de enlaces entre partículas libres (tabla compacta de probabilidad por peso y peor clase de coordinación; paga el peso con calor o, si no basta, con carga) y ruptura de enlaces existentes (devuelve el peso al calor), además de las operaciones ya existentes. La auditoría por paso sigue comprobando energía total, valencia, compatibilidad y simetría; ahora aparecen múltiples grupos, firmas diversas, ciclos/puentes y recambio de enlaces. Resultados regenerados en `experiments/results/prototype_probabilistic_kinetics*.csv` (6 variantes × 10 semillas, 600 pasos): sin violaciones en 60/60 corridas; la variante `prob_context_accounted` deja de tener 1 grupo/1 firma y pasa a mediana de 16 grupos, 6 firmas, 87 formaciones y 76,5 rupturas de enlace, 167,5 aceptaciones no-reparto y actividad basal conservada, con 377 rechazos contextuales (suma). Las otras cinco variantes conservan la cadena única sembrada porque no incluyen formación de enlaces y mantienen 1 grupo/1 firma, por lo que la diversidad solo es comparable dentro de la variante nueva. La comparación sigue siendo de un prototipo abstracto y no justifica añadir una fase probabilística al motor.
+
+### Prototipo C headless comparativo (`experiments/proto17/proto17.c`, `experiments/proto17_suite.py`)
+
+Objetivo CMake `prototype17`, prueba `prototype17-check` y suite Python que ejecuta el binario real y añade el motor `life-sim` como referencia externa (densidad 450, calor 8, mutación 25; sus contadores no son idénticos a los del prototipo y no se mezclan en las medianas del prototipo). Todos los mundos del prototipo son cerrados, con reglas locales de coste acotado: un intento de formación/ruptura/rotación por sitio visitado en orden aleatorio, sin recorridos globales ni copia de plantillas. Los fixtures `ring`, `chain` y `branch` son controles positivos diseñados de la maquinaria de medición (se colocan como condición inicial con `--form 0 --break 0`) y se mantienen separados de las corridas espontáneas.
+
+Contabilidad entera exacta: en A/C `total = internal + heat + charge + bond_energy + reservoir + sink_out`; en B/D `total = internal + heat + charge - bond_energy + reservoir + sink_out`. En B/D la formación baja el potencial y **libera** el peso del enlace como calor, mientras la ruptura exige ese mismo calor más el umbral de activación declarado aparte (`--barrier-form`, `--barrier-break`; el umbral es una condición local de disponibilidad, no una energía consumida). En A/C la formación paga el peso con calor (o carga) y la ruptura lo devuelve. El suministro es la única fuente externa y siempre resta del reservorio; el sumidero solo retira calor a una salida contabilizada; ninguna regla convierte calor disperso en carga útil. Cada corrida verifica balance exacto e identidad de carga (carga en sitios + carga gastada en enlaces = suministrado) en cada paso.
+
+Escenarios y semillas (tamaños 24 y 48, densidad 300, calor inicial 4):
+
+| Escenario | Pasos | Reservorio | Suministro | Sumidero |
+|---|---:|---:|---|---|
+| `reference` | 300 | 0 | — | — |
+| `finite_slow` | 600 | 200 | 1 cada 4 ticks | 1 cada 8 ticks (zona derecha) |
+| `no_sink` | 600 | 200 | 1 cada 4 ticks | 0 |
+| `bonded_supply` | 600 | 200 | 1 cada 4 ticks, permite sitios enlazados | 1 cada 8 ticks |
+| `equal_budget_fast` | 240 | 120 | 4 cada tick | 1 cada 4 ticks (cuota 60) |
+| `equal_budget_slow` | 960 | 120 | 1 cada tick | 1 cada 16 ticks (cuota 60) |
+| `long_reservoir` | 1200 | 400 | 1 cada 2 ticks | 1 cada 10 ticks |
+
+```sh
+python3 experiments/proto17_suite.py --prototype build-linux/prototype17 \
+  --engine build-linux/life-sim --output experiments/results/proto17.csv \
+  --summary experiments/results/proto17_summary.csv --seeds 1 2 3 4 5 \
+  --sizes 24 48 --scenarios reference finite_slow equal_budget_fast \
+  equal_budget_slow long_reservoir bonded_supply no_sink
+python3 experiments/proto17_suite.py --prototype build-linux/prototype17 \
+  --output experiments/results/proto17_confirm.csv \
+  --summary experiments/results/proto17_confirm_summary.csv \
+  --seeds 11 12 13 14 15 --sizes 24 48 --scenarios reference finite_slow \
+  equal_budget_fast equal_budget_slow
+python3 experiments/proto17_suite.py --prototype build-linux/prototype17 \
+  --output experiments/results/proto17_fixtures.csv \
+  --summary experiments/results/proto17_fixtures_summary.csv --seeds 1 \
+  --sizes 24 --scenarios fixture_ring fixture_chain fixture_branch
+```
+
+Medianas de 5 semillas (semillas 1–5; confirmación independiente 11–15 en `proto17_confirm*.csv` con 160 corridas y 0 violaciones). 470 filas en `proto17.csv` (400 del prototipo + 70 del motor), 160 de confirmación y 12 de fixtures; **0 violaciones de energía y carga** en todas las corridas del prototipo y `--check` correcto en las del motor.
+
+| Escenario | Tamaño | Modo | Grupos | Sitios enlaz. | Firmas | Ramif. | Carga en grupos | Suministrado | Sumidero |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| `reference` | 24 | A | 10 | 21 | 6 | 0 | 0 | 0 | 0 |
+| `reference` | 24 | B | 38 | 88 | 20 | 0 | 0 | 0 | 0 |
+| `reference` | 24 | C | 8 | 17 | 8 | 0 | 0 | 0 | 0 |
+| `reference` | 24 | D | 32 | 70 | 29 | 0 | 0 | 0 | 0 |
+| `reference` | 24 | motor | 92 | 197 | 11 | 0 | N/A | 0 | 0 |
+| `reference` | 48 | A | 42 | 86 | 15 | 0 | 0 | 0 | 0 |
+| `reference` | 48 | B | 140 | 320 | 36 | 1 | 0 | 0 | 0 |
+| `reference` | 48 | C | 25 | 54 | 24 | 0 | 0 | 0 | 0 |
+| `reference` | 48 | D | 106 | 242 | 84 | 1 | 0 | 0 | 0 |
+| `reference` | 48 | motor | 356 | 783 | 18 | 0 | N/A | 0 | 0 |
+| `finite_slow` | 48 | A | 38 | 77 | 14 | 0 | 0 | 41 | 9 |
+| `finite_slow` | 48 | B | 143 | 334 | 40 | 0 | 3 | 26 | 8 |
+| `finite_slow` | 48 | C | 26 | 54 | 25 | 0 | 0 | 34 | 9 |
+| `finite_slow` | 48 | D | 136 | 319 | 102 | 4 | 7 | 27 | 9 |
+| `long_reservoir` | 48 | A | 36 | 72 | 13 | 0 | 2 | 161 | 7 |
+| `long_reservoir` | 48 | B | 144 | 333 | 39 | 1 | 10 | 94 | 13 |
+| `long_reservoir` | 48 | C | 19 | 38 | 19 | 0 | 0 | 162 | 9 |
+| `long_reservoir` | 48 | D | 152 | 361 | 112 | 4 | 21 | 99 | 14 |
+
+Presupuestos iguales (techo de 120 unidades y cuota de sumidero 60) a 48×48: `equal_budget_fast` (240 ticks, 4/tick) y `equal_budget_slow` (960 ticks, 1/tick) agotan las 120 unidades en las 5 semillas en ambos modos y escenarios; el sumidero solo retira 4–7 unidades porque el calor disponible en la zona derecha es limitado. La entrega igual no produce más enlaces en el horizonte lento: D pasa de 226 a 341 sitios enlazados y 78 → 111 firmas, mientras B se mantiene ~308–333 y A cae de 94 a 57 (los enlaces se reciclan), y C ~59 → 40. La captura de carga en grupos es mayor en D (32 → 33) y B (28 → 18) que en A/C (1–2 / 0–2), coherente con que A/C gastan carga al formar enlaces y B/D la conservan; no se interpreta como captura eficiente ni metabolismo.
+
+Persistencia, recambio y diversidad (mediana, `reference`/`long_reservoir` a 48×48): D tiene 84/112 firmas distintas frente a A 15/13, B 36/39 y C 24/19; el recambio de estado enlazado entre muestras es menor en B/D (785/349 y 756/484 cambios de sitio) que en A (1525/1251) y C (1134/910), y la fracción de sitios enlazados en la primera muestra que siguen enlazados al final (`persistence_x1000`) es 756–952‰ en B/D frente a 146–272‰ en A y 96–186‰ en C. En `bonded_supply` la carga en grupos sube a 21–26 en B/D y a 0–1 en A/C: permitir el suministro directo a estructuras aumenta la carga retenida dentro de ellas, por lo que ese control no debe confundirse con captura posterior mediada por materia libre. Los ciclos/bucles son raros (mediana 0; solo aparecen ramificaciones en B/D), y la mediana de `active_frames` es 12/12 en todos los modos: hay actividad continua de enlaces, no estabilidad pasiva. El crecimiento sostenido según la ventana post-formación se marca en 123/400 corridas del prototipo y el transitorio en 27/400, concentrado en B/D por acumulación progresiva de enlaces; no demuestra mantenimiento autónomo, crecimiento funcional ni replicación. Tiempo: el prototipo C ejecuta cientos de corridas en ~12 s en total; memoria estimada por corrida 24×24 ≈ 8 KiB y 48×48 ≈ 30 KiB (`memory_bytes` en el CSV).
+
+Fixtures diseñados (`proto17_fixtures.csv`, 12 corridas, A–D, tamaño 24, semilla 1): anillo → 1 grupo/8 sitios/8 aristas/1 ciclo; cadena → 1/5/4/0; rama → 1/4/3/1 ramificado; todos con 0 violaciones y sin formación/ruptura durante la corrida. Confirman que la medición distingue cierres, cadenas y ramificaciones; no son evidencia de ensamblaje espontáneo.
+
+Lectura honesta: B logra más sitios enlazados y persistencia porque la formación libera calor (un resultado mecánico trivial del potencial, no una capacidad funcional); C restringe los enlaces a afinidades compatibles por orientación, reduce agrupaciones y mantiene selectividad direccional; D combina la diversidad de configuraciones de C con la retención de carga de B, con menos enlaces que B pero más firmas que A/B/C y más carga dentro de grupos en horizontes largos y con suministro libre. Ninguna arquitectura muestra replicación, metabolismo autónomo, mantenimiento durante recambio, compartimentación ni ventaja adaptativa; **no se sustituye el motor** y las reglas B–D quedan como módulo experimental comparativo (`prototype17`) reutilizable para más horizontes y tamaños. Las 123 marcas de crecimiento sostenido deben leerse como acumulación local de enlaces en horizontes largos, no como crecimiento sostenido funcional.
+
+### Límites de la fase 17
+
+- El prototipo C es un modelo de rejilla cerrada con partículas inmóviles (las libres solo rotan su orientación), no el motor completo: no incluye transporte, difusión, reacciones libres, química D/carga interna, compartimentos ni copia estructural. La comparación con `life-sim` es externa y de contexto; sus tipos, densidades y contadores no son equivalentes.
+- Las partículas direccionales tienen 4 orientaciones y 4 brazos con valores 0/1/2; la afinidad es `min(a,b)` si ambos brazos existen y la diferencia es ≤1, y el estado direccional solo lo usan C/D. No hay átomos reales, instrucciones celulares ni genética.
+- El umbral de activación en B/D es una condición de disponibilidad de calor local, no una energía consumida; la energía de enlace se almacena como potencial negativo. La comparación de A (coste térmico del enlace) frente a B (liberación de calor) explica buena parte de la diferencia de número de enlaces y no debe leerse como superioridad funcional.
+- Los escenarios de presupuesto igual usan techo de 120 unidades; en el mundo lento las 120 unidades se agotan porque hay intentos suficientes, pero el momento de entrega y la ocupación de sitios libres difieren; los sumideros solo retiran 4–7 unidades por disponibilidad local de calor. Los resultados son descriptivos con 5 semillas y confirmación independiente de 5 semillas en 24/48; faltan tamaños mayores, horizontes más largos y condiciones de borde.
+- El indicador post-formación depende de la ventana (`steps // 4`); se publica junto a la línea base y no sustituye un criterio funcional de mantenimiento. Los fixtures son controles de medición, no experimentos de autoensamblaje.

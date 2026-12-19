@@ -229,7 +229,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert int(r["supply_rejected_zone"]) == 0
         assert (int(r["external_supply_units"]) + int(r["supply_rejected_zone"]) +
                 int(r["supply_rejected_full"]) +
-                int(r["supply_rejected_ineligible"]) == int(r["supply_attempts"]))
+                int(r["supply_rejected_ineligible"]) +
+                int(r.get("supply_rejected_bonded", 0)) == int(r["supply_attempts"]))
+    free_csv = root / "supply_free_only.csv"
+    run("--headless", "--width", 24, "--height", 24, "--density", 450, "--heat", 12,
+        "--seed", 4, "--spatial-energy", "--supply-targeted", "--supply-free-only",
+        "--reservoir", 80, "--supply-xfer", 4, "--supply-zone", "all",
+        "--steps", 40, "--check", "--csv", free_csv, "--every", 20,
+        "--save", root / "supply_free_only.life")
+    run("--headless", "--load", root / "supply_free_only.life", "--steps", 10,
+        "--check")
+    with free_csv.open(newline="") as f:
+        frows = list(csv.DictReader(f))
+    assert "supply_rejected_bonded" in frows[0]
+    for r in frows:
+        assert (int(r["external_supply_units"]) + int(r["supply_rejected_zone"]) +
+                int(r["supply_rejected_full"]) + int(r["supply_rejected_ineligible"]) +
+                int(r["supply_rejected_bonded"]) == int(r["supply_attempts"]))
     bond_acc_csv = root / "bond_accounting.csv"
     run("--headless", "--width", 24, "--height", 24, "--density", 400,
         "--heat", 12, "--seed", 4, "--steps", 60, "--check",

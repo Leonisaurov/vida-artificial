@@ -44,7 +44,7 @@ ENERGY_METRICS = (
     "interior_regions", "interior_sites", "largest_interior",
     "periodic_regions", "periodic_sites", "periodic_heat",
     "supply_attempts", "supply_rejected_zone", "supply_rejected_full",
-    "supply_rejected_ineligible", "struct_incorporations", "struct_releases",
+    "supply_rejected_ineligible", "supply_rejected_bonded", "struct_incorporations", "struct_releases",
     "struct_transmutes", "struct_events",
     "type_changes", "bond_changes", "engine_events_total",
 )
@@ -57,7 +57,7 @@ INTEGRATED_METRICS = (
     "periodic_sites", "largest_interior", "diffusion_events",
     "reservoir", "reservoir_inflow", "reservoir_supplied", "supply_events",
     "supply_attempts", "supply_rejected_zone", "supply_rejected_full",
-    "supply_rejected_ineligible", "struct_incorporations", "struct_releases",
+    "supply_rejected_ineligible", "supply_rejected_bonded", "struct_incorporations", "struct_releases",
     "struct_transmutes", "struct_events",
     "heat_sink_events", "heat_sink_units", "energy_out", "structural_copies",
     "rewire_events", "carry_events", "paid_moves", "paid_move_sites",
@@ -202,7 +202,8 @@ def check_energy(samples, label):
         attempts = (int(sample["external_supply_units"]) +
                     int(sample["supply_rejected_zone"]) +
                     int(sample["supply_rejected_full"]) +
-                    int(sample["supply_rejected_ineligible"]))
+                    int(sample["supply_rejected_ineligible"]) +
+                    int(sample.get("supply_rejected_bonded", 0)))
         if attempts != int(sample["supply_attempts"]):
             raise RuntimeError(f"supply attempt accounting failed: {label}")
 

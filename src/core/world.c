@@ -125,7 +125,7 @@ static bool config_ok(const LifeConfig *c) {
                                   LIFE_OPEN_ENERGY | LIFE_COMPARTMENTS |
                                   LIFE_SPATIAL_ENERGY | LIFE_STRUCT_CHEM |
                                   LIFE_SUPPLY_TARGETED | LIFE_BOND_PROPS |
-                                  LIFE_BOND_ACCOUNTING)) &&
+                                  LIFE_BOND_ACCOUNTING | LIFE_SUPPLY_FREE_ONLY)) &&
         (c->mode == LIFE_DISPERSED || c->mode == LIFE_CONTROL) &&
         (c->boundary == LIFE_PERIODIC || c->boundary == LIFE_CLOSED) &&
         (!!(c->phases & LIFE_OPEN_ENERGY) <= !!(c->phases & LIFE_EXTENDED)) &&
@@ -135,6 +135,7 @@ static bool config_ok(const LifeConfig *c) {
         (!!(c->phases & LIFE_BOND_PROPS) <= !!(c->phases & LIFE_EXTENDED)) &&
         (!!(c->phases & LIFE_BOND_ACCOUNTING) <=
          (!!(c->phases & LIFE_BOND_PROPS) && !!(c->phases & LIFE_STRUCT_CHEM))) &&
+        (!!(c->phases & LIFE_SUPPLY_FREE_ONLY) <= !!(c->phases & LIFE_OPEN_ENERGY)) &&
         (c->ext_mode <= LIFE_EXT_VARIABLE) &&
         (!(c->phases & LIFE_OPEN_ENERGY) ||
          (c->ext_period >= 1 && c->ext_period <= 1000000 &&
@@ -1091,6 +1092,7 @@ static void external_phase(LifeWorld *w) {
     uint32_t xfer = virtual_time_quota(c->ext_xfer, tick, sub);
     bool spatial = (c->phases & LIFE_SPATIAL_ENERGY) != 0;
     bool targeted = (c->phases & LIFE_SUPPLY_TARGETED) != 0;
+    bool free_only = (c->phases & LIFE_SUPPLY_FREE_ONLY) != 0;
     for (uint32_t k = 0; k < xfer && e->reservoir > 0; ++k) {
         ++w->counters.supply_attempts;
         size_t i = 0;
@@ -1138,6 +1140,10 @@ static void external_phase(LifeWorld *w) {
         LifeSite *s = &w->sites[i];
         if (!s->type || s->type == LIFE_R || s->type >= LIFE_TYPE_COUNT) {
             ++w->counters.supply_rejected_ineligible;
+            continue;
+        }
+        if (free_only && s->bonds) {
+            ++w->counters.supply_rejected_bonded;
             continue;
         }
         if (s->charge >= LIFE_CHARGE_MAX) {

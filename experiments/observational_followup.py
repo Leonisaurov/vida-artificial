@@ -87,7 +87,7 @@ CONDITIONS = {
 }
 
 
-def sustained_growth(series, initial):
+def sustained_growth_from_initial(series, initial):
     if series[-1] <= initial:
         return 0
     exceeded = False
@@ -97,6 +97,26 @@ def sustained_growth(series, initial):
         elif exceeded and value <= initial:
             return 0
     return int(exceeded)
+
+
+def post_formation_growth(series, warmup_index):
+    """Post-formation sustained/transient growth using the formation peak."""
+    if not series:
+        return 0, 0, 0, 0
+    w = max(1, min(warmup_index, len(series) - 1))
+    baseline = max(series[:w + 1])
+    post = series[w:]
+    exceeded = False
+    sustained = True
+    for value in post:
+        if value > baseline:
+            exceeded = True
+        elif exceeded:
+            sustained = False
+            break
+    sustained_ok = int(exceeded and sustained and post[-1] > baseline)
+    transient_ok = int(max(post) > baseline and post[-1] <= baseline)
+    return sustained_ok, transient_ok, baseline, w
 
 
 def analyze_frames(paths, seeded, label):
@@ -360,11 +380,20 @@ def main():
                 first, last = samples[0], samples[-1]
                 bonded_series = [int(s["bonded_sites"]) for s in samples]
                 largest_series = [int(s["largest"]) for s in samples]
+                ticks = [int(s["tick"]) for s in samples]
                 initial_bonded = bonded_series[0]
                 initial_largest = largest_series[0]
                 max_bonded = max(bonded_series)
                 final_bonded = bonded_series[-1]
                 final_largest = largest_series[-1]
+                warmup_tick = args.steps // 4
+                warmup_index = next(
+                    (k for k, t in enumerate(ticks) if t >= warmup_tick),
+                    len(ticks) - 1)
+                sb, tb, baseline_bonded, widx = post_formation_growth(
+                    bonded_series, warmup_index)
+                sl, tl, baseline_largest, _ = post_formation_growth(
+                    largest_series, warmup_index)
                 if frame_summary["final_groups_frame"] != int(last["groups"]):
                     raise RuntimeError(
                         f"snapshot/CSV groups mismatch: {label}: "
@@ -402,16 +431,16 @@ def main():
                     "initial_largest": initial_largest,
                     "final_largest": final_largest,
                     "max_largest": max(largest_series),
-                    "sustained_bonded_growth": sustained_growth(
-                        bonded_series, initial_bonded),
-                    "transient_bonded_growth": int(
-                        max_bonded > initial_bonded and
-                        final_bonded <= initial_bonded),
-                    "sustained_largest_growth": sustained_growth(
-                        largest_series, initial_largest),
-                    "transient_largest_growth": int(
-                        max(largest_series) > initial_largest and
-                        final_largest <= initial_largest),
+                    "growth_warmup_tick": ticks[widx],
+                    "growth_baseline_bonded": baseline_bonded,
+                    "growth_baseline_largest": baseline_largest,
+                    "sustained_bonded_growth": sb,
+                    "transient_bonded_growth": tb,
+                    "sustained_largest_growth": sl,
+                    "transient_largest_growth": tl,
+                    "sustained_bonded_growth_from_initial":
+                        sustained_growth_from_initial(
+                            bonded_series, initial_bonded),
                     "min_bonded_after_disturb": (
                         min_bonded_after if disturbed else initial_bonded),
                     "recovery_after_disturb": int(
@@ -522,6 +551,7 @@ def main():
         flags = (
             "sustained_bonded_growth", "transient_bonded_growth",
             "sustained_largest_growth", "transient_largest_growth",
+            "sustained_bonded_growth_from_initial",
             "passive_stable_observed", "degraded_observed",
             "fragmentation_observed", "material_turnover_observed",
             "recovery_after_disturb",

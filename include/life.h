@@ -65,7 +65,11 @@ enum { LIFE_TRANSPORT = 1, LIFE_DIFFUSION = 2, LIFE_REACTIONS = 4,
           bond energy is booked exactly against local heat instead of
           rejecting the transformation whenever bond energy would differ.
           Requires LIFE_BOND_PROPS and LIFE_STRUCT_CHEM. */
-       LIFE_BOND_ACCOUNTING = 32768 };
+       LIFE_BOND_ACCOUNTING = 32768,
+       /* Optional supply control (phase 17): external usable energy may only
+          be delivered to free (unbonded) chemical sites, never directly to
+          sites already in a bonded group. Requires LIFE_OPEN_ENERGY. */
+       LIFE_SUPPLY_FREE_ONLY = 65536 };
 enum { LIFE_EXT_FINITE = 0, LIFE_EXT_CONSTANT = 1, LIFE_EXT_VARIABLE = 2 };
 /* Spatial zones for experimental energy availability and accounted heat sinks. */
 enum { LIFE_ZONE_ALL = 0, LIFE_ZONE_LEFT = 1, LIFE_ZONE_RIGHT = 2,
@@ -189,7 +193,7 @@ typedef struct {
     uint64_t heat_sink_units; /* heat removed by accounted spatial sinks */
     /* Supply selection accounting: raw attempts and rejected reasons. */
     uint64_t supply_attempts, supply_rejected_zone, supply_rejected_full;
-    uint64_t supply_rejected_ineligible;
+    uint64_t supply_rejected_ineligible, supply_rejected_bonded;
     /* Structural chemistry accepted operations. */
     uint64_t struct_incorporations, struct_releases, struct_transmutes;
     /* Bond-property phase accepted operations. */

@@ -37,6 +37,7 @@ static void usage(FILE *f) {
           "  --supply-xfer N       intentos de transferencia por unidad virtual (por defecto 1)\n"
           "  --spatial-energy      suministro restringido a una zona y sumidero térmico contable\n"
           "  --supply-targeted     suministro muestreado dentro de la zona (requiere --spatial-energy)\n"
+          "  --supply-free-only    suministra solo a materia libre (sin enlaces)\n"
           "  --structural-chem     química estructural en sitios enlazados (implica --extended)\n"
           "  --bond-props          enlaces dependientes de componentes: compatibilidad,\n"
           "                        estabilidad local, coste y reparto de carga (implica --extended)\n"
@@ -71,7 +72,7 @@ static bool number(const char *s, uint64_t max, uint64_t *out) {
     *out=(uint64_t)v; return true;
 }
 static void csv_header(FILE *f) {
-    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites,ring_groups,tree_groups,branched_groups,max_degree,diverse_signatures,groups_size2,groups_size3,groups_size4,groups_size5,groups_size6_10,groups_size11_20,groups_size21_50,groups_size51plus,type_changes,bond_changes,charge_reverse,charge_structural,charge_to_internal,heat_to_internal,internal_to_charge,internal_to_heat,charge_to_heat,heat_to_bonds,charge_to_bonds,bond_to_heat,heat_to_structure,charge_to_structure,rewire_events,carry_events,carried_charge_units,engine_events_total,usable_chemical,boundary_edges,reservoir,reservoir_initial,reservoir_inflow,reservoir_supplied,external_inflow_units,external_supply_units,supply_events,heat_max,diffusion_events,wall_blocked_edges,permeable_boundary_edges,interior_regions,exterior_regions,interior_sites,exterior_sites,interior_heat,exterior_heat,largest_interior,heat_sink_events,heat_sink_units,periodic_regions,periodic_sites,periodic_heat,supply_attempts,supply_rejected_zone,supply_rejected_full,supply_rejected_ineligible,struct_incorporations,struct_releases,struct_transmutes,struct_events,bond_energy,bond_prop_formations,bond_prop_breaks,energy_shares\n",f);
+    fputs("tick,mass,composition_a,composition_b,energy,heat,bonds,replicators,groups,largest,bonded_sites,births,mutations,deaths,energy_in,energy_out,hash,exposure_0,offspring_0,exposure_1,offspring_1,exposure_2,offspring_2,exposure_3,offspring_3,structural_copies,d_sites,charge,cycles,branched,branch_events,charge_events,discharge_events,relax_events,charge_bonds,paid_moves,paid_move_sites,ring_groups,tree_groups,branched_groups,max_degree,diverse_signatures,groups_size2,groups_size3,groups_size4,groups_size5,groups_size6_10,groups_size11_20,groups_size21_50,groups_size51plus,type_changes,bond_changes,charge_reverse,charge_structural,charge_to_internal,heat_to_internal,internal_to_charge,internal_to_heat,charge_to_heat,heat_to_bonds,charge_to_bonds,bond_to_heat,heat_to_structure,charge_to_structure,rewire_events,carry_events,carried_charge_units,engine_events_total,usable_chemical,boundary_edges,reservoir,reservoir_initial,reservoir_inflow,reservoir_supplied,external_inflow_units,external_supply_units,supply_events,heat_max,diffusion_events,wall_blocked_edges,permeable_boundary_edges,interior_regions,exterior_regions,interior_sites,exterior_sites,interior_heat,exterior_heat,largest_interior,heat_sink_events,heat_sink_units,periodic_regions,periodic_sites,periodic_heat,supply_attempts,supply_rejected_zone,supply_rejected_full,supply_rejected_ineligible,struct_incorporations,struct_releases,struct_transmutes,struct_events,bond_energy,bond_prop_formations,bond_prop_breaks,energy_shares,supply_rejected_bonded\n",f);
 }
 static uint64_t usable_chemical(const LifeWorld *w) {
     uint64_t sum = 0;
@@ -165,9 +166,9 @@ static bool sample(FILE *f, LifeWorld *w, uint8_t *prev_type, uint8_t *prev_bond
                 c.struct_releases, c.struct_transmutes,
                 c.events[LIFE_EVENT_INCORPORATE] + c.events[LIFE_EVENT_RELEASE] +
                 c.events[LIFE_EVENT_TRANSMUTE]) < 0) return false;
-    if (fprintf(f,",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
+    if (fprintf(f,",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
                 t.bond_energy, c.bond_props_formations, c.bond_props_breaks,
-                c.energy_shares) < 0) return false;
+                c.energy_shares, c.supply_rejected_bonded) < 0) return false;
     return fputc('\n',f)!=EOF;
 }
 static bool snapshot(const char *dir, const LifeWorld *w) {
@@ -411,6 +412,10 @@ int main(int argc, char **argv) {
         if (!strcmp(a,"--supply-targeted")) {
             c.phases |= LIFE_EXTENDED | LIFE_OPEN_ENERGY | LIFE_SPATIAL_ENERGY |
                         LIFE_SUPPLY_TARGETED;
+            open_energy=true; config_changed=true; continue;
+        }
+        if (!strcmp(a,"--supply-free-only")) {
+            c.phases |= LIFE_EXTENDED | LIFE_OPEN_ENERGY | LIFE_SUPPLY_FREE_ONLY;
             open_energy=true; config_changed=true; continue;
         }
         if (!strcmp(a,"--structural-chem")) {

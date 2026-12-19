@@ -16,11 +16,13 @@ UILIBS += $(shell pkg-config --libs sdl3-ttf)
 endif
 endif
 .PHONY: all test sanitize clean
-all: $(BUILD)/life-sim $(BUILD)/life-tests $(BUILD)/view-tests $(BUILD)/camera-tests
+all: $(BUILD)/life-sim $(BUILD)/life-tests $(BUILD)/view-tests $(BUILD)/camera-tests $(BUILD)/proto17
 $(BUILD):
 	mkdir -p $@
 $(BUILD)/life-sim: $(CORE) src/cli/main.c $(UI) include/life.h include/life_track.h include/life_view.h include/life_scenario.h include/life_camera.h src/core/internal.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(UIFLAGS) $(CORE) src/cli/main.c $(UI) $(LDFLAGS) $(UILIBS) -lm -o $@
+$(BUILD)/proto17: experiments/proto17/proto17.c | $(BUILD)
+	$(CC) $(CFLAGS) $< -o $@
 $(BUILD)/life-tests: $(CORE) tests/test_life.c include/life.h include/life_track.h include/life_view.h include/life_scenario.h include/life_camera.h src/core/internal.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CORE) tests/test_life.c $(LDFLAGS) -lm -o $@
 $(BUILD)/view-tests: $(CORE) tests/test_view.c include/life_view.h include/life.h include/life_camera.h | $(BUILD)

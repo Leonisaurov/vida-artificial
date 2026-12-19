@@ -43,6 +43,10 @@ if(LIFE_GRAPHICS)
   endif()
 endif()
 enable_testing()
+add_executable(prototype17 experiments/proto17/proto17.c)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(prototype17 PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 add_executable(life-tests tests/test_life.c)
 target_link_libraries(life-tests PRIVATE life)
 add_test(NAME life-tests COMMAND life-tests)
@@ -64,6 +68,9 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME cli-integration COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.py $<TARGET_FILE:life-sim>)
+  add_test(NAME prototype17-check COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_proto17.py
+    $<TARGET_FILE:prototype17>)
   add_test(NAME accessibility COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_accessibility.py
     ${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/ui.c)

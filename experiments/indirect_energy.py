@@ -16,6 +16,11 @@ in where supply is allowed and whether usable charge travels with free matter:
   moving matter.
 * ``mediated_left``: supply only in the left half, ``--carried`` lets free
   matter transport charge away from the supply zone.
+* ``free_only_all`` and ``free_only_left``: phase-17 ``--supply-free-only``
+  control that can deliver charge only to unbonded chemical sites, never
+  directly into an existing bonded group.  Charge delivered to free matter is
+  then observed inside bonded groups only after matter later bonds; supply
+  rejections on bonded sites are counted and checked.
 
 Every condition that has a non-zero budget must exhaust the same 200 units.
 For each sampled saved frame we verify exact mass and element (A/B atoms)
@@ -58,6 +63,10 @@ CONDITIONS = {
     "distant_left": BASE + ["--reservoir", str(BUDGET), "--supply-zone", "left"],
     "mediated_left": BASE + ["--reservoir", str(BUDGET), "--supply-zone", "left",
                              "--carried"],
+    "free_only_all": BASE + ["--reservoir", str(BUDGET), "--supply-zone", "all",
+                             "--carried", "--supply-free-only"],
+    "free_only_left": BASE + ["--reservoir", str(BUDGET), "--supply-zone", "left",
+                              "--carried", "--supply-free-only"],
 }
 
 RUN_METRICS = (
@@ -67,13 +76,17 @@ RUN_METRICS = (
     "heat_sink_units", "charge_total_final", "charge_in_bonded_groups_final",
     "random_group_charge_median_final", "random_excess_final",
     "mean_charge_in_groups", "mean_random_group_charge",
-    "mean_group_charge_excess", "charge_left_final", "charge_right_final",
+    "mean_group_charge_excess", "frames_with_bonded_charge",
+    "max_charge_in_bonded_groups", "mean_charge_in_bonded_groups",
+    "charge_left_final", "charge_right_final",
     "charge_right_initial", "charge_shift_right", "charge_right_density_final",
     "groups_final", "bonds_final", "bonded_sites_final", "largest_final",
     "diverse_signatures_final", "diffusion_events", "carry_events",
     "carried_charge_units", "energy_shares", "rewire_events",
     "struct_incorporations", "struct_releases", "struct_transmutes",
     "struct_events", "type_changes", "bond_changes", "engine_events_total",
+    "supply_rejected_bonded", "charge_structural", "charge_to_internal",
+    "bond_prop_formations", "bond_prop_breaks",
     "replicators", "births", "hash",
 )
 
@@ -139,6 +152,9 @@ def summarize_frames(frame_paths, seed, repeats):
         "mean_random_group_charge": round(statistics.mean(random_medians), 4),
         "mean_group_charge_excess": round(
             statistics.mean(observed) - statistics.mean(random_medians), 4),
+        "frames_with_bonded_charge": sum(1 for v in observed if v > 0),
+        "max_charge_in_bonded_groups": max(observed) if observed else 0,
+        "mean_charge_in_bonded_groups": round(statistics.mean(observed), 4),
         "charge_left_final": zone["left_charge"],
         "charge_right_final": zone["right_charge"],
         "charge_right_initial": initial_zone["right_charge"],
@@ -197,6 +213,11 @@ def main():
                         raise RuntimeError(f"unexpected R/births: {label}")
                     if int(sample["heat_to_internal"]) != 0:
                         raise RuntimeError(f"heat->internal conversion active: {label}")
+                if "free_only" in name:
+                    if int(last.get("supply_rejected_bonded", 0)) <= 0:
+                        raise RuntimeError(
+                            "free-only condition never rejected a bonded site: "
+                            + label)
                 if name != "no_supply":
                     if int(first["reservoir"]) != BUDGET:
                         raise RuntimeError(f"unequal initial budget: {label}")
@@ -257,6 +278,12 @@ def main():
                     "struct_events": int(last["struct_events"]),
                     "type_changes": int(last["type_changes"]),
                     "bond_changes": int(last["bond_changes"]),
+                    "supply_rejected_bonded": int(
+                        last.get("supply_rejected_bonded", 0)),
+                    "charge_structural": int(last["charge_structural"]),
+                    "charge_to_internal": int(last["charge_to_internal"]),
+                    "bond_prop_formations": int(last["bond_prop_formations"]),
+                    "bond_prop_breaks": int(last["bond_prop_breaks"]),
                     "engine_events_total": int(last["engine_events_total"]),
                     "replicators": int(last["replicators"]),
                     "births": int(last["births"]),

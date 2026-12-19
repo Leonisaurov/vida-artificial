@@ -69,6 +69,15 @@ MIN_RATE = 5
 # (bond weight, capped charge gradient) -> sharing probability %.
 SHARE_TABLE = {(1, 1): 60, (1, 2): 80, (2, 2): 55, (2, 3): 75}
 SHARE_DEFAULT = 50
+# Dynamic bond formation/breakage rates (percent).  Formation consumes heat
+# (or charge when heat is insufficient) equal to the bond weight; breakage
+# returns the same weight to local heat, so total energy is exact.
+BOND_FORM_TABLE = {
+    (1, "low"): 45, (1, "mid"): 35, (1, "high"): 22,
+    (2, "low"): 60, (2, "mid"): 48, (2, "high"): 32,
+}
+BOND_FORM_DEFAULT = 28
+BOND_BREAK_RATE = {1: 8, 2: 4}
 
 
 class ProbabilisticGrid(base.Grid):
@@ -80,6 +89,14 @@ class ProbabilisticGrid(base.Grid):
             "rejected_context_prob": 0,
             "share_opportunities": 0,
             "share_context_rejected": 0,
+            "bond_form": 0,
+            "bond_break": 0,
+            "bond_form_heat": 0,
+            "bond_form_charge": 0,
+            "bond_form_context_rejected": 0,
+            "bond_form_rejected_heat": 0,
+            "bond_form_rejected_incompatible": 0,
+            "bond_break_rejected": 0,
         })
 
     def accept_probability(self, op, x, y, free_xy):
@@ -214,15 +231,95 @@ class ProbabilisticGrid(base.Grid):
             self.counts["transmute"] += 1
             return
 
+    def coord_class(self, x, y):
+        degree = self.degree(x, y)
+        return "low" if degree <= 1 else "mid" if degree == 2 else "high"
+
+    def attempt_bond_form(self, x, y):
+        """Form a bond between two adjacent free compatible particles.
+
+        The bond weight is paid exactly from the first endpoint's heat, or
+        from its usable charge if heat is insufficient.  Compatibility,
+        valence and context probability are checked locally.
+        """
+        dx, dy, outbit, inbit = self.rng.choice(DIRS)
+        nx, ny = self.neighbor(x, y, (dx, dy))
+        ta, tb = self.types[y][x], self.types[ny][nx]
+        if not ta or not tb or ta > D or tb > D:
+            return
+        if self.bonds[y][x] or self.bonds[ny][nx]:
+            return
+        if self.degree(x, y) >= VALENCE[ta] or self.degree(nx, ny) >= VALENCE[tb]:
+            self.counts["bond_form_rejected_incompatible"] += 1
+            return
+        w = base.bond_weight(ta, tb, self.variant)
+        if not w:
+            self.counts["bond_form_rejected_incompatible"] += 1
+            return
+        # Local degree context: higher coordination lowers formation chance.
+        class_xy = self.coord_class(x, y)
+        class_n = self.coord_class(nx, ny)
+        worst = max((class_xy, class_n),
+                    key=lambda c: {"low": 0, "mid": 1, "high": 2}[c])
+        rate = BOND_FORM_TABLE.get((w, worst), BOND_FORM_DEFAULT)
+        if self.rng.randrange(100) >= rate:
+            self.counts["bond_form_context_rejected"] += 1
+            return
+        pay_heat = self.heat[y][x] >= w
+        pay_charge = not pay_heat and self.charge[y][x] >= w
+        if not pay_heat and not pay_charge:
+            self.counts["bond_form_rejected_heat"] += 1
+            return
+        if pay_heat:
+            self.heat[y][x] -= w
+            self.counts["bond_form_heat"] += 1
+        else:
+            self.charge[y][x] -= w
+            self.counts["bond_form_charge"] += 1
+        self.bonds[y][x] |= outbit
+        self.bonds[ny][nx] |= inbit
+        self.counts["bond_form"] += 1
+
+    def attempt_bond_break(self, x, y):
+        """Break one existing bond of a particle, returning its weight to heat."""
+        bonded_dirs = [d for d in DIRS if self.bonds[y][x] & d[2]]
+        if not bonded_dirs:
+            return
+        dx, dy, outbit, inbit = self.rng.choice(bonded_dirs)
+        nx, ny = self.neighbor(x, y, (dx, dy))
+        ta, tb = self.types[y][x], self.types[ny][nx]
+        w = base.bond_weight(ta, tb, self.variant)
+        if not w:
+            self.counts["bond_break_rejected"] += 1
+            return
+        if self.rng.randrange(100) >= BOND_BREAK_RATE.get(w, 4):
+            return
+        # Canonical receiver: lexicographically smaller (y, x).
+        rx, ry = ((x, y) if (y, x) <= (ny, nx) else (nx, ny))
+        if self.heat[ry][rx] + w > MAX_HEAT:
+            self.counts["bond_break_rejected"] += 1
+            return
+        self.bonds[y][x] &= ~outbit
+        self.bonds[ny][nx] &= ~inbit
+        self.heat[ry][rx] += w
+        self.counts["bond_break"] += 1
+
     def run(self, steps):
         cells = [(x, y) for y in range(self.h) for x in range(self.w)]
         for _ in range(steps):
             self.rng.shuffle(cells)
             for x, y in cells:
-                if not self.bonds[y][x] or self.types[y][x] not in (A, B, C, D):
+                t = self.types[y][x]
+                if not t or t > D:
                     continue
-                if self.rng.randrange(8) == 0:
-                    self.attempt_at(x, y)
+                if self.bonds[y][x]:
+                    if self.rng.randrange(16) == 0:
+                        self.attempt_bond_break(x, y)
+                    if self.rng.randrange(8) == 0:
+                        self.attempt_at(x, y)
+                else:
+                    if self.rng.randrange(4) == 0:
+                        self.attempt_bond_form(x, y)
             self.share()
             self.max_bonded_mass = max(self.max_bonded_mass,
                                        self.bonded_mass())
@@ -366,6 +463,8 @@ def main():
               f"inc={s['incorporate_median']:5.1f} "
               f"rel={s['release_median']:5.1f} tr={s['transmute_median']:6.1f} "
               f"shares={s['shares_median']:6.1f} "
+              f"bform={s.get('bond_form_median', 0):5.1f} "
+              f"bbreak={s.get('bond_break_median', 0):4.1f} "
               f"ctx_rej={s.get('rejected_context_prob_sum', 0)} "
               f"groups={s['final_groups_median']:5.1f} "
               f"cycles={s['final_cycles_median']:4.1f} "

@@ -210,7 +210,7 @@ def parse_profile(stdout):
     return values
 
 
-def sustained_growth(series, initial):
+def sustained_growth_from_initial(series, initial):
     if series[-1] <= initial:
         return 0
     exceeded = False
@@ -220,6 +220,32 @@ def sustained_growth(series, initial):
         elif exceeded and value <= initial:
             return 0
     return int(exceeded)
+
+
+def post_formation_growth(series, warmup_index):
+    """Growth after an initial formation window.
+
+    The formation window covers the first ``warmup_index + 1`` samples; its
+    peak is the conservative baseline.  Sustained growth requires the final
+    value to exceed that baseline and never fall back to it after exceeding
+    it.  This avoids the tick-0 artefact where any later bond counts as growth.
+    """
+    if not series:
+        return 0, 0, 0, 0
+    w = max(1, min(warmup_index, len(series) - 1))
+    baseline = max(series[:w + 1])
+    post = series[w:]
+    exceeded = False
+    sustained = True
+    for value in post:
+        if value > baseline:
+            exceeded = True
+        elif exceeded:
+            sustained = False
+            break
+    sustained_ok = int(exceeded and sustained and post[-1] > baseline)
+    transient_ok = int(max(post) > baseline and post[-1] <= baseline)
+    return sustained_ok, transient_ok, baseline, w
 
 
 def summarize_run(phase, name, spec, seed, size, steps, samples, stdout,
@@ -239,12 +265,20 @@ def summarize_run(phase, name, spec, seed, size, steps, samples, stdout,
     tokens = parse_tokens(stdout)
     bonded_series = [int(s["bonded_sites"]) for s in samples]
     largest_series = [int(s["largest"]) for s in samples]
+    ticks = [int(s["tick"]) for s in samples]
     initial_bonded = bonded_series[0]
     initial_largest = largest_series[0]
     max_bonded = max(bonded_series)
     max_largest = max(largest_series)
     final_bonded = bonded_series[-1]
     final_largest = largest_series[-1]
+    warmup_tick = steps // 4
+    warmup_index = next((k for k, t in enumerate(ticks) if t >= warmup_tick),
+                        len(ticks) - 1)
+    sb, tb, baseline_bonded, widx = post_formation_growth(
+        bonded_series, warmup_index)
+    sl, tl, baseline_largest, _ = post_formation_growth(
+        largest_series, warmup_index)
     row = {
         "phase": phase, "condition": name, "seed": seed, "size": size,
         "steps": steps, "wall_seconds": round(wall_seconds, 6),
@@ -267,13 +301,15 @@ def summarize_run(phase, name, spec, seed, size, steps, samples, stdout,
         "initial_largest": initial_largest,
         "final_largest": final_largest,
         "max_largest": max_largest,
-        "sustained_bonded_growth": sustained_growth(bonded_series, initial_bonded),
-        "transient_bonded_growth": int(
-            max_bonded > initial_bonded and final_bonded <= initial_bonded),
-        "sustained_largest_growth": sustained_growth(largest_series,
-                                                      initial_largest),
-        "transient_largest_growth": int(
-            max_largest > initial_largest and final_largest <= initial_largest),
+        "growth_warmup_tick": ticks[widx],
+        "growth_baseline_bonded": baseline_bonded,
+        "growth_baseline_largest": baseline_largest,
+        "sustained_bonded_growth": sb,
+        "transient_bonded_growth": tb,
+        "sustained_largest_growth": sl,
+        "transient_largest_growth": tl,
+        "sustained_bonded_growth_from_initial": sustained_growth_from_initial(
+            bonded_series, initial_bonded),
         "has_structural_activity": int(
             int(last["struct_events"]) > 0 or
             int(last["rewire_events"]) > 0 or
