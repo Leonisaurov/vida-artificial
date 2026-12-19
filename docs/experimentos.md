@@ -787,3 +787,83 @@ Lectura honesta: B logra más sitios enlazados y persistencia porque la formaci�
 - El umbral de activación en B/D es una condición de disponibilidad de calor local, no una energía consumida; la energía de enlace se almacena como potencial negativo. La comparación de A (coste térmico del enlace) frente a B (liberación de calor) explica buena parte de la diferencia de número de enlaces y no debe leerse como superioridad funcional.
 - Los escenarios de presupuesto igual usan techo de 120 unidades; en el mundo lento las 120 unidades se agotan porque hay intentos suficientes, pero el momento de entrega y la ocupación de sitios libres difieren; los sumideros solo retiran 4–7 unidades por disponibilidad local de calor. Los resultados son descriptivos con 5 semillas y confirmación independiente de 5 semillas en 24/48; faltan tamaños mayores, horizontes más largos y condiciones de borde.
 - El indicador post-formación depende de la ventana (`steps // 4`); se publica junto a la línea base y no sustituye un criterio funcional de mantenimiento. Los fixtures son controles de medición, no experimentos de autoensamblaje.
+
+## Fase 18: segundo motor dinámico y comparación funcional
+
+### Auditoría del prototipo y correcciones incorporadas
+
+- **Propiedades separadas:** el segundo motor expone banderas independientes `arms`, `affinity`, `arm_valence` y `potential`; los modos A–D son combinaciones nominales. El CLI permite aislar cada propiedad (`--no-arms`, `--no-affinity`, `--legacy-valence`, `--potential/--no-potential`). Resultado: en 36×36 y 5 semillas, `closed_D_no_arms` reproduce `closed_B` (83 grupos, 182 sitios enlazados, 16 firmas), de modo que los brazos direccionales explican la mayor diferencia. Quitar afinidad reduce los sitios enlazados de D (109→85 en cerrado; 107→95 con flujo) y las firmas (35→31; 36→34); usar valencia heredada cambia poco (109→114; 107→119). C sin afinidad pasa de 83→87 enlazados en cerrado y 74→83 con flujo. En estos horizontes la afinidad y la valencia tienen efectos modestos; el potencial y los brazos dominan.
+- **Retención frente a utilización:** con flujo (36×36, 900 pasos, reservorio 240), A gasta 65 unidades de carga en enlaces y C 66 (de ~75–87 suministradas), mientras B gasta 0 en enlaces (2 en química, 16 en movimiento) y D 0 en enlaces (0 en química, 12 en movimiento). La carga en grupos es 21 (B) y 16 (D) frente a 1 (A) y 0 (C); la retención por unidad suministrada es 0,208 para D (y 0,208 gastada), frente a 0,859 gastada en C. Es decir, B/D retienen más energía en grupos porque no la gastan al formar enlaces: **retención pasiva no equivale a captación/uso**. La suma de carga retenida en grupos y gastada es menor en D que en C, y no se observa utilización funcional de esa carga más allá de movimiento de grupos y química.
+- **Firmas comparables:** `alt_canonical_sig` normaliza traslación y las 4 rotaciones discretas (coordenadas, bits de enlace y orientación relativa), ordena las celdas y toma el hash mínimo. Las pruebas unitarias verifican que cadenas traducidas y rotadas comparten firma y que cambiar la composición la cambia. Esto sustituye a las firmas dependientes del recorrido del prototipo.
+- **Ruptura inequívoca:** en B/D el receptor canónico necesita `peso + barrera` de calor a la vez y consume exactamente `peso`; la barrera es disponibilidad. En A/C se exige la barrera y se devuelve `peso`. `tests/test_alt.c` cubre ambos casos, el rechazo por barrera insuficiente y la conservación.
+- **Auditoría estructural:** cada paso comprueba energía exacta, identidad de carga (incluida la carga gastada y la retirada por perturbación), estados vacíos limpios, orientación 0–3, carga ≤15, grados ≤ valencia, simetría de enlaces y compatibilidad de cada enlace. `alt_audit` se ejecuta en todas las corridas de los experimentos (`audit_ok=1` en 185/185 corridas del segundo motor).
+- **Memoria:** `AltSite` son 8 bytes; para 64×64 el estado es ≈33 KiB y el espacio de trabajo ≈152 KiB (vistos, cola, ids, dos bitmaps de persistencia, buffer canónico de 5·n enteros y 4096 hashes), medido con `alt_memory_bytes`/`workspace_bytes` en el CSV. En la matriz funcional de 36×36 la memoria total medida es ~60 KiB. El buffer de grupo y el resto de espacios se preasignan y reutilizan.
+
+### Arquitectura y mecanismos
+
+El segundo motor vive en `include/alt.h` y `src/alt/`: `alt_energy.c` (tablas, potencial, valencias, brazos, auditoría), `alt.c` (estado, ciclo, RNG, perturbación, hash), `alt_rules.c` (enlaces, rotación, química local con reversión exacta), `alt_transport.c` (movimiento libre, traslación de grupos pagada, difusión térmica, compartición de carga, suministro/sumidero), `alt_metrics.c` (medición, firmas canónicas, muestreo, persistencia, memoria), `alt_save.c` (formato `ALT18`). `alt-sim` es la CLI headless y `alt-ui` la vista SDL3. El motor original no cambia.
+
+Movimiento: partículas libres a huecos conservando tipo/orientación/carga/calor; rotación discreta de libres; traslación rígida de grupos enlazados con coste de 1 carga por sitio convertido en calor y rechazo completo ante colisión o falta de carga. Térmica: difusión local entre vecinos ocupados y compartición de 1 unidad de carga por enlace hacia el extremo con menos carga. Química: incorporación (A/B enlazado + libre complementario → C enlazado), liberación (C enlazado + hueco → A enlazado + B libre) e isomerización (C↔D con vecino libre C); cada transformación conserva masa/composición abstracta (`atom_a`, `atom_b`), respeta valencia/simetría/compatibilidad y contabiliza exactamente la diferencia de interna, enlace y carga (revierte si falta energía). Suministro solo a materia libre por defecto y sumidero contable.
+
+### Diseño experimental
+
+`experiments/alt_universe.py` ejecuta `alt-sim` y `life-sim`:
+
+- **Aislamiento** (`isolate`): C/D con y sin afinidad, con y sin valencia de brazos, D sin brazos, sin química o sin transporte, en cerrado y con flujo.
+- **Estabilidad pasiva** (`closed_*`, 500 pasos, sin reservorio ni sumidero): permite crecimiento pasivo de enlaces, química y movimiento, pero sin flujo externo.
+- **Flujo** (`flow_*`, 900 pasos, reservorio 240, suministro 1/3 ticks, sumidero 1/6 ticks): captación, retención, gasto y transferencia; incluye `--allow-bonded-supply` como control (permite suministrar a sitios enlazados), y variantes sin movimiento de grupo, sin química, sin térmica o sin transporte.
+- **Recuperación** (`flow_D_disturb`): perturbación en tick 450 que retira 80 intentos de materia (5–6 sitios efectivos), rompe enlaces simétricamente y contabiliza energía y carga retiradas; se compara el estado inmediatamente posterior con el final (ratio de sitios enlazados).
+- **Configuración equivalente con y sin flujo:** `closed_long_D` (900 pasos, sin flujo) frente a `flow_D_equiv` (900 pasos, con flujo).
+- **Motor original:** `orig_closed_legacy`, `orig_closed_bondprops` y `orig_open_bond_accounting` (36×36, presupuesto/contabilidad comparables) como referencia externa; sus contadores no son idénticos a los del segundo motor y no se mezclan en sus medianas.
+
+### Resultados (semillas 1–5; 150 corridas principales, 30 grupos; confirmación independiente 21–25, 35 corridas)
+
+Auditoría exacta `audit_ok=1` en las 185 corridas del segundo motor (150 principales: 135 alt + 15 original; 35 de confirmación, todas alt). Mediana de 5 semillas, 36×36, densidad 350:
+
+| Condición | Grupos | Enlaz. | Firmas | Carga | Carga en grupos | Sumin. | Gasto enlaces/quím./mov. | Movim. libre | Grupos mov. | Química I/R/X |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `closed_A` | 60 | 134 | 17 | 0 | 0 | 0 | 0/0/0 | 15691 | 0 | 208/259/80 |
+| `closed_B` | 83 | 182 | 16 | 0 | 0 | 0 | 0/0/0 | 13801 | 0 | 297/332/58 |
+| `closed_C` | 36 | 83 | 30 | 0 | 0 | 0 | 0/0/0 | 17668 | 0 | 96/108/70 |
+| `closed_D` | 47 | 109 | 35 | 0 | 0 | 0 | 0/0/0 | 16904 | 0 | 151/168/100 |
+| `closed_D_no_arms` | 83 | 182 | 16 | 0 | 0 | 0 | 0/0/0 | 13801 | 0 | 297/332/58 |
+| `closed_D_no_affinity` | 38 | 85 | 31 | 0 | 0 | 0 | 0/0/0 | 17630 | 0 | 105/120/101 |
+| `closed_D_legacy_valence` | 52 | 114 | 32 | 0 | 0 | 0 | 0/0/0 | 16839 | 0 | 131/153/93 |
+| `closed_D_no_chem` | 41 | 96 | 34 | 0 | 0 | 0 | 0/0/0 | 17262 | 0 | 0/0/0 |
+| `closed_D_no_transport` | 51 | 120 | 36 | 0 | 0 | 0 | 0/0/0 | 0 | 0 | 159/161/79 |
+| `flow_A` | 62 | 141 | 16 | 8 | 1 | 75 | 65/1/0 | 28426 | 0 | 396/451/103 |
+| `flow_B` | 103 | 225 | 18 | 48 | 21 | 68 | 0/2/16 | 24323 | 8 | 603/633/89 |
+| `flow_C` | 33 | 74 | 27 | 11 | 0 | 85 | 66/0/0 | 32052 | 0 | 160/196/128 |
+| `flow_D` | 51 | 107 | 36 | 69 | 16 | 83 | 0/0/12 | 30052 | 6 | 266/283/166 |
+| `flow_D_allow_bonded` | 49 | 119 | 35 | 83 | 19 | 112 | 0/0/24 | 30038 | 12 | 273/295/188 |
+| `flow_D_no_affinity` | 42 | 95 | 34 | 70 | 12 | 84 | 0/0/14 | 31160 | 7 | 215/232/160 |
+| `flow_D_no_chem` | 50 | 116 | 37 | 71 | 14 | 83 | 0/0/12 | 29933 | 6 | 0/0/0 |
+| `flow_D_no_group_move` | 53 | 123 | 35 | 85 | 23 | 85 | 0/0/0 | 30145 | 0 | 276/318/172 |
+| `flow_D_no_transport` | 49 | 110 | 32 | 78 | 19 | 79 | 0/0/0 | 0 | 0 | 292/311/152 |
+| `flow_D_no_thermal` | 103 | 318 | 74 | 41 | 23 | 45 | 0/1/6 | 18491 | 3 | 313/311/158 |
+| `flow_D_disturb` | 41 | 92 | 31 | 63 | 16 | 86 | 0/0/19 | 30072 | 9 | 264/279/178 |
+| `orig_closed_legacy` | 150 | 313 | 12 | 0 | 0 | 0 | — | — | — | — |
+| `orig_open_bond_accounting` | 81 | 210 | 14 | 4 | 0 | 100 | — | — | — | — |
+
+Hallazgos descriptivos:
+
+- **Aislamiento:** D sin brazos es idéntico a B en cerrado; la afinidad y la valencia modulan poco en estos horizontes. Los ciclos son raros (mediana 0; aparecen en `flow_D_no_thermal` con mediana 2 y en `orig_open_bond_accounting` con 1), las ramificaciones son escasas.
+- **Firmas:** D produce más firmas canónicas que A/B/C (35 en cerrado, 36 con flujo, 74 sin térmica; A 17/16, B 16/18, C 30/27). Es diversidad de configuraciones de composición/geometría, no complejidad funcional.
+- **Retención≠utilización:** B y D retienen carga (48/69; 21/16 en grupos) porque no la gastan al enlazar, pero el gasto medido es bajo (2–16 en B, 12 en D) frente a A/C (65–66 en enlaces). Con `--allow-bonded-supply`, D sube la carga en grupos a 19 y el suministro a 112: el control confirma que parte de la retención depende de entregar carga a estructuras ya formadas.
+- **Transporte:** los grupos se trasladan poco (0–12 eventos) porque cada miembro necesita carga y los destinos deben estar libres; las partículas libres realizan ~30k movimientos con flujo. Sin transporte no se pierden enlaces (110 vs 107), pero se elimina el movimiento y la captación asociada al traslado; la carga en grupos sube ligeramente (19 vs 16). No hay evidencia de que el movimiento aumente por sí solo la captación funcional en estos horizontes.
+- **Térmica:** sin difusión térmica ni compartición, los enlaces se acumulan mucho más (318 enlazados, 103 grupos, 74 firmas, 2 ciclos) y baja el suministro efectivo (45 vs 83): la térmica y la compresión local de enlaces cambian radicalmente la estructura.
+- **Química:** con flujo D realiza 266 incorporaciones, 283 liberaciones y 166 isomerizaciones; sin química conserva estructura similar (116 enlazados, 37 firmas) y no gasta carga en ella. La química no produce automáticamente propiedades nuevas; cambia composición y consume/devuelve energía de forma exacta.
+- **Recuperación:** la perturbación retira 5–6 sitios y rompe enlaces; el cociente mediano `bonded_final / bonded_inmediato` es 1,00 (confirmación 1,03), es decir, se vuelve al nivel previo de enlaces en 450 pasos. No se observa crecimiento por encima de la línea previa ni memoria de la forma perdida.
+- **Configuración equivalente con y sin flujo:** con flujo hay más carga (69), más suministro (83) y más química/isomerización (266/283/166 vs 151/168/100), pero menos sitios enlazados que en cerrado a 500 pasos (107 vs 109) y similar a 900 pasos en cerrado (`closed_long_D`: 114 enlazados, 50 grupos, 32 firmas, 270/296/172 operaciones). El flujo añade carga y actividad química, no un crecimiento sostenido demostrable.
+- **Comparación con el motor original:** en 36×36 el motor original (legacy) forma más enlaces (313) con 150 grupos; con contabilidad de enlace y suministro libre forma 210 enlaces y 81 grupos. El segundo motor forma menos enlaces en D (107–114) pero mantiene movimiento libre, química, isomerización, firmas canónicas, potencial exacto y movimiento de grupos pagado; sus contadores no son directamente equiparables.
+- **Confirmación independiente (semillas 21–25):** `closed_D` 49 grupos/121 enlazados/34 firmas; `flow_C` 33/74/26, carga en grupos 1, gasto/suministrado 0,859; `flow_D` 57/128/38, carga en grupos 20, gasto 0,208 y retención en grupos 0,208; `flow_D_no_affinity` 38/91/32; `flow_D_no_chem` 51/129/41; `flow_D_no_transport` 50/117/35; `flow_D_disturb` ratio 1,033. Cualitativamente consistente con las semillas principales.
+- **Rendimiento (64×64, 500 pasos, D con presupuesto 240):** auditoría por paso completa 0,147 s (295 µs/paso), sin auditoría por paso 0,116 s (231 µs/paso), sin muestreo 0,144 s, sin auditoría ni muestreo 0,113 s; referencia headless del motor original 0,119 s (238 µs/paso). Memoria: 189 184 bytes totales, de los cuales 155 712 son espacio de trabajo. La auditoría por paso cuesta ~20–27% en este caso; el muestreo periódico cada 25 pasos es pequeño. Las cifras son de una máquina y un caso, no un benchmark exhaustivo.
+
+### Límites de la fase 18
+
+- El segundo motor es una rejilla cerrada de partículas con 4 orientaciones discretas y brazos 0/1/2; sin átomos reales, células, genes ni instrucciones de organismos.
+- El movimiento de grupos es rígido y conserva los enlaces; no hay difusión de partículas enlazadas ni rotación de grupos. Las colisiones rechazan el movimiento completo.
+- La química se limita a tres transformaciones locales (incorporación, liberación, isomerización); no modela reacciones libres generales ni formación de nuevas configuraciones dirigidas.
+- La barrera de activación es una condición de disponibilidad de calor, no una energía consumida; el potencial se representa como energía negativa de enlace. El modo no-potencial devuelve el peso al romper, lo que explica buena parte de las diferencias de enlaces con A/C.
+- Los resultados usan 36×36, 500–900 pasos y 5 semillas (+5 de confirmación). La diversidad de firmas, la recuperación y la retención no demuestran metabolismo autónomo, compartimentación, replicación, evolución ni ventaja adaptativa. El flujo añade actividad, no crecimiento sostenido comprobado.
+- Las pruebas gráficas se ejecutan en Xvfb con `SDL_VIDEODRIVER=x11` y `WAYLAND_DISPLAY` eliminado; la primera versión de la prueba no forzaba el backend y SDL3 abrió una ventana Wayland en el escritorio del usuario. El fallo está corregido en `tests/test_alt_ui.sh` y documentado; no se abrieron más ventanas fuera del aislamiento.
