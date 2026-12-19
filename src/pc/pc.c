@@ -153,6 +153,28 @@ bool pc_step(PcWorld *w) {
     if (w->config.transport) pc_transport_phase(w);
     return w->config.step_audit ? pc_audit(w) : true;
 }
+/* Identical to pc_step(), but accumulates read-only tangential vs transversal
+   flux and ordinary Q-Q vs template-assisted Q-Q bond events into *audit.
+   Produces the exact same state, RNG stream, and pc_hash() as pc_step(). */
+bool pc_step_audited(PcWorld *w, PcFluxAudit *audit) {
+    if (!w || !w->sites) return false;
+    if (!audit) return pc_step(w);
+    w->tick++;
+    if (w->config.supply || w->config.sink) pc_supply_sink_phase(w);
+    if (w->config.thermal) {
+        PcRegionSummary reg;
+        uint8_t *rmap = malloc(w->count);
+        if (rmap) pc_classify_regions(w, &reg, rmap);
+        pc_thermal_phase_audited(w, rmap, audit);
+        pc_share_phase_audited(w, rmap, audit);
+        free(rmap);
+    }
+    pc_rules_phase_audited(w, audit);
+    if (w->config.cycle_enabled) pc_cycle_phase(w);
+    if (w->config.template_copy) pc_copy_phase_audited(w, audit);
+    if (w->config.transport) pc_transport_phase(w);
+    return w->config.step_audit ? pc_audit(w) : true;
+}
 static uint64_t mix_byte(uint64_t h, unsigned char b) {
     return (h ^ b) * UINT64_C(1099511628211);
 }

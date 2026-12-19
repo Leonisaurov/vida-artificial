@@ -15,7 +15,7 @@ static void usage(FILE *f) {
           "  [--no-copy] [--no-thermal] [--no-transport] [--no-supply]\n"
           "  [--no-sink] [--periodic] [--no-audit]\n"
           "  [--fixture none|ring|template|cycle]\n"
-          "  [--load FILE] [--save FILE] [--csv FILE] [--check]\n", f);
+          "  [--load FILE] [--save FILE] [--csv FILE] [--audit-out FILE] [--check]\n", f);
 }
 static bool num(const char *s, long long min, long long max, long long *out) {
     char *end = NULL;
@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     int density = 250, heat = 0, charge = 0;
     const char *composition = "XYZPQ";
     const char *fixture = "none";
-    const char *load = NULL, *save = NULL, *csv = NULL;
+    const char *load = NULL, *save = NULL, *csv = NULL, *audit_out = NULL;
     bool check = false, post_no_supply = false, post_no_sink = false;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -110,6 +110,7 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "--load") == 0 && v) { load = v; ++i; }
         else if (strcmp(a, "--save") == 0 && v) { save = v; ++i; }
         else if (strcmp(a, "--csv") == 0 && v) { csv = v; ++i; }
+        else if (strcmp(a, "--audit-out") == 0 && v) { audit_out = v; ++i; }
         else if (strcmp(a, "--check") == 0) check = true;
         else { fprintf(stderr, "pc-sim: opcion no reconocida: %s\n", a); return 2; }
     }
@@ -146,11 +147,69 @@ int main(int argc, char **argv) {
         w.initial_charge = pc_charge_sum(&w);
     }
     bool audit_ok = true;
+    PcFluxAudit flux = {0};
     for (uint64_t t = 0; t < steps; ++t) {
-        if (!pc_step(&w)) { audit_ok = false; break; }
+        if (!(audit_out ? pc_step_audited(&w, &flux) : pc_step(&w))) {
+            audit_ok = false; break;
+        }
         if (every && (w.tick % every) == 0) { /* reserved for sampling */ }
     }
     audit_ok = audit_ok && pc_audit(&w);
+    if (audit_out) {
+        PcRegionSummary reg;
+        pc_classify_regions(&w, &reg, NULL);
+        pc_audit_assembly_topology(&w, &flux);
+        FILE *af = fopen(audit_out, "w");
+        if (!af) {
+            fprintf(stderr, "pc-sim: no se pudo abrir %s\n", audit_out);
+            pc_world_free(&w);
+            return 1;
+        }
+        fputs("cycle_membranes,enclosing_membranes,interior_regions,"
+              "exterior_regions,periodic_regions,wall_sites,interior_sites,"
+              "exterior_sites,periodic_sites,interior_heat,exterior_heat,"
+              "periodic_heat,along_membrane_edges,interior_boundary_edges,"
+              "exterior_boundary_edges,heat_along_membrane,heat_blocked_along,"
+              "heat_across_wall_in,heat_across_wall_out,heat_blocked_across,"
+              "heat_other,charge_along_membrane,charge_blocked_along,"
+              "charge_across_wall,charge_other,qq_bond_ordinary,"
+              "qq_bond_template_copy,pq_bond_ordinary,"
+              "ordinary_qq_eligible_pairs,template_qq_eligible_pairs,"
+              "hash,audit_ok\n", af);
+        fprintf(af, "%d,%d,%d,%d,%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
+                "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
+                "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%d\n",
+                reg.cycle_membranes, reg.enclosing_membranes,
+                reg.interior_regions, reg.exterior_regions,
+                reg.periodic_regions,
+                (unsigned long long)reg.wall_sites,
+                (unsigned long long)reg.interior_sites,
+                (unsigned long long)reg.exterior_sites,
+                (unsigned long long)reg.periodic_sites,
+                (unsigned long long)reg.interior_heat,
+                (unsigned long long)reg.exterior_heat,
+                (unsigned long long)reg.periodic_heat,
+                (unsigned long long)reg.along_membrane_edges,
+                (unsigned long long)reg.interior_boundary_edges,
+                (unsigned long long)reg.exterior_boundary_edges,
+                (unsigned long long)flux.heat_along_membrane,
+                (unsigned long long)flux.heat_blocked_along,
+                (unsigned long long)flux.heat_across_wall_in,
+                (unsigned long long)flux.heat_across_wall_out,
+                (unsigned long long)flux.heat_blocked_across,
+                (unsigned long long)flux.heat_other,
+                (unsigned long long)flux.charge_along_membrane,
+                (unsigned long long)flux.charge_blocked_along,
+                (unsigned long long)flux.charge_across_wall,
+                (unsigned long long)flux.charge_other,
+                (unsigned long long)flux.qq_bond_ordinary,
+                (unsigned long long)flux.qq_bond_template_copy,
+                (unsigned long long)flux.pq_bond_ordinary,
+                (unsigned long long)flux.ordinary_qq_eligible_pairs,
+                (unsigned long long)flux.template_qq_eligible_pairs,
+                (unsigned long long)pc_hash(&w), audit_ok ? 1 : 0);
+        fclose(af);
+    }
     PcSnapshot m;
     pc_measure(&w, &m);
     size_t ws = 0;

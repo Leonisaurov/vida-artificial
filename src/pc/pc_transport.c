@@ -49,28 +49,36 @@ void pc_transport_phase(PcWorld *w) {
     }
 }
 /* Heat diffusion between occupied neighbours.  A membrane bond attenuates
-   heat exchange locally (higher threshold, smaller share): the boundary
-   property comes from the local bond class, not from any recognized region. */
-void pc_thermal_phase(PcWorld *w) {
+   heat exchange locally (higher threshold, smaller share).
+   SCIENTIFIC AUDIT (phase 24): membrane_pair() only matches bonded X-Y pairs,
+   so it attenuates TANGENTIAL conduction along the membrane, NOT transversal
+   permeability between interior and exterior.  When audit != NULL, we record
+   along-membrane vs transversal transfers separately without altering rules. */
+void pc_thermal_phase_audited(PcWorld *w, const uint8_t *reg_map, PcFluxAudit *audit) {
     for (int y = 0; y < w->height; ++y) {
         for (int x = 0; x < w->width; ++x) {
-            PcSite *a = pc_site_mut(w, x, y);
+            size_t ia = (size_t)y * (size_t)w->width + (size_t)x;
+            PcSite *a = &w->sites[ia];
             if (!a->type) continue;
             for (int d = 1; d <= 2; ++d) {
                 int nx, ny;
                 if (!pc_neighbor(w, x, y, d, &nx, &ny)) continue;
-                PcSite *b = pc_site_mut(w, nx, ny);
+                size_t ib = (size_t)ny * (size_t)w->width + (size_t)nx;
+                PcSite *b = &w->sites[ib];
                 if (!b->type) continue;
                 if (!pc_chance(w, w->config.diffuse_rate)) continue;
-                bool att = w->config.selective_flux &&
-                           membrane_pair(d, a, b);
+                bool mp = membrane_pair(d, a, b);
+                bool att = w->config.selective_flux && mp;
                 uint32_t hi = a->heat > b->heat ? a->heat : b->heat;
                 uint32_t lo = a->heat > b->heat ? b->heat : a->heat;
                 uint32_t diff = hi - lo;
                 if (!diff) continue;
                 uint32_t threshold = att ? 16u : 4u;
                 if (diff < threshold) {
-                    if (att) ++w->counters.heat_blocked;
+                    if (att) {
+                        ++w->counters.heat_blocked;
+                        if (audit) ++audit->heat_blocked_along;
+                    }
                     continue;
                 }
                 uint32_t amount = diff / (att ? 8u : 4u);
@@ -80,13 +88,38 @@ void pc_thermal_phase(PcWorld *w) {
                 if (a->heat > b->heat) { a->heat -= amount; b->heat += amount; }
                 else { b->heat -= amount; a->heat += amount; }
                 w->counters.heat_diffused += amount;
+                if (audit) {
+                    if (mp) {
+                        audit->heat_along_membrane += amount;
+                    } else if (reg_map) {
+                        uint8_t ra = reg_map[ia], rb = reg_map[ib];
+                        bool wall_a = (ra == PC_REG_WALL);
+                        bool wall_b = (rb == PC_REG_WALL);
+                        if ((wall_a && rb == PC_REG_INTERIOR) ||
+                            (wall_b && ra == PC_REG_INTERIOR))
+                            audit->heat_across_wall_in += amount;
+                        else if ((wall_a && rb == PC_REG_EXTERIOR) ||
+                                 (wall_b && ra == PC_REG_EXTERIOR))
+                            audit->heat_across_wall_out += amount;
+                        else
+                            audit->heat_other += amount;
+                    } else {
+                        audit->heat_other += amount;
+                    }
+                }
             }
         }
     }
 }
+void pc_thermal_phase(PcWorld *w) {
+    pc_thermal_phase_audited(w, NULL, NULL);
+}
 /* Charge sharing along existing bonds.  Membrane bonds restrict charge flux
-   below a local threshold and share a smaller fraction. */
-void pc_share_phase(PcWorld *w) {
+   below a local threshold and share a smaller fraction.  Because sharing only
+   follows existing bonds, membrane_pair() strictly measures tangential flow
+   along bonded X-Y chains. */
+void pc_share_phase_audited(PcWorld *w, const uint8_t *reg_map, PcFluxAudit *audit) {
+    (void)reg_map;
     for (int y = 0; y < w->height; ++y) {
         for (int x = 0; x < w->width; ++x) {
             PcSite *a = pc_site_mut(w, x, y);
@@ -98,14 +131,17 @@ void pc_share_phase(PcWorld *w) {
                 PcSite *b = pc_site_mut(w, nx, ny);
                 if (!b->type || !(b->bonds & (1u << ((d + 2) & 3)))) continue;
                 if (!pc_chance(w, w->config.share_rate)) continue;
-                bool att = w->config.selective_flux &&
-                           membrane_pair(d, a, b);
+                bool mp = membrane_pair(d, a, b);
+                bool att = w->config.selective_flux && mp;
                 int diff = (int)a->charge - (int)b->charge;
                 uint32_t mag = (uint32_t)(diff < 0 ? -diff : diff);
                 if (!mag) continue;
                 uint32_t threshold = att ? 6u : 2u;
                 if (mag < threshold) {
-                    if (att) ++w->counters.charge_blocked;
+                    if (att) {
+                        ++w->counters.charge_blocked;
+                        if (audit) ++audit->charge_blocked_along;
+                    }
                     continue;
                 }
                 uint32_t amount = mag / (att ? 4u : 2u);
@@ -120,9 +156,22 @@ void pc_share_phase(PcWorld *w) {
                 from->charge = (uint8_t)(from->charge - amount);
                 to->charge = (uint8_t)(to->charge + amount);
                 w->counters.charge_shared += amount;
+                if (audit) {
+                    if (mp) {
+                        audit->charge_along_membrane += amount;
+                    } else {
+                        bool ma = (a->type == PC_X || a->type == PC_Y);
+                        bool mb = (b->type == PC_X || b->type == PC_Y);
+                        if (ma != mb) audit->charge_across_wall += amount;
+                        else audit->charge_other += amount;
+                    }
+                }
             }
         }
     }
+}
+void pc_share_phase(PcWorld *w) {
+    pc_share_phase_audited(w, NULL, NULL);
 }
 void pc_supply_sink_phase(PcWorld *w) {
     const PcConfig *c = &w->config;

@@ -239,3 +239,17 @@ conservando intactos LifeWorld y AltWorld (9/9 hashes de referencia idénticos).
 - **Decisión:** detener el prototipo acotado como referencia experimental separada, sin
   UI SDL3 ni ampliación de reglas/horizontes. **No se declara vida, herencia,
   reproducción diferencial ni evolución.**
+
+## Fase 24: consolidación, auditoría de PCWorld y entrada gráfica unificada
+
+Cierre de consolidación sobre los tres motores independientes (`LifeWorld`, `AltWorld`, `PCWorld`) sin añadir un cuarto motor ni alterar reglas, hashes o formatos de guardado previos (`world.life` v1–v5, `ALT18` v1–v4, `PC23`).
+
+- **Auditoría científica de PCWorld (solo lectura):** `include/pc.h` y `src/pc/` incorporan `PC_REG_*`, `PcRegionSummary`, `PcFluxAudit`, `pc_classify_regions`, `pc_audit_assembly_topology`, `pc_step_audited` y `--audit-out FILE` (sin sobrecarga en `pc_step`). `experiments/pc_phase24_audit.py` → `experiments/results/pc_phase24_audit.csv` (45 corridas, 45/45 `audit_ok=1`) confirma tres correcciones documentadas en `docs/protocelulas.md`:
+  1. `membrane_pair` atenúa flujo **tangencial** a lo largo de la pared, no transversal (`ring_selective` vs `ring_no_flux`: `heat_blocked_along` 581 vs 0, `heat_across_wall_in/out` 2/12 vs 2/11, `heat_blocked_across=0`).
+  2. `pc_try_bond` forma enlaces ordinarios Q–Q sin P (`qq_only_no_p`: `qq_bond_ordinary=48`, `qq_bond_template_copy=0`; `--no-template` apaga también esos enlaces ordinarios).
+  3. `closed_membranes` cuenta ciclos geométricos que pueden no encerrar interior (`xy_high_density`: mediana `cycle_membranes=1`, `enclosing_membranes=0`).
+  Se añadieron 4 pruebas de regresión en `tests/test_pc.c`.
+- **Interfaz SDL3 ligera de PCWorld (`pc-ui`):** `src/graphics/pc_ui.c` con X/Y/Z/W/P/Q, enlaces bajo los glifos, 5 vistas (`Materia`, `Calor`, `Carga`, `Energia`, `Regiones`), inspector, `PC23` guardar/cargar (`S`/`L`), detalles opcionales (`D`) y ayuda (`H`/`F1`). Prueba aislada `pc-ui-x11` y captura `docs/capturas/12-pc-ui-regiones.png`.
+- **Lanzador gráfico unificado (`lab-ui`):** `src/graphics/lab_ui.c` con selector LifeWorld/AltWorld/PCWorld y pestañas `1. Aprendizaje guiado` / `2. Universo experimental`, tarjetas con texto ajustado (`TTF_RenderText_Blended_Wrapped`) y `--print-cmd`. Prueba aislada `lab-ui-x11` y captura `docs/capturas/11-lab-ui-selector.png`.
+- **Benchmarks comparables:** `benchmarks/lab_compare.py` → `benchmarks/results/lab_compare_phase24.csv` (30 filas). En 128×128: física pura PCWorld 620,2 µs/paso, AltWorld 866,8 µs/paso, LifeWorld 981,8 µs/paso.
+- **Validación:** CTest 18/18 (25,77 s) y `-Werror` + ASan/UBSan/LSan 11/11 (34,86 s) sin advertencias ni fugas. Informe consolidado en `docs/informe-fase24.md`. **No se declara vida espontánea, metabolismo autónomo, herencia ni evolución.**

@@ -218,6 +218,205 @@ void pc_measure(PcWorld *w, PcSnapshot *out) {
     cyc = edges - out->bonded_sites + bcomp;
     out->cycles = cyc > 0 ? cyc : 0;
 }
+static bool is_wall_site(const PcSite *s) {
+    return (s->type == PC_X || s->type == PC_Y) && (s->bonds & PC_BONDS_MASK) != 0;
+}
+/* Read-only spatial classification separating geometric graph cycles from
+   physically enclosed interior regions.  If region_map != NULL it must have
+   length w->count and receives PC_REG_* per site. */
+void pc_classify_regions(PcWorld *w, PcRegionSummary *out, uint8_t *region_map) {
+    memset(out, 0, sizeof *out);
+    if (!w || !w->sites || !w->count) return;
+    uint8_t *rmap = region_map ? region_map : malloc(w->count);
+    if (!rmap) return;
+    memset(rmap, PC_REG_UNKNOWN, w->count);
+    for (size_t i = 0; i < w->count; ++i) {
+        if (is_wall_site(&w->sites[i])) {
+            rmap[i] = PC_REG_WALL;
+            ++out->wall_sites;
+        }
+    }
+    int32_t *ux = w->config.periodic ? malloc(w->count * sizeof(int32_t)) : NULL;
+    int32_t *uy = w->config.periodic ? malloc(w->count * sizeof(int32_t)) : NULL;
+    if (w->config.periodic && (!ux || !uy)) {
+        free(ux); free(uy);
+        if (!region_map) free(rmap);
+        return;
+    }
+    memset(w->seen, 0, w->count);
+    for (int sy = 0; sy < w->height; ++sy) {
+        for (int sx = 0; sx < w->width; ++sx) {
+            size_t start = (size_t)sy * (size_t)w->width + (size_t)sx;
+            if (rmap[start] != PC_REG_UNKNOWN || w->seen[start]) continue;
+            uint32_t head = 0, tail = 0;
+            w->queue[tail++] = (uint32_t)start;
+            w->seen[start] = 1;
+            if (w->config.periodic) { ux[start] = sx; uy[start] = sy; }
+            bool touches_edge = false, wraps = false;
+            while (head < tail) {
+                uint32_t c = w->queue[head++];
+                int cx = (int)(c % (uint32_t)w->width);
+                int cy = (int)(c / (uint32_t)w->width);
+                if (!w->config.periodic &&
+                    (cx == 0 || cy == 0 || cx == w->width - 1 || cy == w->height - 1))
+                    touches_edge = true;
+                for (int d = 0; d < 4; ++d) {
+                    int nx = cx + pc_dir_x(d);
+                    int ny = cy + pc_dir_y(d);
+                    if (w->config.periodic) {
+                        int wx = nx, wy = ny;
+                        if (wx < 0) wx += w->width;
+                        if (wx >= w->width) wx -= w->width;
+                        if (wy < 0) wy += w->height;
+                        if (wy >= w->height) wy -= w->height;
+                        size_t ni = (size_t)wy * (size_t)w->width + (size_t)wx;
+                        if (rmap[ni] == PC_REG_WALL) continue;
+                        int nux = ux[c] + pc_dir_x(d);
+                        int nuy = uy[c] + pc_dir_y(d);
+                        if (!w->seen[ni]) {
+                            w->seen[ni] = 1;
+                            ux[ni] = nux; uy[ni] = nuy;
+                            w->queue[tail++] = (uint32_t)ni;
+                        } else if (ux[ni] != nux || uy[ni] != nuy) {
+                            wraps = true;
+                        }
+                    } else {
+                        if (nx < 0 || ny < 0 || nx >= w->width || ny >= w->height)
+                            continue;
+                        size_t ni = (size_t)ny * (size_t)w->width + (size_t)nx;
+                        if (rmap[ni] == PC_REG_WALL || w->seen[ni]) continue;
+                        w->seen[ni] = 1;
+                        w->queue[tail++] = (uint32_t)ni;
+                    }
+                }
+            }
+            uint8_t cls;
+            if (w->config.periodic) {
+                if (wraps) { cls = PC_REG_PERIODIC; ++out->periodic_regions; }
+                else { cls = PC_REG_INTERIOR; ++out->interior_regions; }
+            } else {
+                if (touches_edge) { cls = PC_REG_EXTERIOR; ++out->exterior_regions; }
+                else { cls = PC_REG_INTERIOR; ++out->interior_regions; }
+            }
+            for (uint32_t k = 0; k < tail; ++k) {
+                uint32_t ci = w->queue[k];
+                rmap[ci] = cls;
+                const PcSite *s = &w->sites[ci];
+                if (cls == PC_REG_INTERIOR) {
+                    ++out->interior_sites;
+                    out->interior_heat += s->heat;
+                    out->interior_charge += s->charge;
+                } else if (cls == PC_REG_EXTERIOR) {
+                    ++out->exterior_sites;
+                    out->exterior_heat += s->heat;
+                    out->exterior_charge += s->charge;
+                } else if (cls == PC_REG_PERIODIC) {
+                    ++out->periodic_sites;
+                    out->periodic_heat += s->heat;
+                    out->periodic_charge += s->charge;
+                }
+            }
+        }
+    }
+    free(ux); free(uy);
+    /* Count boundary edges: along-membrane (bonded X/Y-X/Y) vs transversal. */
+    for (int y = 0; y < w->height; ++y) {
+        for (int x = 0; x < w->width; ++x) {
+            size_t ia = (size_t)y * (size_t)w->width + (size_t)x;
+            for (int d = 1; d <= 2; ++d) {
+                int nx, ny;
+                if (!pc_neighbor(w, x, y, d, &nx, &ny)) continue;
+                size_t ib = (size_t)ny * (size_t)w->width + (size_t)nx;
+                uint8_t ra = rmap[ia], rb = rmap[ib];
+                if (ra == PC_REG_WALL && rb == PC_REG_WALL) {
+                    if (w->sites[ia].bonds & (1u << d))
+                        ++out->along_membrane_edges;
+                } else if ((ra == PC_REG_WALL && rb == PC_REG_INTERIOR) ||
+                           (rb == PC_REG_WALL && ra == PC_REG_INTERIOR)) {
+                    ++out->interior_boundary_edges;
+                } else if ((ra == PC_REG_WALL && rb == PC_REG_EXTERIOR) ||
+                           (rb == PC_REG_WALL && ra == PC_REG_EXTERIOR)) {
+                    ++out->exterior_boundary_edges;
+                }
+            }
+        }
+    }
+    /* Distinguish graph-cycle membranes from membranes enclosing >=1 interior cell. */
+    memset(w->seen, 0, w->count);
+    for (int y = 0; y < w->height; ++y) {
+        for (int x = 0; x < w->width; ++x) {
+            size_t start = (size_t)y * (size_t)w->width + (size_t)x;
+            if (w->seen[start] || !is_wall_site(&w->sites[start])) continue;
+            uint32_t head = 0, tail = 0;
+            w->queue[tail++] = (uint32_t)start;
+            w->seen[start] = 1;
+            int size = 0, degsum = 0;
+            bool touches_interior = false;
+            while (head < tail) {
+                uint32_t c = w->queue[head++];
+                int cx = (int)(c % (uint32_t)w->width);
+                int cy = (int)(c / (uint32_t)w->width);
+                const PcSite *s = &w->sites[c];
+                ++size;
+                degsum += pop4(s->bonds);
+                for (int d = 0; d < 4; ++d) {
+                    int nx, ny;
+                    if (!pc_neighbor(w, cx, cy, d, &nx, &ny)) continue;
+                    size_t ni = (size_t)ny * (size_t)w->width + (size_t)nx;
+                    if (rmap[ni] == PC_REG_INTERIOR) touches_interior = true;
+                    if (!(s->bonds & (1u << d))) continue;
+                    if (w->seen[ni] || !is_wall_site(&w->sites[ni])) continue;
+                    w->seen[ni] = 1;
+                    w->queue[tail++] = (uint32_t)ni;
+                }
+            }
+            if (size > 1 && degsum / 2 >= size) {
+                ++out->cycle_membranes;
+                if (touches_interior) ++out->enclosing_membranes;
+            }
+        }
+    }
+    if (!region_map) free(rmap);
+}
+static bool site_paired_to_p(const PcWorld *w, int x, int y, const PcSite *q) {
+    for (int e = 0; e < 4; ++e) {
+        if (!(q->bonds & (1u << e))) continue;
+        int nx, ny;
+        if (!pc_neighbor(w, x, y, e, &nx, &ny)) continue;
+        const PcSite *p = pc_site(w, nx, ny);
+        if (!p || p->type != PC_P) continue;
+        if (pc_bond_class(&w->config, q->type, q->orient, e, p->type,
+                          p->orient) == 3)
+            return true;
+    }
+    return false;
+}
+/* Snapshot audit of adjacent Q-Q pairs that can bond via ordinary pc_try_bond
+   vs pairs where at least one Q is already strongly paired (1<->3) to a P. */
+void pc_audit_assembly_topology(const PcWorld *w, PcFluxAudit *out) {
+    if (!w || !w->sites || !out) return;
+    out->ordinary_qq_eligible_pairs = 0;
+    out->template_qq_eligible_pairs = 0;
+    for (int y = 0; y < w->height; ++y) {
+        for (int x = 0; x < w->width; ++x) {
+            const PcSite *a = pc_site(w, x, y);
+            if (!a || a->type != PC_Q) continue;
+            for (int d = 1; d <= 2; ++d) {
+                int nx, ny;
+                if (!pc_neighbor(w, x, y, d, &nx, &ny)) continue;
+                const PcSite *b = pc_site(w, nx, ny);
+                if (!b || b->type != PC_Q) continue;
+                if (a->bonds & (1u << d)) continue;
+                if (pc_bond_class(&w->config, a->type, a->orient, d,
+                                  b->type, b->orient) == 0) continue;
+                ++out->ordinary_qq_eligible_pairs;
+                if (site_paired_to_p(w, x, y, a) ||
+                    site_paired_to_p(w, nx, ny, b))
+                    ++out->template_qq_eligible_pairs;
+            }
+        }
+    }
+}
 size_t pc_memory_bytes(const PcWorld *w, size_t *workspace_out) {
     if (!w) { if (workspace_out) *workspace_out = 0; return 0; }
     size_t state = w->count * sizeof(PcSite);

@@ -10,6 +10,24 @@ La **química extendida** añade un isómero trivalente `D` (A + B junto a un en
 
 ![Selector de escenarios](docs/capturas/01-selector-escenarios.png)
 
+## Consolidación de laboratorio y fase 24 (`lab-ui`, `pc-ui` y auditoría de PCWorld)
+
+El proyecto se consolida con **tres motores C17 independientes** (`LifeWorld`, `AltWorld` y `PCWorld`) sin añadir un cuarto motor ni alterar formatos o trayectorias previas. La fase 24 añade:
+
+- **Lanzador gráfico unificado (`lab-ui`):** punto de entrada común para elegir universo y modo (`1. Aprendizaje guiado` frente a `2. Universo experimental`) mostrando física, fenómenos observables y límites antes de lanzar `life-sim`, `alt-ui` o `pc-ui`.
+- **Interfaz SDL3 ligera para PCWorld (`pc-ui`):** glifos/colores/letras para X/Y/Z/W/P/Q, enlaces y afinidades bajo las letras, cinco vistas (`Materia`, `Calor`, `Carga`, `Energia`, `Regiones`), overlay de regiones en vivo, inspector de sitio, controles de simulación/cámara, guardado/carga `PC23` (`S`/`L`), detalles avanzados opcionales (`D`) y ayuda/leyenda (`H`/`F1`).
+- **Auditoría científica de PCWorld (sin modificar sus reglas):** `experiments/pc_phase24_audit.py` → `experiments/results/pc_phase24_audit.csv` (45 corridas, 45/45 `audit_ok=1`) documenta tres correcciones honestas: la atenuación de `membrane_pair` era **tangencial** (`heat_blocked_along` 581 vs 0; `heat_blocked_across=0`), `pc_try_bond` forma enlaces **Q–Q ordinarios sin P** (`qq_bond_ordinary=48` sin P) y `closed_membranes` contaba **ciclos geométricos** que pueden no encerrar interior (`xy_high_density`: `cycle_membranes=1`, `enclosing_membranes=0`). El detalle completo está en [docs/protocelulas.md](docs/protocelulas.md) y en el informe consolidado [docs/informe-fase24.md](docs/informe-fase24.md).
+- **Benchmarks comparables:** `benchmarks/lab_compare.py` → `benchmarks/results/lab_compare_phase24.csv` (en 128×128: física pura PCWorld 620,2 µs/paso, AltWorld 866,8 µs/paso, LifeWorld 981,8 µs/paso).
+- **Validación:** CTest 18/18 (incluidas `pc-ui-x11`, `lab-ui-x11`, `alt-ui-x11`, `x11-ui` y `wayland-smoke` aislados) y compilación estricta `-Werror` + ASan/UBSan/LSan 11/11 sin advertencias ni fugas.
+
+```sh
+./build-linux/lab-ui
+./build-linux/pc-ui --scenario puente-termico --view 4 --details
+```
+
+![Lanzador unificado del laboratorio](docs/capturas/11-lab-ui-selector.png)
+![PCWorld en vista Regiones](docs/capturas/12-pc-ui-regiones.png)
+
 ## Segundo universo experimental (`alt-sim` / `alt-ui`) — fase 18
 
 Además del motor original (que se conserva como referencia estable, con sus guardados v1–v5 y sus nueve hashes), el proyecto incluye un **segundo motor independiente** en C17 (`include/alt.h`, `src/alt/`) para estudiar un universo fisicoquímico direccional con energía de enlace como potencial. Tiene su propio estado, reglas, contabilidad, transporte, instrumentación, serialización y vista SDL3; no modifica ni sustituye las trayectorias del motor original.

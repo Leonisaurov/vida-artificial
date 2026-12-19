@@ -1,0 +1,31 @@
+engine,category,size,steps,ms_total,us_per_step,memory_bytes,notes
+LifeWorld,physics_base,32,80,8.22,102.7,16384,life-sim headless --check
+LifeWorld,physics_extended,32,80,8.07,100.9,16384,life-sim headless --check
+AltWorld,physics_no_audit,32,80,5.52,69.0,72696,alt-sim --no-step-audit
+AltWorld,with_audit,32,80,6.96,87.0,72696,alt-sim --check
+AltWorld,with_observe,32,80,10.22,127.8,72696,alt-sim --check --observe
+AltWorld,with_trace,32,80,6.48,81.0,72696,alt-sim --check --trace
+PCWorld,physics_no_audit,32,80,4.02,50.3,42048,pc-sim --no-audit
+PCWorld,with_audit,32,80,5.12,64.0,42048,pc-sim --check
+PCWorld,with_flux_audit,32,80,7.60,95.0,42048,pc-sim --check --audit-out /tmp/bench24-of6nikxu/pc_aud_32.csv
+LifeWorld,physics_base,64,80,22.40,280.0,65536,life-sim headless --check
+LifeWorld,physics_extended,64,80,21.62,270.2,65536,life-sim headless --check
+AltWorld,physics_no_audit,64,80,18.68,233.5,189432,alt-sim --no-step-audit
+AltWorld,with_audit,64,80,30.08,376.0,189432,alt-sim --check
+AltWorld,with_observe,64,80,49.33,616.7,189432,alt-sim --check --observe
+AltWorld,with_trace,64,80,23.13,289.1,189432,alt-sim --check --trace
+PCWorld,physics_no_audit,64,80,13.33,166.7,168000,pc-sim --no-audit
+PCWorld,with_audit,64,80,16.10,201.2,168000,pc-sim --check
+PCWorld,with_flux_audit,64,80,27.92,349.0,168000,pc-sim --check --audit-out /tmp/bench24-of6nikxu/pc_aud_64.csv
+LifeWorld,physics_base,128,40,39.27,981.8,262144,life-sim headless --check
+LifeWorld,physics_extended,128,40,42.46,1061.4,262144,life-sim headless --check
+AltWorld,physics_no_audit,128,40,34.67,866.8,656376,alt-sim --no-step-audit
+AltWorld,with_audit,128,40,45.36,1134.0,656376,alt-sim --check
+AltWorld,with_observe,128,40,94.43,2360.7,656376,alt-sim --check --observe
+AltWorld,with_trace,128,40,46.45,1161.2,656376,alt-sim --check --trace
+PCWorld,physics_no_audit,128,40,24.81,620.2,671808,pc-sim --no-audit
+PCWorld,with_audit,128,40,31.58,789.6,671808,pc-sim --check
+PCWorld,with_flux_audit,128,40,57.37,1434.2,671808,pc-sim --check --audit-out /tmp/bench24-of6nikxu/pc_aud_128.csv
+LifeWorld,render_12_frames,64,12,222.06,18505.3,,SDL dummy software
+AltWorld,render_12_frames,48,12,71.29,5940.7,,SDL dummy software
+PCWorld,render_12_frames,28,12,403.30,33608.0,,SDL dummy software

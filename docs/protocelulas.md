@@ -281,3 +281,71 @@ añadir más reglas ni ampliar horizontes tras ver los resultados:
   cierre de membrana (la unión 1↔3 y la movilidad/rotación actuales no forman lazos
   cerrados en materia dispersa) y definir un observable de linaje antes de cualquier
   nueva experimentación; no se modifica el motor para producir positivos.
+
+## 6. Auditoría científica de la fase 24 (sin alterar las reglas)
+
+Sin modificar `PcConfig`, `PcCounters`, `PcSite`, `pc_hash` ni el formato `PC23`,
+se añadieron utilidades de solo lectura (`pc_classify_regions`,
+`pc_audit_assembly_topology`, `pc_step_audited` y la bandera CLI
+`--audit-out FILE`) y cuatro pruebas de regresión en `tests/test_pc.c` para
+comprobar tres afirmaciones previas de este documento. Los datos reproducibles
+están en `experiments/pc_phase24_audit.py` →
+`experiments/results/pc_phase24_audit.csv` (45 corridas, 45/45 con
+`audit_ok=1`).
+
+### Correcciones obligatorias a la sección 1–4
+
+1. **Atenuación térmica en `membrane_pair` (flujo tangencial frente a transversal):**
+   La sección 1 decía que un enlace de membrana «atenúa localmente el flujo a
+   través de ellos». En realidad, `pc_thermal_phase` y `pc_share_phase` solo
+   comprobaban si existía un **enlace X–Y entre los dos sitios que intercambian
+   calor o carga**, es decir, **flujo tangencial a lo largo de la pared**, no el
+   cruce transversal desde el interior hacia el exterior. En el fixture de anillo
+   (5 semillas), `ring_selective` frente a `ring_no_flux` dio en mediana:
+   `heat_blocked_along` 581 frente a 0, `heat_across_wall_in/out` 2/12 frente a
+   2/11 y `heat_blocked_across=0`. Por tanto, el `heat_blocked` reportado en la
+   fase 23 (180 frente a 0) medía atenuación **tangencial**, no aislamiento
+   transversal del interior del anillo.
+2. **Enlaces Q–Q ordinarios frente a copia dirigida por plantilla (`pc_try_bond`):**
+   La sección 2 (C5) afirmaba que «el enlace Q–Q solo puede formarse por la regla
+   de copia junto a una plantilla emparejada». En realidad, `pc_try_bond` forma
+   enlaces ordinarios Q–Q (`2↔2`, peso 1) **sin necesidad de P** siempre que
+   `template_bonds` esté activo. En `qq_only_no_p` (solo Q, sin P,
+   `template_bonds=ON`) la mediana fue `qq_bond_ordinary=48` y
+   `qq_bond_template_copy=0`. Al desactivar `--no-template`
+   (`qq_only_notpl_flag`) ambos cayeron a `0`, porque la bandera bloquea también
+   los enlaces ordinarios Q–Q. En `pq_dispersed_nocopy` frente a
+   `pq_dispersed_copy`: `qq_bond_ordinary` 11 frente a 13 y
+   `qq_bond_template_copy` 0 frente a 1 (con 2/5 semillas en `0` y hasta `4` en
+   la semilla 4). En `fixture_tpl_copy_on` frente a `fixture_tpl_copy_off`:
+   ambos tuvieron `qq_bond_ordinary=3` y `pq_bond_ordinary=4`, con mediana
+   `qq_bond_template_copy=0` (solo las semillas 1 y 5 lograron `1`).
+3. **Ciclo geométrico (`closed_membranes`) frente a región cerrada (`enclosing_membranes`):**
+   La métrica `closed_membranes` de la fase 23 cuenta cualquier componente X/Y
+   con al menos un ciclo en su grafo, aunque sea un lazo sólido 2×2 que **no
+   encierra ninguna celda interior**. Con `pc_audit_assembly_topology` y
+   `pc_classify_regions`, en `xy_high_density` (5 semillas) la mediana fue
+   `cycle_membranes=1` y `enclosing_membranes=0` (`interior_sites=6` en mediana
+   por la geometría de borde/huecos del entorno, sin membrana que encierre el
+   interior).
+
+### Resumen cuantitativo (`experiments/results/pc_phase24_audit.csv`, medianas)
+
+| Condición (n=5) | `cycle` / `enclosing` | `heat_blocked_along` | `heat_across` (in/out) | `heat_blocked_across` | `qq_ordinary` | `qq_copy` | `pq_ordinary` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `ring_selective` | 1 / 1 | 581 | 2 / 12 | 0 | 0 | 0 | 0 |
+| `ring_no_flux` | 1 / 1 | 0 | 2 / 11 | 0 | 0 | 0 | 0 |
+| `qq_only_no_p` | 0 / 0 | 0 | 0 / 0 | 0 | 48 | 0 | 0 |
+| `qq_only_notpl_flag` | 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0 | 0 |
+| `pq_dispersed_nocopy` | 0 / 0 | 0 | 0 / 0 | 0 | 11 | 0 | 29 |
+| `pq_dispersed_copy` | 0 / 0 | 0 | 0 / 0 | 0 | 13 | 1 | 27 |
+| `fixture_tpl_copy_on` | 0 / 0 | 0 | 0 / 0 | 0 | 3 | 0 | 4 |
+| `fixture_tpl_copy_off` | 0 / 0 | 0 | 0 / 0 | 0 | 3 | 0 | 4 |
+| `xy_high_density` | 1 / 0 | 1923 | 0 / 10 | 0 | 0 | 0 | 0 |
+
+**Conclusión metodológica:** las reglas de PCWorld no se modificaron para forzar
+resultados positivos. El motor conserva su valor como referencia experimental
+separada y auditable, y en la fase 24 se le añade únicamente una interfaz visual
+(`pc-ui`) para inspeccionar directamente estos límites y el selector común
+(`lab-ui`). No se declara vida espontánea, metabolismo autónomo, herencia ni
+evolución.

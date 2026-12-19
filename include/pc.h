@@ -146,8 +146,65 @@ void pc_thermal_phase(PcWorld *w);
 void pc_share_phase(PcWorld *w);
 void pc_supply_sink_phase(PcWorld *w);
 
+/* Region classification codes for read-only spatial auditing. */
+enum {
+    PC_REG_UNKNOWN = 0,
+    PC_REG_EXTERIOR = 1,
+    PC_REG_INTERIOR = 2,
+    PC_REG_WALL = 3,
+    PC_REG_PERIODIC = 4
+};
+
+/* Read-only classification separating geometric graph cycles from physically
+   enclosed regions and boundary topology.  Does not mutate world state. */
+typedef struct {
+    int cycle_membranes;      /* X/Y bonded components with edges >= vertices */
+    int enclosing_membranes;  /* cycle_membranes enclosing >= 1 interior cell */
+    int interior_regions;
+    int exterior_regions;
+    int periodic_regions;
+    uint64_t wall_sites;
+    uint64_t interior_sites;
+    uint64_t exterior_sites;
+    uint64_t periodic_sites;
+    uint64_t interior_heat;
+    uint64_t exterior_heat;
+    uint64_t periodic_heat;
+    uint64_t interior_charge;
+    uint64_t exterior_charge;
+    uint64_t periodic_charge;
+    uint64_t along_membrane_edges;      /* bonded X/Y - X/Y edges */
+    uint64_t interior_boundary_edges;   /* interior cell adjacent to X/Y wall */
+    uint64_t exterior_boundary_edges;   /* exterior cell adjacent to X/Y wall */
+} PcRegionSummary;
+
+/* Read-only flux and assembly pathway audit.  Distinguishes tangential flow
+   along bonded X/Y membrane edges from transversal flow across a wall, and
+   separates ordinary Q-Q bonds (pc_try_bond) from template-assisted Q-Q bonds
+   (pc_try_copy).  Never saved into PC23 files and never affects pc_hash. */
+typedef struct {
+    uint64_t heat_along_membrane;       /* heat diffused between bonded X/Y */
+    uint64_t heat_blocked_along;        /* heat blocked by selective_flux on bonded X/Y */
+    uint64_t heat_across_wall_in;       /* heat diffused between interior and wall */
+    uint64_t heat_across_wall_out;      /* heat diffused between exterior and wall */
+    uint64_t heat_blocked_across;       /* always 0 under current membrane_pair rule */
+    uint64_t heat_other;                /* heat diffused between other occupied pairs */
+    uint64_t charge_along_membrane;     /* charge shared between bonded X/Y */
+    uint64_t charge_blocked_along;      /* charge blocked by selective_flux on bonded X/Y */
+    uint64_t charge_across_wall;        /* charge shared between X/Y and non-membrane */
+    uint64_t charge_other;              /* charge shared along other bonds */
+    uint64_t qq_bond_ordinary;          /* Q-Q bonds formed by pc_try_bond */
+    uint64_t qq_bond_template_copy;     /* Q-Q bonds formed by pc_try_copy */
+    uint64_t pq_bond_ordinary;          /* P-Q or P-P bonds formed by pc_try_bond */
+    uint64_t ordinary_qq_eligible_pairs;/* snapshot: adjacent Q-Q pairs valid for pc_try_bond */
+    uint64_t template_qq_eligible_pairs;/* snapshot: adjacent Q-Q pairs with one Q paired to P */
+} PcFluxAudit;
+
 /* instrumentation (pc_metrics.c) */
 void pc_measure(PcWorld *w, PcSnapshot *out);
+void pc_classify_regions(PcWorld *w, PcRegionSummary *out, uint8_t *region_map);
+void pc_audit_assembly_topology(const PcWorld *w, PcFluxAudit *out);
+bool pc_step_audited(PcWorld *w, PcFluxAudit *audit);
 uint64_t pc_canonical_sig(const PcWorld *w, const uint32_t *cells, int n,
                           int32_t *buf, size_t cap);
 size_t pc_memory_bytes(const PcWorld *w, size_t *workspace_out);

@@ -162,7 +162,7 @@ bool pc_try_copy(PcWorld *w, int x, int y, int d) {
     ++w->counters.events_total;
     return true;
 }
-void pc_rules_phase(PcWorld *w) {
+void pc_rules_phase_audited(PcWorld *w, PcFluxAudit *audit) {
     const PcConfig *c = &w->config;
     for (int y = 0; y < w->height; ++y) {
         for (int x = 0; x < w->width; ++x) {
@@ -170,7 +170,17 @@ void pc_rules_phase(PcWorld *w) {
             if (!s->type) continue;
             if (pc_chance(w, c->form_rate)) {
                 int d = (int)pc_rand(w, 4);
-                (void)pc_try_bond(w, x, y, d);
+                uint8_t ta = s->type;
+                int nx, ny;
+                uint8_t tb = pc_neighbor(w, x, y, d, &nx, &ny)
+                                 ? pc_site(w, nx, ny)->type
+                                 : PC_EMPTY;
+                if (pc_try_bond(w, x, y, d) && audit) {
+                    if (ta == PC_Q && tb == PC_Q)
+                        ++audit->qq_bond_ordinary;
+                    else if (is_template(ta) && is_template(tb))
+                        ++audit->pq_bond_ordinary;
+                }
             }
             if ((s->bonds & PC_BONDS_MASK) && pc_chance(w, c->break_rate)) {
                 int d = (int)pc_rand(w, 4);
@@ -178,6 +188,9 @@ void pc_rules_phase(PcWorld *w) {
             }
         }
     }
+}
+void pc_rules_phase(PcWorld *w) {
+    pc_rules_phase_audited(w, NULL);
 }
 void pc_cycle_phase(PcWorld *w) {
     for (int y = 0; y < w->height; ++y) {
@@ -189,7 +202,7 @@ void pc_cycle_phase(PcWorld *w) {
         }
     }
 }
-void pc_copy_phase(PcWorld *w) {
+void pc_copy_phase_audited(PcWorld *w, PcFluxAudit *audit) {
     for (int y = 0; y < w->height; ++y) {
         for (int x = 0; x < w->width; ++x) {
             PcSite *s = pc_site_mut(w, x, y);
@@ -197,7 +210,11 @@ void pc_copy_phase(PcWorld *w) {
             if (!pc_chance(w, w->config.copy_rate)) continue;
             int d = (int)pc_rand(w, 4);
             ++w->counters.copy_attempts;
-            (void)pc_try_copy(w, x, y, d);
+            if (pc_try_copy(w, x, y, d) && audit)
+                ++audit->qq_bond_template_copy;
         }
     }
+}
+void pc_copy_phase(PcWorld *w) {
+    pc_copy_phase_audited(w, NULL);
 }
